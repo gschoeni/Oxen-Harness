@@ -192,9 +192,10 @@ brew install llama.cpp                       # macOS
 ```
 
 Use a current build for newer formats. The desktop setup manages a pinned
-Apple Silicon build (`b11803`); if Homebrew is already installed, run
-`brew upgrade llama.cpp` before using Bonsai 27B, Muse Glimmer 30B, or Flint
-(Muse Glimmer needs `b10353` or newer, Flint `b11803`).
+Apple Silicon build (`b12600`); if Homebrew is already installed, run
+`brew upgrade llama.cpp` before using Bonsai 27B, Muse Glimmer 30B, Flint, or
+Inkling 2 Mini (Muse Glimmer needs `b10353` or newer, Flint `b11803`, Inkling 2
+Mini `b12600`).
 
 **2. Browse and download a model.** The catalog lives in configuration files,
 not code: Qwen3 at `Q4_K_M` (0.6B through 32B and 30B-A3B),
@@ -276,6 +277,7 @@ the download size at or below **total RAM minus what your apps use, minus
 | ″ | `flint-40b-a2.5b-q2` | ~13.6 GB | Passed every agent run, but at 2-bit it reasons long and sometimes loops, so runs are slow |
 | 32 GB+ with little else running (e.g. on a plane) | `gemma-4-26b-a4b`, `qwen3.6-35b-a3b`, `glm-4.7-flash` | ~16–18 GB | Q4 builds: same models at higher quality |
 | ″ | `qwen3.8-27b` | ~16.5 GB | Strongest 27B on agentic-coding benchmarks, but dense, so slow |
+| ″ | `inkling-2-mini` | ~17.6 GB | Thinking Machines' looped coding MoE, ~32 tok/s on an M4 Max; needs ~19 GB free |
 | 48 GB+ | `flint-40b-a2.5b` | ~26 GB | Recursive's official INT4 build of Flint (untested here: needs a 48 GB Mac) |
 
 **Measured results.** Each of the 12–13 GB builds above was run end to end on a

@@ -373,6 +373,18 @@ and closed the obvious gaps (no MCP, no orchestration/network tools):
       repeats one `edit_file` key pair until it hits the 4096-token reply cap,
       and the harness recovers. The bump also needed `--cache-ram 0` (see
       decisions) to keep Gemma 4 Q3 under the memory watchdog.
+- [x] Inkling 2 Mini (Thinking Machines, released 2026-11-20): a 26B looped
+      MoE (`inkling2_loop`). llama.cpp support merged the same day (PR #32694)
+      and first shipped in `b12600`, so the runtime pin moved from `b11803`.
+      One catalog entry, `inkling-2-mini` (ggml-org IQ4_NL, 17.6 GB). Unsloth's
+      smaller builds use a different GGUF layout that stock llama.cpp cannot
+      load yet. Reasoning and tool calls parse into
+      `reasoning_content`/`tool_calls` with no harness changes; ~32 tok/s
+      decode on the 36 GB M4 Max. The planner now uses a per-model KV cost
+      (see decisions), which takes its window there from 8K to 32K. Eval is
+      incomplete: with ~18 GB free it found, reproduced, and fixed the bug,
+      then the memory watchdog stopped it before the turn ended. It needs
+      ~19 GB free, so on a 36 GB Mac close the browser first.
 
 ---
 

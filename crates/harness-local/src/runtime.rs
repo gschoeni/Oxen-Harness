@@ -6,7 +6,7 @@
 //! wired up today; other targets report `can_manage = false` and fall back to the
 //! Homebrew/PATH discovery in [`crate::server`].
 //!
-//! Validated against release `b11803`: the macOS arm64 tarball unpacks to a single
+//! Validated against release `b12600`: the macOS arm64 tarball unpacks to a single
 //! `llama-{version}/` directory holding `llama-server` plus its `.dylib`s (Metal
 //! included); the binary's `@loader_path` rpath loads them in place, so no PATH
 //! or env setup is needed.
@@ -19,8 +19,9 @@ use crate::LocalError;
 
 /// The llama.cpp release we pin to — a known-good build. Bump deliberately (and
 /// surface an "update runtime" action) rather than chasing `latest`.
-/// `b11803` is the first release with Recursive Flint support (`FlintForCausalLM`).
-pub const PINNED_VERSION: &str = "b11803";
+/// `b12600` is the first build with Inkling 2 Mini's looped architecture
+/// (`inkling2_loop`); Recursive Flint needs `b11803`.
+pub const PINNED_VERSION: &str = "b12600";
 
 /// SHA-256 of the pinned macOS arm64 release asset, as GitHub publishes it
 /// (the asset's `digest`) and as a fresh download hashes. The archive holds
@@ -29,7 +30,7 @@ pub const PINNED_VERSION: &str = "b11803";
 /// `gh api repos/ggml-org/llama.cpp/releases/tags/<ver> --jq '.assets[] |
 /// select(.name | endswith("macos-arm64.tar.gz")) | .digest'`.
 const PINNED_MACOS_ARM64_SHA256: &str =
-    "742ad51ee1bcf2606b5875d3a45824f8e6fd9000dc4d7488107448e0d40ddd12";
+    "9ced6f8cbce915968a865ded7718c2c4d14a69876bf9abf544533aec9b76e975";
 
 /// Where the managed runtime lives: `~/.oxen-harness/runtime/llama.cpp/`
 /// (honoring the `OXEN_HARNESS_DIR` override).
@@ -343,6 +344,18 @@ mod tests {
         assert!(
             build >= 11_803,
             "Flint requires llama.cpp b11803+ (FlintForCausalLM, PR #30928)"
+        );
+    }
+
+    #[test]
+    fn pinned_runtime_postdates_inkling_2_mini_upstream_support() {
+        let build: u32 = PINNED_VERSION
+            .strip_prefix('b')
+            .and_then(|value| value.parse().ok())
+            .expect("llama.cpp release tags are b<build>");
+        assert!(
+            build >= 12_600,
+            "Inkling 2 Mini requires llama.cpp b12600+ (inkling2_loop, PR #32694)"
         );
     }
 

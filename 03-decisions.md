@@ -439,10 +439,22 @@ chat template (and thus tool calling) works.
   feature the user asked for. Weights live in `~/.oxen-harness/models/`.
 - **`llama-server` resolution** prefers `LLAMA_SERVER`, then the desktop-managed
   runtime, then `PATH`/Homebrew. The managed Apple Silicon build is deliberately
-  pinned (now llama.cpp `b11803`, the first release with Recursive Flint's
-  `FlintForCausalLM`; Muse Glimmer needs `b10353`+, Bonsai Q1 and mainline Q2
+  pinned (now llama.cpp `b12600`, the first release with Inkling 2 Mini's
+  looped `inkling2_loop` architecture; Flint needs `b11803`+, Muse Glimmer
+  `b10353`+, Bonsai Q1 and mainline Q2
   CPU/Metal have worked since `b10002`); other platforms get an actionable
   install hint rather than a cryptic spawn error.
+- **Context is planned from a model's measured KV cost when the catalog has
+  one** (`kv_bytes_per_token`, Nov 2026). The planner's flat 128 KiB/token
+  cover is safe for an unknown model but 4x too high for Inkling 2 Mini, whose
+  attention is mostly sliding-window: measured on llama-server, 8K, 32K, and
+  131K contexts cost 1.3, 1.9, and 5.2 GB beyond the weights (~32 KiB/token).
+  At the default its 17.6 GB build planned an 8K window on a 36 GB Mac, less
+  than the harness's ~11K-token prompt, so no turn could start. The catalog
+  records 40 KiB/token for it. Both hosts plan through
+  `ModelStore::load_plan`, matched on the weights' repo + file. Measure before
+  adding the field to another entry: start `llama-server` at two context
+  sizes and compare `footprint -p <pid>`.
 - **No host-RAM prompt cache** (`--cache-ram 0`, Oct 2026). llama-server
   defaults to an 8 GiB host-memory cache of idle prompts. A harness server
   serves one chat, and its live prompts already sit in the KV slots, so the
