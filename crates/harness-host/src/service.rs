@@ -554,16 +554,10 @@ fn remembered_local_model() -> Option<String> {
     installed_local_id(&id).ok()
 }
 
-/// The context window a local model's server would be started with on this
-/// machine — what a dormant chat reports before its server is up.
-fn planned_local_context(store: &ModelStore, id: &str) -> u32 {
-    let profile = harness_local::detect_hardware();
-    let weight_bytes = store.installed_size(id).unwrap_or(0);
-    fit::plan_context(
-        profile.usable_budget,
-        weight_bytes,
-        store.native_context(id),
-    )
+/// How a local model's server would be started on this machine. Its context
+/// is what a dormant chat reports before its server is up.
+fn planned_local_load(store: &ModelStore, id: &str) -> fit::LoadPlan {
+    store.load_plan(id, harness_local::detect_hardware().usable_budget)
 }
 
 /// The address a dormant local chat is built on before its server starts.
@@ -653,7 +647,7 @@ impl SessionService {
             return Ok((OxenClient::new(base_url, "local", &id), id, Some(ctx)));
         }
         let store = ModelStore::open().map_err(|e| e.to_string())?;
-        let context = planned_local_context(&store, &id) as usize;
+        let context = planned_local_load(&store, &id).context as usize;
         Ok((
             OxenClient::new(DORMANT_LOCAL_URL, "local", &id),
             id,
@@ -751,13 +745,12 @@ impl SessionService {
         if !store.is_installed(id) {
             return Err(format!("{id} isn't downloaded"));
         }
-        let weight_bytes = store.installed_size(id).unwrap_or(0);
-        let context = planned_local_context(&store, id);
+        let plan = planned_local_load(&store, id);
         // Warnings reach the user as `memory.notice`; a refusal is this
         // send's error.
         if let harness_local::memory::LoadAdvice::Refuse(why) = harness_local::memory::preflight(
             id,
-            fit::footprint(weight_bytes, context),
+            plan.footprint_bytes,
             harness_local::memory::Residency::Resident,
         ) {
             return Err(why);
@@ -765,7 +758,7 @@ impl SessionService {
         let sink = self.sink.clone();
         let model = id.to_string();
         let server =
-            LocalServer::start_with_context(&store.path_for(id), id, context, move |phase| {
+            LocalServer::start_with_context(&store.path_for(id), id, plan.context, move |phase| {
                 sink.emit(ProtocolEvent::LocalStatus {
                     model: model.clone(),
                     phase: translate::local_phase(phase),

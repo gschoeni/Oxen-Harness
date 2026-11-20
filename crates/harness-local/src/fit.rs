@@ -73,16 +73,22 @@ pub struct QuantCandidate {
     pub weight_bytes: u64,
 }
 
-/// Bytes of KV cache per context token — 128 KiB, a conservative cover for a
-/// GQA model's fp16 key/value cache.
-const KV_BYTES_PER_TOKEN: u64 = 128 * 1024;
+/// Bytes of KV cache per context token when a model's own cost isn't known —
+/// 128 KiB, a conservative cover for a GQA model's fp16 key/value cache.
+pub const DEFAULT_KV_BYTES_PER_TOKEN: u64 = 128 * 1024;
 /// Fixed overhead (bytes) for compute buffers and the runtime itself, on top of
 /// weights and KV cache — ~1.2 GB.
 const RUNTIME_OVERHEAD_BYTES: u64 = 1_200_000_000;
 
 /// KV-cache + runtime overhead (bytes) for serving `context` tokens.
 pub fn kv_overhead(context: u32) -> u64 {
-    context as u64 * KV_BYTES_PER_TOKEN + RUNTIME_OVERHEAD_BYTES
+    kv_overhead_at(context, DEFAULT_KV_BYTES_PER_TOKEN)
+}
+
+fn kv_overhead_at(context: u32, kv_bytes_per_token: u64) -> u64 {
+    (context as u64)
+        .saturating_mul(kv_bytes_per_token)
+        .saturating_add(RUNTIME_OVERHEAD_BYTES)
 }
 
 /// Total memory (bytes) to run `weight_bytes` of weights at `context` tokens.
@@ -92,7 +98,11 @@ pub fn footprint(weight_bytes: u64, context: u32) -> u64 {
 
 /// Verdict for a given weight size against a memory `budget`.
 pub fn fit_for(weight_bytes: u64, context: u32, budget: u64) -> Fit {
-    let need = footprint(weight_bytes, context);
+    fit_at(weight_bytes, context, budget, DEFAULT_KV_BYTES_PER_TOKEN)
+}
+
+fn fit_at(weight_bytes: u64, context: u32, budget: u64, kv_bytes_per_token: u64) -> Fit {
+    let need = weight_bytes.saturating_add(kv_overhead_at(context, kv_bytes_per_token));
     if need <= budget / 10 * 7 {
         Fit::Good
     } else if need <= budget {
@@ -130,6 +140,10 @@ pub const UNKNOWN_NATIVE_CAP: u32 = 32_768;
 /// large-memory machine can serve far more than the old flat 32K. When `native`
 /// is unknown (0) we fall back to [`UNKNOWN_NATIVE_CAP`].
 pub fn plan_context(budget: u64, weight_bytes: u64, native: u32) -> u32 {
+    plan_context_at(budget, weight_bytes, native, DEFAULT_KV_BYTES_PER_TOKEN)
+}
+
+fn plan_context_at(budget: u64, weight_bytes: u64, native: u32, kv_bytes_per_token: u64) -> u32 {
     const LADDER: &[u32] = &[
         1_048_576, 524_288, 262_144, 131_072, 65_536, 32_768, 16_384, 8_192, 4_096, 2_048,
     ];
@@ -144,7 +158,7 @@ pub fn plan_context(budget: u64, weight_bytes: u64, native: u32) -> u32 {
     // footprint that left every other app fighting for scraps and swapped the
     // moment the model was touched.
     for &c in LADDER {
-        if c <= cap && fit_for(weight_bytes, c, budget) == Fit::Good {
+        if c <= cap && fit_at(weight_bytes, c, budget, kv_bytes_per_token) == Fit::Good {
             return c;
         }
     }
@@ -153,11 +167,41 @@ pub fn plan_context(budget: u64, weight_bytes: u64, native: u32) -> u32 {
     // `Tight` at (PLANNED_CONTEXT) or below — never more, since headroom is
     // already gone.
     for &c in LADDER {
-        if c <= cap.min(PLANNED_CONTEXT) && fit_for(weight_bytes, c, budget) == Fit::Tight {
+        if c <= cap.min(PLANNED_CONTEXT)
+            && fit_at(weight_bytes, c, budget, kv_bytes_per_token) == Fit::Tight
+        {
             return c;
         }
     }
     2048
+}
+
+/// How one model will be served on this machine: the context window its
+/// server starts with, and the memory that takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LoadPlan {
+    pub context: u32,
+    /// Weights + KV cache at `context` + runtime overhead.
+    pub footprint_bytes: u64,
+}
+
+/// Plan a model's served context against the memory `budget`, as
+/// [`plan_context`] does. `kv_bytes_per_token` is the model's measured KV
+/// cost when the catalog knows it: a model with a compact cache (sliding-
+/// window attention, few KV heads) fits a far larger window than the
+/// [`DEFAULT_KV_BYTES_PER_TOKEN`] cover allows.
+pub fn plan_load(
+    budget: u64,
+    weight_bytes: u64,
+    native: u32,
+    kv_bytes_per_token: Option<u64>,
+) -> LoadPlan {
+    let kv = kv_bytes_per_token.unwrap_or(DEFAULT_KV_BYTES_PER_TOKEN);
+    let context = plan_context_at(budget, weight_bytes, native, kv);
+    LoadPlan {
+        context,
+        footprint_bytes: weight_bytes.saturating_add(kv_overhead_at(context, kv)),
+    }
 }
 
 /// Choose the best-quality quant that fits the `budget` at `context`. Candidates
@@ -191,6 +235,23 @@ mod tests {
         assert_eq!(fit_for(9 * GIB, PLANNED_CONTEXT, budget), Fit::Tight);
         // 20 GB weights → well over budget → TooBig.
         assert_eq!(fit_for(20 * GIB, PLANNED_CONTEXT, budget), Fit::TooBig);
+    }
+
+    #[test]
+    fn a_compact_kv_cache_earns_a_larger_window() {
+        // Inkling 2 Mini's 17.6 GB build on a 36 GB Mac (27 GiB budget): the
+        // default KV cover leaves room for 8K, less than the harness's own
+        // prompt. At its measured cost it serves 32K within the same budget.
+        let (budget, weights) = (27 * GIB, 17_627_940_768);
+        let default = plan_load(budget, weights, 1_048_576, None);
+        assert_eq!(default.context, 8_192);
+        assert_eq!(default.context, plan_context(budget, weights, 1_048_576));
+        assert_eq!(default.footprint_bytes, footprint(weights, 8_192));
+
+        let compact = plan_load(budget, weights, 1_048_576, Some(40 * 1024));
+        assert_eq!(compact.context, 32_768);
+        assert!(compact.footprint_bytes <= budget / 10 * 7);
+        assert!(compact.footprint_bytes < footprint(weights, 32_768));
     }
 
     #[test]

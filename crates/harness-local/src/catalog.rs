@@ -66,6 +66,11 @@ pub struct ModelSpec {
     /// Derive the standard Q8-to-Q3 sibling filenames from `file`.
     #[serde(default)]
     pub derive_quants: bool,
+    /// Measured KV-cache bytes per context token (0 = the planner's
+    /// conservative default). Set it for a model whose cache is much smaller
+    /// than that default, so the planner can serve it a usable window.
+    #[serde(default)]
+    pub kv_bytes_per_token: u64,
     /// A short "who is this for" note.
     #[serde(default)]
     pub note: String,
@@ -142,6 +147,19 @@ pub fn catalog() -> Vec<ModelSpec> {
 /// Look up a catalog model by id.
 pub fn find(id: &str) -> Option<ModelSpec> {
     catalog().into_iter().find(|m| m.id == id)
+}
+
+/// The measured KV cost the catalog records for the weights at `origin`, if
+/// any. Matched on repo + file, because an installed model carries its store
+/// id rather than the catalog id it was pulled by.
+pub fn kv_bytes_per_token(origin: &crate::source::Origin) -> Option<u64> {
+    let (crate::source::Origin::HuggingFace { repo, file, .. }
+    | crate::source::Origin::Oxen { repo, file, .. }) = origin;
+    catalog()
+        .into_iter()
+        .find(|m| &m.repo == repo && &m.file == file)
+        .map(|m| m.kv_bytes_per_token)
+        .filter(|&kv| kv > 0)
 }
 
 /// Standard sibling quants for entries that opt into filename derivation,
@@ -335,6 +353,28 @@ mod tests {
     }
 
     #[test]
+    fn a_measured_kv_cost_is_found_by_the_weights_origin() {
+        use crate::source::Origin;
+        let origin = |repo: &str, file: &str| Origin::HuggingFace {
+            repo: repo.to_string(),
+            file: file.to_string(),
+            revision: "main".to_string(),
+        };
+        with_temp_harness_dir(|| {
+            let inkling = find("inkling-2-mini").expect("Inkling 2 Mini should be built in");
+            assert_eq!(
+                kv_bytes_per_token(&origin(&inkling.repo, &inkling.file)),
+                Some(40 * 1024)
+            );
+            // An entry without a measurement, and weights the catalog has
+            // never heard of, both fall back to the planner's default.
+            let gemma = find("gemma-4-26b-a4b-q3").expect("built in");
+            assert_eq!(kv_bytes_per_token(&origin(&gemma.repo, &gemma.file)), None);
+            assert_eq!(kv_bytes_per_token(&origin("someone/else", "x.gguf")), None);
+        });
+    }
+
+    #[test]
     fn bonsai_27b_entries_match_the_published_mainline_ggufs() {
         with_temp_harness_dir(|| {
             let binary = find("bonsai-27b").expect("1-bit Bonsai 27B should be built in");
@@ -406,6 +446,13 @@ mod tests {
                 "flint-preview-UD-Q2_K_XL.gguf",
                 "Q2_K_XL",
                 13_562_207_680,
+            ),
+            (
+                "inkling-2-mini",
+                "ggml-org/Inkling-2-Mini-GGUF",
+                "Inkling-2-Mini-IQ4_NL.gguf",
+                "IQ4_NL",
+                17_627_940_768,
             ),
             (
                 "lfm2.5-24b-a2b",
@@ -524,6 +571,7 @@ mod tests {
             approx_bytes: 42,
             context: 0,
             derive_quants: false,
+            kv_bytes_per_token: 0,
             note: String::new(),
         });
         let refs = quant_refs(&spec);
@@ -549,6 +597,7 @@ mod tests {
             approx_bytes: 42,
             context: 0,
             derive_quants: true,
+            kv_bytes_per_token: 0,
             note: String::new(),
         };
 

@@ -168,6 +168,21 @@ impl ModelStore {
             .unwrap_or(0)
     }
 
+    /// How an installed model will be served within the memory `budget`: its
+    /// context window and footprint, using the model's own KV cost when the
+    /// catalog records one.
+    pub fn load_plan(&self, id: &str, budget: u64) -> crate::fit::LoadPlan {
+        let kv = self
+            .read_meta(id)
+            .and_then(|meta| crate::catalog::kv_bytes_per_token(&meta.origin));
+        crate::fit::plan_load(
+            budget,
+            self.installed_size(id).unwrap_or(0),
+            self.native_context(id),
+            kv,
+        )
+    }
+
     /// Remove a downloaded model (GGUF + sidecar + any stale `.part` from an
     /// interrupted download), returning `true` if any of them existed.
     pub fn remove(&self, id: &str) -> Result<bool, LocalError> {

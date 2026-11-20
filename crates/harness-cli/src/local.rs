@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 use harness_local::{
-    catalog, detect_hardware, fit, format_bytes, install_hint, llama_server_path, resolve_runnable,
+    catalog, detect_hardware, format_bytes, install_hint, llama_server_path, resolve_runnable,
     LocalServer, ModelRef, ModelStore, Runnable,
 };
 
@@ -288,14 +288,12 @@ pub async fn start_for(id: &str, ui: &Ui) -> Result<(LocalServer, String)> {
     // Size the served context to this machine: weights + KV cache must fit the
     // usable memory budget, capped by the model's native window.
     let profile = detect_hardware();
-    let weight_bytes = store.installed_size(&model.id).unwrap_or(0);
-    let native = store.native_context(&model.id);
-    let context = fit::plan_context(profile.usable_budget, weight_bytes, native);
+    let plan = store.load_plan(&model.id, profile.usable_budget);
     // Say so before loading when memory is tight, and don't load into a
     // machine that is already at its limit.
     match harness_local::memory::preflight(
         id,
-        fit::footprint(weight_bytes, context),
+        plan.footprint_bytes,
         harness_local::memory::Residency::Resident,
     ) {
         harness_local::memory::LoadAdvice::Go => {}
@@ -304,7 +302,7 @@ pub async fn start_for(id: &str, ui: &Ui) -> Result<(LocalServer, String)> {
         }
         harness_local::memory::LoadAdvice::Refuse(why) => bail!("{why}"),
     }
-    let server = LocalServer::start_with_context(&path, id, context, |_| {})
+    let server = LocalServer::start_with_context(&path, id, plan.context, |_| {})
         .await
         .with_context(|| format!("starting llama-server for {id}"))?;
     say!(

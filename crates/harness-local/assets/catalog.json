@@ -168,6 +168,18 @@
       "note": "Flint for 24-36 GB Macs: Unsloth's dynamic 2-bit build, ~13.6 GB. Passed every agent run at ~92 tok/s on an M4 Max, but at 2-bit it reasons long and sometimes loops, so runs took 30 s to 6 min."
     },
     {
+      "id": "inkling-2-mini",
+      "display": "Inkling 2 Mini",
+      "params": "26B-A3.4B (looped MoE)",
+      "repo": "ggml-org/Inkling-2-Mini-GGUF",
+      "file": "Inkling-2-Mini-IQ4_NL.gguf",
+      "quant": "IQ4_NL",
+      "approx_bytes": 17627940768,
+      "context": 1048576,
+      "kv_bytes_per_token": 40960,
+      "note": "Thinking Machines' looped coding-agent MoE (~3.4B active, middle layers run three times per token), reasoning + native tool calls, 1M context. Official 4-bit build, ~17.6 GB: wants a 32 GB Mac with little else running."
+    },
+    {
       "id": "lfm2.5-24b-a2b",
       "display": "LFM2.5 24B A2B",
       "params": "24B-A2B (MoE)",
