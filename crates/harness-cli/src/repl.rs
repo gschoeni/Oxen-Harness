@@ -83,7 +83,9 @@ pub enum Command {
     Resume(Option<String>),
     /// `/fork` — continue on a copy of this session.
     Fork,
-    /// `/rewind [n]` — fork the session at just before message `n`.
+    /// `/rewind [n] [files]` — fork the session at just before message `n`,
+    /// optionally restoring the workspace's files; `/rewind undo` reverses
+    /// the file restore.
     Rewind(Option<String>),
     /// Open the agent-started dev server in the browser (live preview).
     Preview,
@@ -215,7 +217,7 @@ pub(crate) const SLASH_COMMANDS: &[SlashSpec] = &[
     SlashSpec {
         name: "/rewind",
         aliases: &["/back"],
-        description: "go back to just before an earlier message, on a fork",
+        description: "go back to just before an earlier message, on a fork (`files` restores them too; `undo`)",
         build: Command::Rewind,
         completer: ArgCompleter::None,
     },

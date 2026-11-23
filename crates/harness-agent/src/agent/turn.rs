@@ -10,6 +10,7 @@
 use harness_llm::stream::AssembledMessage;
 use harness_llm::types::ChatMessage;
 use harness_llm::Attachment;
+use harness_tools::Concurrency;
 use tokio_util::sync::CancellationToken;
 
 use crate::error::AgentError;
@@ -240,6 +241,9 @@ impl Agent {
         if self.config.depth == 0 {
             if let Some(tree) = &self.config.tree {
                 tree.reset();
+            }
+            if let (Some(checkpoints), Some(turn_seq)) = (&self.config.checkpoints, turn.turn_seq) {
+                checkpoints.begin(self.session_id(), turn_seq).await;
             }
         }
 
@@ -840,6 +844,20 @@ impl Agent {
         false
     }
 
+    /// Take the turn's workspace checkpoint if this is its first mutation
+    /// (see [`crate::checkpoint`]), telling the user when there isn't one.
+    async fn checkpoint_before_mutation<F>(&self, on_event: &mut F)
+    where
+        F: FnMut(&AgentEvent),
+    {
+        let Some(checkpoints) = &self.config.checkpoints else {
+            return;
+        };
+        if let Err(reason) = checkpoints.before_mutation().await {
+            on_event(&AgentEvent::CheckpointSkipped { reason });
+        }
+    }
+
     /// Run every tool call in a reply, recording results (and any images they
     /// produced) into the transcript. Returns the loop-guard's stop verdict
     /// when identical calls have repeated past the line.
@@ -881,6 +899,12 @@ impl Agent {
         let mut prepared: Vec<Option<super::tools::PreparedCall>> =
             prepared.into_iter().map(Some).collect();
         for wave in waves {
+            if wave
+                .iter()
+                .any(|&i| self.concurrency_of(&calls[i].function.name) == Concurrency::Exclusive)
+            {
+                self.checkpoint_before_mutation(on_event).await;
+            }
             let batch: Vec<_> = wave
                 .into_iter()
                 .filter_map(|i| prepared[i].take())

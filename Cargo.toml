@@ -8,6 +8,7 @@ members = [
     "crates/harness-llm",
     "crates/harness-compress",
     "crates/harness-tools",
+    "crates/harness-checkpoint",
     "crates/harness-permissions",
     "crates/harness-store",
     "crates/harness-crash",
@@ -47,6 +48,7 @@ harness-http = { path = "crates/harness-http" }
 harness-llm = { path = "crates/harness-llm" }
 harness-compress = { path = "crates/harness-compress" }
 harness-tools = { path = "crates/harness-tools" }
+harness-checkpoint = { path = "crates/harness-checkpoint" }
 harness-permissions = { path = "crates/harness-permissions" }
 harness-store = { path = "crates/harness-store" }
 harness-crash = { path = "crates/harness-crash" }

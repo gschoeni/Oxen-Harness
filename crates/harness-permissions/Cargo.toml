@@ -10,6 +10,7 @@ description = "Permission gate for agent tool calls: shell-command classificatio
 
 [dependencies]
 harness-config = { workspace = true }
+harness-checkpoint = { workspace = true }
 
 async-trait = { workspace = true }
 dirs = { workspace = true }

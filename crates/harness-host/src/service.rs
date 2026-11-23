@@ -1743,6 +1743,12 @@ impl SessionService {
             budget: limits
                 .max_session_tokens
                 .map(harness_agent::SessionBudget::new),
+            // A snapshot of the workspace before each turn's first edit, so a
+            // rewind can restore the files along with the conversation.
+            checkpoints: limits
+                .checkpoints_enabled()
+                .then(|| harness_agent::TurnCheckpoints::for_workspace(workspace_root))
+                .flatten(),
             // One wallet for every subagent of a turn, shared with the fleet
             // spawner built from this config.
             tree: Some(Arc::new(harness_agent::TreeBudget::new(

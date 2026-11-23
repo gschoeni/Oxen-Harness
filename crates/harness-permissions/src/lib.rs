@@ -680,11 +680,7 @@ impl PermissionGate {
         if request.kind != ApprovalKind::Shell || request.risk < Risk::Dangerous {
             return;
         }
-        let workspace = self.workspace.clone();
-        let result = tokio::task::spawn_blocking(move || snapshot::take(&workspace))
-            .await
-            .unwrap_or_else(|e| Err(format!("snapshot task panicked: {e}")));
-        match result {
+        match snapshot::take(&self.workspace).await {
             Ok(hash) => audit::record(
                 self.audit_path.as_deref(),
                 serde_json::json!({

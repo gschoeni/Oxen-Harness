@@ -272,6 +272,10 @@ pub struct AgentConfig {
     /// `None` on a root that never spawns; the fleet spawner creates one
     /// when the host didn't.
     pub tree: Option<Arc<crate::tree::TreeBudget>>,
+    /// Workspace checkpoints for this agent's turns (see
+    /// [`crate::checkpoint`]), shared with its lanes. `None` (the default)
+    /// takes none: a host opts a session in.
+    pub checkpoints: Option<Arc<crate::checkpoint::TurnCheckpoints>>,
     /// A tool result longer than this (in characters) is parked in the
     /// registry's overflow store and the model sees its head plus a
     /// `<<ccr:HASH>>` handle it can slice, grep, chunk, or hand to agents —
@@ -419,6 +423,7 @@ impl Default for AgentConfig {
             depth: 0,
             max_depth: 2,
             tree: None,
+            checkpoints: None,
             tool_result_cap: DEFAULT_TOOL_RESULT_CAP,
         }
     }

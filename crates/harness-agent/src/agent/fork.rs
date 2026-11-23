@@ -39,6 +39,63 @@ impl Agent {
         self.fork_through(Some(cut))
     }
 
+    /// What rewinding to just before `turn_seq` would do to the workspace's
+    /// files, for showing before doing. `None` when the session takes no
+    /// checkpoints or no turn from there on changed a file.
+    pub async fn rewind_files_plan(
+        &self,
+        turn_seq: i64,
+    ) -> Result<Option<harness_checkpoint::RestorePlan>, AgentError> {
+        match &self.config.checkpoints {
+            Some(checkpoints) => Ok(checkpoints
+                .store()
+                .plan_rewind(&self.session_id, turn_seq)
+                .await?),
+            None => Ok(None),
+        }
+    }
+
+    /// [`Self::rewind_before`], optionally putting the workspace's files back
+    /// as they were before that turn. The fork inherits the checkpoints of
+    /// the turns it keeps, so it can be rewound further; the restore's
+    /// `undo_commit` brings back the files it replaced.
+    ///
+    /// The files go first: if restoring them fails, nothing has forked and
+    /// the user is still on the session they were looking at.
+    pub async fn rewind_with_files(
+        &self,
+        turn_seq: i64,
+        restore_files: bool,
+    ) -> Result<(Agent, Option<harness_checkpoint::Restored>), AgentError> {
+        let Some(checkpoints) = &self.config.checkpoints else {
+            return Ok((self.rewind_before(turn_seq)?, None));
+        };
+        let store = checkpoints.store();
+        let restored = if restore_files {
+            store.rewind(&self.session_id, turn_seq).await?
+        } else {
+            None
+        };
+        let cut = self.store.rewind_cut(&self.session_id, turn_seq)?;
+        let forked = self.fork_through(Some(cut))?;
+        store
+            .copy_session(&self.session_id, forked.session_id(), Some(cut))
+            .await?;
+        Ok((forked, restored))
+    }
+
+    /// Put the workspace's files back as they were at `commit` — the
+    /// `undo_commit` of an earlier [`Self::rewind_with_files`].
+    pub async fn restore_files(
+        &self,
+        commit: &str,
+    ) -> Result<harness_checkpoint::Restored, AgentError> {
+        let checkpoints = self.config.checkpoints.as_ref().ok_or_else(|| {
+            harness_checkpoint::CheckpointError::UnknownCommit(commit.to_string())
+        })?;
+        Ok(checkpoints.store().restore_commit(commit).await?)
+    }
+
     /// The points a rewind can return to: every message the user sent so far
     /// as `(seq, preview)`, oldest first. Messages the harness composed in
     /// the user's voice (delivered task output, tool-image stubs) are not

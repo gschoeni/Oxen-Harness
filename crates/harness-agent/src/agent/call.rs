@@ -480,6 +480,7 @@ pub(super) fn error_kind(e: &AgentError) -> &'static str {
         AgentError::Io(_) => "io",
         AgentError::Attachment(_) => "attachment",
         AgentError::Json(_) => "json",
+        AgentError::Checkpoint(_) => "checkpoint",
         AgentError::AttachmentsTooLarge { .. } => "attachments_too_large",
         AgentError::ContextWindowExceeded { .. } => "context_window_exceeded",
         AgentError::RetriesExhausted { .. } => "retries_exhausted",

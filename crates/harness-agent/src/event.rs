@@ -113,6 +113,10 @@ pub enum AgentEvent {
         command: String,
         decision: String,
     },
+    /// The turn is about to change files without a workspace checkpoint (the
+    /// snapshot ran out of time, or failed), so a rewind to it can restore
+    /// the conversation but not the files. `reason` is written for the user.
+    CheckpointSkipped { reason: String },
     /// A model call hit a transient provider/network error and will be retried
     /// after `delay_ms`. Surfaced so a UI can show that the turn is still alive
     /// (and why it paused) instead of appearing hung — and, if the stream died

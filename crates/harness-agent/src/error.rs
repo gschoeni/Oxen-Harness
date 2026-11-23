@@ -23,6 +23,8 @@ pub enum AgentError {
     Attachment(#[from] AttachmentError),
     #[error(transparent)]
     Json(#[from] serde_json::Error),
+    #[error("workspace checkpoint: {0}")]
+    Checkpoint(#[from] harness_checkpoint::CheckpointError),
     #[error("attachments total {size} bytes, over the {max}-byte per-turn limit")]
     AttachmentsTooLarge { size: usize, max: usize },
     #[error(

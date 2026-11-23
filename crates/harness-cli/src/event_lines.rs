@@ -216,6 +216,14 @@ pub(crate) fn cue_for(ui: &Ui, event: &AgentEvent) -> Cue {
             )],
             then: NextSpinner::Thinking,
         },
+        AgentEvent::CheckpointSkipped { reason } => Cue::Block {
+            lines: vec![format!(
+                "  {} {}",
+                ui.brown("⊘"),
+                ui.dim(&format!("no checkpoint — {reason}")),
+            )],
+            then: NextSpinner::Thinking,
+        },
         AgentEvent::Compacted { detail } => Cue::Block {
             lines: vec![format!(
                 "  {} {}",

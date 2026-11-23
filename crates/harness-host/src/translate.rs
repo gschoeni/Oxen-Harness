@@ -120,6 +120,11 @@ pub fn agent_event(
             kind: "background_task".into(),
             text: harness_agent::event::background_task_notice(*task_id, command, *exit_code),
         },
+        AgentEvent::CheckpointSkipped { reason } => ProtocolEvent::Notice {
+            session,
+            kind: "checkpoint".into(),
+            text: reason.clone(),
+        },
         AgentEvent::Compacted { detail } => ProtocolEvent::Compacted {
             session,
             detail: detail.clone(),

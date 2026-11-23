@@ -360,7 +360,7 @@ async fn handle_line(
         }
         Command::Resume(rest) => commands::resume::handle_repl(rest, agent, ui, ctx).await?,
         Command::Fork => commands::rewind::fork_repl(agent, ui, ctx)?,
-        Command::Rewind(rest) => commands::rewind::rewind_repl(rest, agent, ui, ctx)?,
+        Command::Rewind(rest) => commands::rewind::rewind_repl(rest, agent, ui, ctx).await?,
         Command::Preview => commands::preview::handle_repl(ui),
         Command::Model(rest) => commands::model::handle_repl(rest, agent, ui).await?,
         Command::Export(dest) => export(ctx.store, &ctx.session(), dest, ui)?,

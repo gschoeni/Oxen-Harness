@@ -47,6 +47,18 @@ pub struct Limits {
     /// when the provider rate-limits a fleet. `None` uses the default.
     #[serde(default)]
     pub max_tree_parallel: Option<u32>,
+    /// Whether a turn snapshots the workspace before its first edit, so a
+    /// rewind can put the files back (see `harness_checkpoint`). `None` is
+    /// on; set `false` for a workspace too large to snapshot comfortably.
+    #[serde(default)]
+    pub workspace_checkpoints: Option<bool>,
+}
+
+impl Limits {
+    /// Whether turns take workspace checkpoints (on unless switched off).
+    pub fn checkpoints_enabled(&self) -> bool {
+        self.workspace_checkpoints.unwrap_or(true)
+    }
 }
 
 /// Read the saved limits (defaults to no limits on a fresh install or an
@@ -87,9 +99,12 @@ mod tests {
                 fallback_models: vec!["claude-sonnet-5".into()],
                 max_tree_tokens: Some(500_000),
                 max_tree_parallel: Some(2),
+                workspace_checkpoints: Some(false),
             })
             .unwrap();
             let loaded = load();
+            assert!(fresh.checkpoints_enabled());
+            assert!(!loaded.checkpoints_enabled());
             assert_eq!(loaded.max_session_tokens, Some(2_000_000));
             assert_eq!(loaded.summary_model.as_deref(), Some("gemini-2-5-flash"));
             assert_eq!(loaded.smol_model.as_deref(), Some("claude-haiku-4-5"));

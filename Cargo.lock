@@ -841,6 +841,7 @@ name = "harness-agent"
 version = "0.0.10"
 dependencies = [
  "async-trait",
+ "harness-checkpoint",
  "harness-compress",
  "harness-config",
  "harness-core",
@@ -863,6 +864,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "harness-checkpoint"
+version = "0.0.10"
+dependencies = [
+ "dirs",
+ "harness-config",
+ "serde",
+ "tempfile",
+ "thiserror 2.0.18",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "harness-cli"
 version = "0.0.10"
 dependencies = [
@@ -873,6 +887,7 @@ dependencies = [
  "clap",
  "crossterm",
  "harness-agent",
+ "harness-checkpoint",
  "harness-compress",
  "harness-config",
  "harness-core",
@@ -1094,6 +1109,7 @@ version = "0.0.10"
 dependencies = [
  "async-trait",
  "dirs",
+ "harness-checkpoint",
  "harness-config",
  "serde",
  "serde_json",

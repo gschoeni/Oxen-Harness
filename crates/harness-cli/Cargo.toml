@@ -26,6 +26,7 @@ harness-theme = { workspace = true }
 harness-agent = { workspace = true }
 harness-compress = { workspace = true }
 harness-permissions = { workspace = true }
+harness-checkpoint = { workspace = true }
 harness-runtime = { workspace = true }
 harness-review = { workspace = true }
 harness-preview = { workspace = true }
