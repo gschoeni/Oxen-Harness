@@ -2226,9 +2226,12 @@ impl SessionService {
             }
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
+        // Resolved before the row goes: the workspace is read from it.
+        let workspace = self.session_workspace(id);
         self.store()?
             .delete_session(id)
             .map_err(|e| e.to_string())?;
+        self.forget_checkpoints(id, &workspace).await;
         self.agents.lock().await.remove(id);
         // A deleted chat's dev server has no owner left.
         self.dev_servers.stop(id).await;

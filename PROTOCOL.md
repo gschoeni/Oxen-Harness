@@ -142,6 +142,10 @@ Threads (the overview every project page and chat list reads):
 GET    /v1/threads                   → ThreadSnapshot {entries, running}
 POST   /v1/sessions/{id}/seen        record "the user just looked at this thread" → new mark (unix secs)
 POST   /v1/sessions/{id}/title       name a chat: {title} (blank = title by first message again)
+GET    /v1/sessions/{id}/rewind      the messages a chat can be rewound to: [{turn_seq, preview}]
+GET    /v1/sessions/{id}/rewind/plan?turn_seq=N   the files a rewind there would change: {changes:[{path, action}]}
+POST   /v1/sessions/{id}/rewind      rewind on a fork: {turn_seq, restore_files} → {view, restored, undo_token}
+POST   /v1/sessions/{id}/rewind/undo put back the files a rewind replaced: {undo_token}
 POST   /v1/sessions/{id}/finish      mark a thread finished → finished_at (unix secs)
 DELETE /v1/sessions/{id}/finish      reopen it
 ```

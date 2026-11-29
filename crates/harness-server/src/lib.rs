@@ -145,6 +145,12 @@ pub fn build_router(config: ServerConfig) -> Router {
         .route("/v1/sessions/{id}/seen", post(session_mark_seen))
         .route("/v1/sessions/{id}/title", post(rename_session))
         .route(
+            "/v1/sessions/{id}/rewind",
+            get(rewind_points).post(rewind_session),
+        )
+        .route("/v1/sessions/{id}/rewind/plan", get(rewind_plan))
+        .route("/v1/sessions/{id}/rewind/undo", post(undo_rewind))
+        .route(
             "/v1/sessions/{id}/finish",
             post(finish_session).delete(reopen_session),
         )
@@ -434,6 +440,64 @@ async fn rename_session(
     authorize(&state, &headers, None)?;
     state.service.rename_session(&id, &request.title)?;
     Ok(StatusCode::OK)
+}
+
+/// The messages a chat can be rewound to just before.
+async fn rewind_points(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Vec<harness_protocol::RewindPoint>>> {
+    authorize(&state, &headers, None)?;
+    Ok(Json(state.service.rewind_points(&id)?))
+}
+
+#[derive(serde::Deserialize)]
+struct RewindPlanQuery {
+    turn_seq: i64,
+}
+
+/// What rewinding to `?turn_seq=` would do to the project's files.
+async fn rewind_plan(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Query(query): Query<RewindPlanQuery>,
+) -> ApiResult<Json<harness_protocol::RewindPlan>> {
+    authorize(&state, &headers, None)?;
+    Ok(Json(state.service.rewind_plan(&id, query.turn_seq).await?))
+}
+
+/// Rewind a chat to just before a message; answers with the fork to open.
+async fn rewind_session(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(request): Json<harness_protocol::RewindRequest>,
+) -> ApiResult<Json<harness_protocol::RewindOutcome>> {
+    authorize(&state, &headers, None)?;
+    Ok(Json(
+        state
+            .service
+            .rewind_session(&id, request.turn_seq, request.restore_files)
+            .await?,
+    ))
+}
+
+/// Return the files a rewind restored to how they were before it.
+async fn undo_rewind(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(request): Json<harness_protocol::RewindUndoRequest>,
+) -> ApiResult<Json<Vec<harness_protocol::RewindFileChange>>> {
+    authorize(&state, &headers, None)?;
+    Ok(Json(
+        state
+            .service
+            .undo_rewind_files(&id, &request.undo_token)
+            .await?,
+    ))
 }
 
 /// Mark a thread finished; returns the recorded unix time.

@@ -505,6 +505,71 @@ pub struct RenameRequest {
     pub title: String,
 }
 
+/// A message a chat can be rewound to just before: one the user sent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RewindPoint {
+    /// The persisted `seq` of the message — what a rewind request names.
+    pub turn_seq: i64,
+    /// The start of the message, for a picker row.
+    pub preview: String,
+}
+
+/// What a rewind's file restore does to one file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RewindFileAction {
+    /// Edited since: its earlier contents come back.
+    Revert,
+    /// Created since: it is removed.
+    Remove,
+    /// Deleted since: it is recreated.
+    Recreate,
+}
+
+/// One file a rewind's file restore touches (path relative to the project).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RewindFileChange {
+    pub path: String,
+    pub action: RewindFileAction,
+}
+
+/// What rewinding to a point would do to the project's files, shown before
+/// the user decides. Empty `changes` means there is nothing to restore: no
+/// turn from that point on changed a file, or the chat takes no checkpoints.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RewindPlan {
+    pub changes: Vec<RewindFileChange>,
+}
+
+/// A request to rewind a chat to just before one of its [`RewindPoint`]s.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RewindRequest {
+    pub turn_seq: i64,
+    /// Also put the project's files back as they were before that message.
+    #[serde(default)]
+    pub restore_files: bool,
+}
+
+/// A finished rewind: the chat continues on a fork (the original keeps every
+/// message), opened here as `view`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct RewindOutcome {
+    pub view: SessionView,
+    /// The files the restore changed; empty when files were left alone.
+    #[serde(default)]
+    pub restored: Vec<RewindFileChange>,
+    /// Present when files were restored: hand it back in a
+    /// [`RewindUndoRequest`] to return them to how they were.
+    #[serde(default)]
+    pub undo_token: Option<String>,
+}
+
+/// A request to undo a rewind's file restore.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RewindUndoRequest {
+    pub undo_token: String,
+}
+
 /// One session as an overview surface sees it: what decides whether it needs
 /// the user — freshness, whether it stopped mid-turn, and whether the user
 /// marked it finished. Workspace-level facts (git state, project names)

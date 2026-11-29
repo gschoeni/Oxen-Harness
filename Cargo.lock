@@ -967,6 +967,7 @@ version = "0.0.10"
 dependencies = [
  "async-trait",
  "harness-agent",
+ "harness-checkpoint",
  "harness-compress",
  "harness-config",
  "harness-core",

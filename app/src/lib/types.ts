@@ -85,6 +85,33 @@ export interface ImportReport {
   skipped: number;
 }
 
+/** A message a chat can be rewound to just before. */
+export interface RewindPoint {
+  turn_seq: number;
+  preview: string;
+}
+
+export type RewindFileAction = "revert" | "remove" | "recreate";
+
+/** One file a rewind's file restore touches (path relative to the project). */
+export interface RewindFileChange {
+  path: string;
+  action: RewindFileAction;
+}
+
+/** What rewinding to a point would do to the project's files. */
+export interface RewindPlan {
+  changes: RewindFileChange[];
+}
+
+/** A finished rewind: the chat continues on a fork, opened as `view`. */
+export interface RewindOutcome {
+  view: SessionView;
+  restored: RewindFileChange[];
+  /** Present when files were restored; brings them back via `undoRewind`. */
+  undo_token?: string | null;
+}
+
 export interface SessionView {
   info: SessionInfo;
   messages: ChatMessage[];

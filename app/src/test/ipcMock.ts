@@ -355,6 +355,16 @@ export const sessionFinish = vi.fn(async (_id: string) => Math.floor(Date.now() 
 export const sessionReopen = vi.fn(async (_id: string) => {});
 export const sessionMarkSeen = vi.fn(async (_id: string) => Math.floor(Date.now() / 1000));
 export const renameSession = vi.fn(async (_id: string, _title: string) => {});
+export const rewindPoints = vi.fn(async (_id?: string) => [] as { turn_seq: number; preview: string }[]);
+export const rewindPlan = vi.fn(async (_id?: string, _turnSeq?: number) => ({
+  changes: [] as { path: string; action: "revert" | "remove" | "recreate" }[],
+}));
+export const rewindSession = vi.fn(async (_id?: string, _turnSeq?: number, _restoreFiles?: boolean) => ({
+  view: { info: { ...sampleSession, session_id: "fork" }, messages: [], running: false },
+  restored: [] as { path: string; action: "revert" | "remove" | "recreate" }[],
+  undo_token: null as string | null,
+}));
+export const undoRewind = vi.fn(async (_id?: string, _undoToken?: string) => [] as { path: string; action: string }[]);
 export const openProject = vi.fn(async (path: string) => ({
   path,
   name: path,
@@ -741,6 +751,14 @@ export function resetIpc() {
   sessionReopen.mockReset().mockResolvedValue(undefined);
   sessionMarkSeen.mockReset().mockResolvedValue(Math.floor(Date.now() / 1000));
   renameSession.mockReset().mockResolvedValue(undefined);
+  rewindPoints.mockReset().mockResolvedValue([]);
+  rewindPlan.mockReset().mockResolvedValue({ changes: [] });
+  rewindSession.mockReset().mockResolvedValue({
+    view: { info: { ...sampleSession, session_id: "fork" }, messages: [], running: false },
+    restored: [],
+    undo_token: null,
+  });
+  undoRewind.mockReset().mockResolvedValue([]);
   getDefaultProjectLocation.mockReset().mockResolvedValue(null);
   setDefaultProjectLocation.mockReset().mockImplementation(async (path: string) => path);
   pickFolder.mockReset().mockResolvedValue(null);

@@ -1870,3 +1870,101 @@ async fn image_chips_survive_reopening_the_chat_in_a_fresh_service() {
         .unwrap();
     m2.assert_async().await;
 }
+
+/// A scripted `write_file` call that creates `fresh.txt`.
+const WRITE_SSE: &str = concat!(
+    "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_w\",\"type\":\"function\",\"function\":{\"name\":\"write_file\",\"arguments\":\"{\\\"path\\\":\\\"fresh.txt\\\",\\\"contents\\\":\\\"made by the turn\\\"}\"}}]}}]}\n\n",
+    "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+    "data: [DONE]\n\n"
+);
+
+#[tokio::test]
+async fn a_rewind_forks_the_chat_restores_its_files_and_can_be_undone() {
+    let mut server = mockito::Server::new_async().await;
+    let sink = Arc::new(CollectingSink::default());
+    let workspace = tempfile::tempdir().unwrap();
+    std::fs::write(workspace.path().join("kept.txt"), "here all along").unwrap();
+    let service = service_for(server.url(), sink.clone(), workspace.path());
+    let info = service.new_session().await.unwrap();
+    let session = info.session_id.clone();
+
+    let _first = sse_mock(&mut server, FINAL_SSE);
+    service
+        .run_turn(&session, "just talk".into(), vec![])
+        .await
+        .unwrap();
+    server.reset();
+    let _write = sse_mock(&mut server, WRITE_SSE);
+    let _done = server
+        .mock("POST", "/chat/completions")
+        .match_body(mockito::Matcher::Regex("wrote".into()))
+        .with_status(200)
+        .with_header("content-type", "text/event-stream")
+        .with_body(FINAL_SSE)
+        .create();
+    service
+        .run_turn(&session, "make a file".into(), vec![])
+        .await
+        .unwrap();
+    let fresh = workspace.path().join("fresh.txt");
+    assert!(fresh.exists(), "events: {:#?}", sink.events());
+
+    let points = service.rewind_points(&session).unwrap();
+    assert_eq!(
+        points
+            .iter()
+            .map(|p| p.preview.as_str())
+            .collect::<Vec<_>>(),
+        ["just talk", "make a file"]
+    );
+    let to = points[1].turn_seq;
+    let plan = service.rewind_plan(&session, to).await.unwrap();
+    let expected = vec![harness_protocol::RewindFileChange {
+        path: "fresh.txt".into(),
+        action: harness_protocol::RewindFileAction::Remove,
+    }];
+    assert_eq!(plan.changes, expected);
+
+    let outcome = service.rewind_session(&session, to, true).await.unwrap();
+    assert_eq!(outcome.restored, expected);
+    assert!(!fresh.exists());
+    assert!(workspace.path().join("kept.txt").exists());
+    // The fork holds the first exchange only; the original keeps everything.
+    let fork = outcome.view.info.session_id.clone();
+    assert_ne!(fork, session);
+    assert_eq!(service.rewind_points(&fork).unwrap().len(), 1);
+    assert_eq!(service.rewind_points(&session).unwrap().len(), 2);
+
+    let token = outcome
+        .undo_token
+        .expect("a restore hands back an undo token");
+    let undone = service.undo_rewind_files(&fork, &token).await.unwrap();
+    assert_eq!(undone.len(), 1);
+    assert!(fresh.exists());
+}
+
+#[tokio::test]
+async fn a_rewind_that_leaves_files_alone_reports_none_restored() {
+    let mut server = mockito::Server::new_async().await;
+    let sink = Arc::new(CollectingSink::default());
+    let workspace = tempfile::tempdir().unwrap();
+    let service = service_for(server.url(), sink, workspace.path());
+    let session = service.new_session().await.unwrap().session_id;
+    let _reply = sse_mock(&mut server, FINAL_SSE);
+    service
+        .run_turn(&session, "just talk".into(), vec![])
+        .await
+        .unwrap();
+
+    let to = service.rewind_points(&session).unwrap()[0].turn_seq;
+    assert!(service
+        .rewind_plan(&session, to)
+        .await
+        .unwrap()
+        .changes
+        .is_empty());
+    let outcome = service.rewind_session(&session, to, true).await.unwrap();
+    assert!(outcome.restored.is_empty());
+    assert_eq!(outcome.undo_token, None);
+    assert!(outcome.view.messages.iter().all(|m| m["role"] != "user"));
+}

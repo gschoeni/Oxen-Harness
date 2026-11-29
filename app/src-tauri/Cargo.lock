@@ -1566,6 +1566,7 @@ name = "harness-agent"
 version = "0.0.10"
 dependencies = [
  "async-trait",
+ "harness-checkpoint",
  "harness-compress",
  "harness-core",
  "harness-llm",
@@ -1580,6 +1581,18 @@ dependencies = [
  "thiserror 2.0.18",
  "tokio",
  "tokio-util",
+ "tracing",
+]
+
+[[package]]
+name = "harness-checkpoint"
+version = "0.0.10"
+dependencies = [
+ "dirs 5.0.1",
+ "harness-config",
+ "serde",
+ "thiserror 2.0.18",
+ "tokio",
  "tracing",
 ]
 
@@ -1624,6 +1637,7 @@ version = "0.0.10"
 dependencies = [
  "async-trait",
  "harness-agent",
+ "harness-checkpoint",
  "harness-compress",
  "harness-config",
  "harness-core",
@@ -1753,6 +1767,7 @@ version = "0.0.10"
 dependencies = [
  "async-trait",
  "dirs 5.0.1",
+ "harness-checkpoint",
  "harness-config",
  "serde",
  "serde_json",

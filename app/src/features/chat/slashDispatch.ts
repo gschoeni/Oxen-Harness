@@ -70,6 +70,12 @@ export async function dispatchSlashCommand(text: string): Promise<boolean> {
       case "/skills":
         state.openSettings("skills");
         break;
+      case "/rewind": {
+        const id = state.session?.session_id;
+        if (args === "undo") await state.undoRewind();
+        else if (id) state.setRewindFor(id);
+        break;
+      }
       case "/retry": {
         const id = state.session?.session_id;
         const item = id ? [...(state.threads[id] ?? [])].reverse().find((i) => i.kind === "retry") : undefined;

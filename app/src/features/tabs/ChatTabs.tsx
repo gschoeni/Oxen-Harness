@@ -69,6 +69,7 @@ export function ChatTabs() {
   const resume = useStore((s) => s.resume);
   const newChat = useStore((s) => s.newChat);
   const closeTab = useStore((s) => s.closeTab);
+  const setRewindFor = useStore((s) => s.setRewindFor);
   const closeOtherTabs = useStore((s) => s.closeOtherTabs);
   const closeTabsRight = useStore((s) => s.closeTabsRight);
   const moveTab = useStore((s) => s.moveTab);
@@ -258,6 +259,9 @@ export function ChatTabs() {
             switch (action) {
               case "rename":
                 setEditing(id);
+                break;
+              case "rewind":
+                setRewindFor(id);
                 break;
               case "close":
                 void closeTab(id);

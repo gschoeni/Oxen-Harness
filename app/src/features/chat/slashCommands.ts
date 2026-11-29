@@ -17,6 +17,7 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   { name: "/code-review", aliases: ["/review"], description: "Review uncommitted changes or compare a branch", usage: "/code-review [base-branch]" },
   { name: "/export", description: "Export this transcript as JSONL", usage: "/export [path]" },
   { name: "/skills", aliases: ["/skill"], description: "Open the discovered skills" },
+  { name: "/rewind", aliases: ["/back"], description: "Go back to before an earlier message, optionally restoring files", usage: "/rewind [undo]" },
   { name: "/retry", aliases: ["/continue"], description: "Retry an interrupted turn" },
   { name: "/location", aliases: ["/departing"], description: "Show or set the themed location", usage: "/location [place|clear]" },
   { name: "/auth", aliases: ["/login"], description: "Configure the Oxen API key", usage: "/auth [key]" },

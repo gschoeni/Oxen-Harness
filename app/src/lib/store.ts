@@ -28,6 +28,8 @@ import {
   sessionFinish,
   threadsSnapshot,
   resumeSession,
+  rewindSession as rewindSessionIpc,
+  undoRewind as undoRewindIpc,
   runCodeReview as runCodeReviewIpc,
   runTurn,
   retryTurn,
@@ -221,6 +223,8 @@ function revealRightColumn(s: Pick<AppState, "dockWidths" | "dockCollapsed">): P
 
 /** The store patch that installs a tab layout and persists it in one step,
  *  so no caller can change the strip and forget the write. */
+const fileCount = (n: number) => (n === 1 ? "1 file" : `${n} files`);
+
 function tabsPatch(chatTabs: ChatTabs): Pick<AppState, "chatTabs"> {
   setUi("chatTabs", chatTabs);
   return { chatTabs };
@@ -654,6 +658,11 @@ interface AppState {
   /** Whether the chat history modal (search every chat, open one as a tab)
    *  is showing. */
   historyOpen: boolean;
+  /** The chat whose rewind picker is showing, if any. */
+  rewindFor: string | null;
+  /** The last rewind that restored files, while it can still be undone:
+   *  the chat it opened, its undo token, and how many files it changed. */
+  rewindUndo: { session: string; token: string; files: number } | null;
   /** A workspace-relative path the Files dock should expand to, select, and
    *  scroll into view (the Gallery's "Reveal in Files"). `tick` makes the
    *  same path revealable twice; the panel clears it once done. */
@@ -963,6 +972,14 @@ interface AppState {
    *  doesn't come back as a dead tab. The visible chat is always kept. */
   pruneTabs: () => void;
   setHistoryOpen: (open: boolean) => void;
+  /** Open (or, with null, close) the rewind picker for a chat. */
+  setRewindFor: (id: string | null) => void;
+  /** Rewind a chat to just before one of its messages: the chat continues
+   *  on a fork that takes the original's tab, and with `restoreFiles` the
+   *  project's files go back too. The original stays in history. */
+  rewindChat: (id: string, turnSeq: number, restoreFiles: boolean) => Promise<void>;
+  /** Put back the files the last rewind replaced. */
+  undoRewind: () => Promise<void>;
   /** Show the Files dock and reveal a workspace-relative path in its tree. */
   revealInFiles: (path: string) => void;
   clearFilesReveal: () => void;
@@ -1586,6 +1603,8 @@ export const useStore = create<AppState>((rawSet, get) => {
     leftTab: null,
     chatTabs: parseChatTabs(getUi("chatTabs")),
     historyOpen: false,
+    rewindFor: null,
+    rewindUndo: null,
     filesReveal: null,
     editorTabs: {},
     fsChange: null,
@@ -2918,6 +2937,39 @@ export const useStore = create<AppState>((rawSet, get) => {
       }),
 
     setHistoryOpen: (historyOpen) => set({ historyOpen }),
+
+    setRewindFor: (rewindFor) => set({ rewindFor }),
+
+    rewindChat: async (id, turnSeq, restoreFiles) => {
+      const outcome = await rewindSessionIpc(id, turnSeq, restoreFiles);
+      const fork = outcome.view.info.session_id;
+      await openSession(fork, outcome.view.info);
+      // The fork is the chat now; the original lives on in history.
+      set((s) => ({
+        ...tabsPatch(withoutTabs(s.chatTabs, [id])),
+        rewindUndo: outcome.undo_token
+          ? { session: fork, token: outcome.undo_token, files: outcome.restored.length }
+          : null,
+      }));
+      const files = outcome.restored.length;
+      get().addNotice(
+        files > 0
+          ? `Rewound on a new chat and restored ${fileCount(files)}. /rewind undo puts the files back; the full conversation is still in history.`
+          : "Rewound on a new chat. The full conversation is still in history.",
+      );
+      void get().refreshHistory();
+    },
+
+    undoRewind: async () => {
+      const undo = get().rewindUndo;
+      if (!undo) {
+        get().addNotice("Nothing to undo — no rewind has restored files.");
+        return;
+      }
+      const restored = await undoRewindIpc(undo.session, undo.token);
+      set({ rewindUndo: null });
+      get().addNotice(`Rewind undone: ${fileCount(restored.length)} put back.`);
+    },
 
     refreshGitStatus: async (root) => {
       try {

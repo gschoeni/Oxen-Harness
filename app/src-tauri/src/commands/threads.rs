@@ -70,6 +70,50 @@ pub(crate) async fn rename_session(
     state.service.rename_session(&id, &title)
 }
 
+/// The messages a chat can be rewound to just before.
+#[tauri::command]
+pub(crate) async fn rewind_points(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Vec<harness_protocol::RewindPoint>, String> {
+    state.service.rewind_points(&id)
+}
+
+/// What rewinding to `turn_seq` would do to the project's files.
+#[tauri::command]
+pub(crate) async fn rewind_plan(
+    state: State<'_, AppState>,
+    id: String,
+    turn_seq: i64,
+) -> Result<harness_protocol::RewindPlan, String> {
+    state.service.rewind_plan(&id, turn_seq).await
+}
+
+/// Rewind a chat to just before a message, on a fork; optionally restore
+/// the project's files too.
+#[tauri::command]
+pub(crate) async fn rewind_session(
+    state: State<'_, AppState>,
+    id: String,
+    turn_seq: i64,
+    restore_files: bool,
+) -> Result<harness_protocol::RewindOutcome, String> {
+    state
+        .service
+        .rewind_session(&id, turn_seq, restore_files)
+        .await
+}
+
+/// Return the files a rewind restored to how they were before it.
+#[tauri::command]
+pub(crate) async fn undo_rewind(
+    state: State<'_, AppState>,
+    id: String,
+    undo_token: String,
+) -> Result<Vec<harness_protocol::RewindFileChange>, String> {
+    state.service.undo_rewind_files(&id, &undo_token).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

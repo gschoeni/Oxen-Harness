@@ -105,6 +105,10 @@ import type {
   TaskSummary,
   ProjectOpenEvent,
   TurnEndedEvent,
+  RewindFileChange,
+  RewindOutcome,
+  RewindPlan,
+  RewindPoint,
 } from "./types";
 
 // ---- session / agent -------------------------------------------------------
@@ -301,6 +305,17 @@ export const sessionMarkSeen = (id: string) => invoke<number>("session_mark_seen
 /** Name a chat; a blank name lets it title itself by its first message again. */
 export const renameSession = (id: string, title: string) =>
   invoke<void>("rename_session", { id, title });
+/** The messages a chat can be rewound to just before, oldest first. */
+export const rewindPoints = (id: string) => invoke<RewindPoint[]>("rewind_points", { id });
+/** What rewinding to `turnSeq` would do to the project's files. */
+export const rewindPlan = (id: string, turnSeq: number) =>
+  invoke<RewindPlan>("rewind_plan", { id, turnSeq });
+/** Rewind a chat to just before a message, on a fork. */
+export const rewindSession = (id: string, turnSeq: number, restoreFiles: boolean) =>
+  invoke<RewindOutcome>("rewind_session", { id, turnSeq, restoreFiles });
+/** Return the files a rewind restored to how they were before it. */
+export const undoRewind = (id: string, undoToken: string) =>
+  invoke<RewindFileChange[]>("undo_rewind", { id, undoToken });
 
 // ---- projects (chats grouped by working directory) -------------------------
 

@@ -9,6 +9,7 @@ import { Settings } from "./features/settings/Settings";
 import { HomePage } from "./features/home/HomePage";
 import { InspectorDrawer } from "./features/inspector/Inspector";
 import { HistoryModal } from "./features/history/HistoryModal";
+import { RewindModal } from "./features/history/RewindModal";
 import { useChatTabShortcuts } from "./features/tabs/shortcuts";
 import { activeTheme, fsUnwatch, fsWatch } from "./lib/ipc";
 import { useStore } from "./lib/store";
@@ -25,6 +26,7 @@ export default function App() {
   const settingsOpen = useStore((s) => s.settingsOpen);
   const homeOpen = useStore((s) => s.homeOpen);
   const historyOpen = useStore((s) => s.historyOpen);
+  const rewindFor = useStore((s) => s.rewindFor);
   const sessionId = useStore((s) => s.session?.session_id);
   const workspace = useStore((s) => s.session?.workspace ?? null);
   const syncPreview = useStore((s) => s.syncPreview);
@@ -107,6 +109,7 @@ export default function App() {
       {homeOpen && <HomePage />}
       {settingsOpen && <Settings />}
       {historyOpen && <HistoryModal />}
+      {rewindFor && <RewindModal chat={rewindFor} />}
       <InspectorDrawer />
     </div>
   );
