@@ -16,7 +16,7 @@ use super::keys::Mode;
 use super::layout::{queue_rows, Focus, QueueRow, MAX_QUEUE_ROWS, QUEUE_FRAME_ROWS};
 use super::pinned::{PinnedPlan, Section, SectionKind};
 use super::text::{composer_prompt, render_buffer, render_text_line, wrap_line};
-use super::{Live, DIVIDER_ROWS, MAX_INPUT_ROWS, SPACER_ROWS};
+use super::{Follow, Live, DIVIDER_ROWS, MAX_INPUT_ROWS, SPACER_ROWS};
 
 /// The escape sequence to (re)carve the DECSTBM scroll region so its bottom is
 /// `new_bottom` (rows `1..=new_bottom`), reserving `rows - new_bottom` pinned
@@ -177,9 +177,31 @@ impl Live {
     /// conversation (see [`super::Follow`]) it is the row the output cursor
     /// has reached plus what the spinner needs under it — never lower than
     /// carved before, and never past the anchor, where following ends.
-    fn region_target(&mut self, plan: &PinnedPlan) -> u16 {
+    fn region_target(&mut self, plan: &PinnedPlan, force_region: bool) -> u16 {
         let anchor = plan.region_bottom(self.rows);
         let Some(mut follow) = self.follow else {
+            // The pinned area shrank under a full region (a command's output
+            // card closed, the queue emptied). Growing the region to the
+            // anchor would open the freed rows as a void between the output
+            // and the pinned area, closing only as later output scrolled
+            // into it. Follow the conversation instead: the region keeps its
+            // bottom, the pinned area moves up under it, and it slides back
+            // down as output arrives.
+            if !force_region && anchor > self.region_bottom {
+                let extra = if self.spinner.is_some() {
+                    self.region.tail_extra()
+                } else {
+                    0
+                };
+                // The row counter isn't drained while anchored; what it
+                // holds is already on screen, above the cursor row below.
+                self.advance.take_rows();
+                self.follow = Some(Follow {
+                    row: self.region_bottom.saturating_sub(extra),
+                    bottom: self.region_bottom,
+                });
+                return self.region_bottom;
+            }
             return anchor;
         };
         follow.row = follow.row.saturating_add(self.advance.take_rows() as u16);
@@ -226,7 +248,7 @@ impl Live {
             return;
         }
         let plan = self.pinned_plan();
-        let new_bottom = self.region_target(&plan);
+        let new_bottom = self.region_target(&plan, force_region);
         // The spinner's breathing rows need a region three rows tall.
         self.region.set_padded(new_bottom >= 3);
 
@@ -251,6 +273,11 @@ impl Live {
                 buf.push_str(&format!("\x1b[{row};1H\x1b[2K{line}"));
                 row += 1;
             }
+        }
+        // Following the conversation, the plan can end above the bottom row:
+        // clear what an earlier, taller paint left there.
+        for stale in row..=self.rows {
+            buf.push_str(&format!("\x1b[{stale};1H\x1b[2K"));
         }
         buf.push_str("\x1b8");
         // Synchronized output (mode 2026): the terminal holds the whole frame

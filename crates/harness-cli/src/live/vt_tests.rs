@@ -818,3 +818,86 @@ fn screen_of(prelude: &str, bytes: &[u8], cols: u16, rows: u16) -> vt100::Parser
     parser.process(bytes);
     parser
 }
+
+/// A shell command's output card takes pinned rows while it runs. When it
+/// closes under a full screen, those rows must not open as a void between
+/// the spinner and the meters (it lingered there for as long as the model
+/// thought, closing only when more output pushed into it): the pinned area
+/// sits right under the output, just as it did before the card opened.
+#[test]
+fn a_closed_tool_card_leaves_no_void_under_the_spinner() {
+    let (cols, rows) = (60, 24);
+    let (mut live, handle) = capture_live(cols, rows);
+    let paused = Arc::new(AtomicBool::new(false));
+    live.begin_turn(&[]);
+    for i in 1..=40 {
+        live.print_line(&format!("line {i}"));
+    }
+    live.tick_spinner();
+    live.flush_paint();
+    let gap = |handle: &super::sink::CaptureHandle| {
+        let rows = rows_text(&screen(handle, cols, rows, ""));
+        let spinner = rows
+            .iter()
+            .rposition(|r| r.contains("…  ("))
+            .expect("spinner");
+        let divider = rows
+            .iter()
+            .position(|r| r.starts_with("──"))
+            .expect("divider");
+        (divider - spinner, rows.join("\n"))
+    };
+    let (before, _) = gap(&handle);
+
+    live.on_event(
+        &AgentEvent::ToolStart {
+            call_id: "c1".into(),
+            name: "run_shell".into(),
+            arguments: r#"{"command":"cargo test"}"#.into(),
+        },
+        &paused,
+    );
+    live.on_event(
+        &AgentEvent::ToolProgress {
+            call_id: "c1".into(),
+            name: "run_shell".into(),
+            chunk: (1..=8).map(|i| format!("out {i}\n")).collect(),
+        },
+        &paused,
+    );
+    live.flush_paint();
+    live.on_event(
+        &AgentEvent::ToolEnd {
+            call_id: "c1".into(),
+            name: "run_shell".into(),
+            result: "exit_code: 0\n--- stdout ---\nok".into(),
+        },
+        &paused,
+    );
+    // The model thinks: only the spinner moves.
+    live.tick_spinner();
+    live.flush_paint();
+
+    let (after, screen_text) = gap(&handle);
+    assert!(
+        after <= before,
+        "{after} rows from the spinner to the divider, {before} before the card:\n{screen_text}"
+    );
+
+    // Output that follows slides the pinned area back down to the bottom.
+    for i in 41..=60 {
+        live.print_line(&format!("line {i}"));
+    }
+    live.flush_paint();
+    let rows_now = rows_text(&screen(&handle, cols, rows, ""));
+    assert!(
+        rows_now[rows as usize - 2].starts_with("──"),
+        "divider back on its row:\n{}",
+        rows_now.join("\n")
+    );
+    let (settled, screen_text) = gap(&handle);
+    assert_eq!(
+        settled, before,
+        "no void once anchored again:\n{screen_text}"
+    );
+}
