@@ -649,3 +649,76 @@ async fn shared_tool_calls_in_one_reply_overlap_and_results_keep_call_order() {
         ]
     );
 }
+
+/// A model that schedules a check-in and says it will come back with the
+/// result has done its work: the delivery will wake it. Nudging it as an
+/// unfulfilled "I'll…" sent it round again to schedule a duplicate.
+#[tokio::test]
+async fn a_scheduled_check_in_ends_the_turn_without_an_intent_nudge() {
+    let mut server = mockito::Server::new_async().await;
+    let schedule = concat!(
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"run_shell\",\"arguments\":\"{\\\"command\\\":\\\"sleep 30 && echo done\\\"}\"}}]}}]}\n\n",
+        "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+        "data: [DONE]\n\n"
+    );
+    let announce = concat!(
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Now I'll go ahead and look at the results then.\"},\"finish_reason\":\"stop\"}]}\n\n",
+        "data: [DONE]\n\n"
+    );
+    let first = server
+        .mock("POST", "/chat/completions")
+        .match_request(|r| {
+            !String::from_utf8_lossy(r.body().unwrap()).contains("scheduled check-in")
+        })
+        .with_status(200)
+        .with_header("content-type", "text/event-stream")
+        .with_body(schedule)
+        .expect(1)
+        .create_async()
+        .await;
+    let second = server
+        .mock("POST", "/chat/completions")
+        .with_status(200)
+        .with_header("content-type", "text/event-stream")
+        .with_body(announce)
+        .expect(1)
+        .create_async()
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = harness_tools::Workspace::new(dir.path()).unwrap();
+    let tools = ToolRegistry::default_for_workspace(workspace);
+    let background = tools.background_tasks().cloned().unwrap();
+    let store = Arc::new(HistoryStore::open_in_memory().unwrap());
+    let session = store
+        .create_session(&harness_store::SessionMeta {
+            workspace: dir.path().display().to_string(),
+            model: "m".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let config = AgentConfig {
+        system_prompt: None,
+        ..AgentConfig::default()
+    };
+    let mut agent = Agent::new(
+        OxenClient::new(server.url(), "k", "m"),
+        tools,
+        store,
+        session,
+        config,
+    )
+    .unwrap();
+    let mut nudged = false;
+    let out = agent
+        .run_turn("watch the sweep", |e| {
+            nudged |= matches!(e, AgentEvent::Nudged { .. })
+        })
+        .await
+        .unwrap();
+    assert_eq!(out, "Now I'll go ahead and look at the results then.");
+    assert!(!nudged, "no intent nudge while the check-in is pending");
+    first.assert_async().await;
+    second.assert_async().await;
+    assert_eq!(background.running_count().await, 1);
+    background.kill(1).await.unwrap();
+}

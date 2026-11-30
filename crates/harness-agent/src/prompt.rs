@@ -450,6 +450,8 @@ fn hands_turn_to_user(t: &str) -> bool {
         "when it's ready",
         "when it finishes",
         "when it lands",
+        "report back",
+        "check back",
     ];
     let last_paragraph = t.trim_end().rsplit("\n\n").next().unwrap_or(t);
     last_paragraph.contains('?') || HAND_OFFS.iter().any(|h| t.contains(h))
@@ -656,6 +658,10 @@ mod tests {
         assert!(!looks_like_unfulfilled_intent(
             "Queued — 5s, 480p draft.\n\nI'll show it here the moment it lands. If you \
              like the motion, I can re-render it at 720p."
+        ));
+        // A check-in it scheduled will wake it.
+        assert!(!looks_like_unfulfilled_intent(
+            "Scheduled a check-in in 20 minutes; I'll report back with the sweep status."
         ));
         // A question earlier in the reply doesn't excuse a trailing announcement.
         assert!(looks_like_unfulfilled_intent(

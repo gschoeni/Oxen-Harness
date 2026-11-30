@@ -484,8 +484,16 @@ impl Agent {
                 if self.deliver_settled_tasks(&mut on_event).await? {
                     continue;
                 }
-                // Otherwise: a corrective, or the final answer.
-                match self.nudge_before_ending(&assembled.content, &mut turn) {
+                // Otherwise: a corrective, or the final answer. Background
+                // work still running (a scheduled check-in, a build) makes an
+                // "I'll report back" a promise the delivery will keep, not a
+                // stall.
+                let waiting_on_background = match self.tools.background_tasks() {
+                    Some(tasks) => tasks.running_count().await > 0,
+                    None => false,
+                };
+                match self.nudge_before_ending(&assembled.content, waiting_on_background, &mut turn)
+                {
                     true => continue,
                     false => return Ok(assembled.content),
                 }
@@ -856,14 +864,22 @@ impl Agent {
     ///
     /// Each corrective fires at most once per turn and is never persisted, so
     /// it stays out of both the stored transcript and the visible chat.
-    fn nudge_before_ending(&self, reply: &str, turn: &mut TurnState) -> bool {
+    fn nudge_before_ending(
+        &self,
+        reply: &str,
+        waiting_on_background: bool,
+        turn: &mut TurnState,
+    ) -> bool {
         // A non-interrupting stream rule lets this reply land, then asks for one
         // more round carrying its correction.
         if turn.nudge.is_some() {
             return true;
         }
         // "I'll go and do X" with no call to actually do it.
-        if !turn.intent_nudged && prompt::looks_like_unfulfilled_intent(reply) {
+        if !turn.intent_nudged
+            && !waiting_on_background
+            && prompt::looks_like_unfulfilled_intent(reply)
+        {
             turn.intent_nudged = true;
             turn.set_nudge(
                 prompt::INTENT_NUDGE,

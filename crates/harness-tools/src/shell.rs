@@ -33,6 +33,14 @@ pub const RUN_SHELL_TOOL: &str = "run_shell";
 /// takes: past a minute the agent is more useful doing something else, and the
 /// task's final output is delivered when it lands.
 const DEFAULT_TIMEOUT_MS: u64 = 60_000;
+/// The longest a foreground command is waited on, whatever `timeout_ms`
+/// asks for. A turn blocked on a command is a turn the user can't talk to,
+/// and a model that wants to wait 20 minutes for a job is better served by
+/// a background task it's woken for (see [`check_in_delay`]).
+const MAX_FOREGROUND_MS: u64 = 120_000;
+/// A command that opens with a `sleep` at least this long is a check-in:
+/// "look at this again in N seconds". It runs detached from the start.
+const CHECK_IN_MIN_SECS: f64 = 20.0;
 /// Hard cap on how much stdout/stderr (each) is returned to the model.
 const MAX_STREAM_CHARS: usize = 30_000;
 
@@ -212,21 +220,26 @@ impl TypedTool for ShellTool {
     }
 
     fn description(&self) -> &str {
-        "Run a shell command. Returns exit code, stdout, and stderr. The working directory \
-         and exported variables persist between calls (starting at the project root), so \
-         `cd` and `export` stick and need not be repeated. Waits 60 seconds (`timeout_ms`); \
-         a command still running then continues as a background task whose final output is \
-         delivered to you automatically when it finishes — never poll for it, get on with \
-         other work. `is_background: true` starts servers and long builds detached, \
-         delivered the same way. Prefer the dedicated tools for file work: \
-         `find_files`/`search_files`/`read_file` over `find`/`grep`/`cat`, and \
-         `write_file`/`edit_file` over redirects/`sed`."
+        "Run a shell command; returns exit code, stdout, stderr. Directory and exported \
+         variables persist between calls. Waits up to 60s (`timeout_ms`, max 120000); a \
+         command still running then becomes a background task whose output is delivered to \
+         you when it finishes — never poll, do other work. `is_background: true` starts \
+         servers and long builds detached. To check something later, run \
+         `sleep <secs> && <check>`: it is scheduled and wakes you with its output even after \
+         your turn ends, so end your turn rather than wait. Prefer `find_files`/\
+         `search_files`/`read_file` over `find`/`grep`/`cat`, and `write_file`/`edit_file` \
+         over redirects/`sed`."
     }
 
     async fn run(&self, args: ShellArgs, _call: &CallContext) -> Result<String, ToolError> {
         let command = &args.command;
         let timeout_ms = args.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS);
         let background = args.is_background.unwrap_or(false);
+        // Only with a task registry: without one nothing could deliver it.
+        let check_in = (self.tasks.is_some() && !background)
+            .then(|| check_in_delay(command))
+            .flatten();
+        let detached = background || check_in.is_some();
         let (cwd, env) = {
             let session = self.lock_session()?;
             (session.cwd().to_path_buf(), session.env().clone())
@@ -234,7 +247,7 @@ impl TypedTool for ShellTool {
         // A background command inherits the session's directory and
         // environment but never changes them: a dev server left running must
         // not decide where the next foreground command lands.
-        let carrier = (!background).then(StateFile::new);
+        let carrier = (!detached).then(StateFile::new);
         let to_run = match &carrier {
             Some(state) => ShellSession::wrap(command, state.path()),
             None => command.clone(),
@@ -242,6 +255,9 @@ impl TypedTool for ShellTool {
 
         if let Some(tasks) = &self.tasks {
             let id = tasks.spawn(&to_run, &cwd, MAX_STREAM_CHARS, &env).await?;
+            if let Some(delay) = check_in {
+                return Ok(scheduled(id, delay, command));
+            }
             if background {
                 return Ok(format!(
                     "started background task {id}: {command}\n\
@@ -252,6 +268,7 @@ impl TypedTool for ShellTool {
             }
             // While waited on, the command's output streams to the UI.
             tasks.set_foreground(Some(id));
+            let timeout_ms = timeout_ms.min(MAX_FOREGROUND_MS);
             let outcome = self
                 .wait_or_steer(tasks, id, Duration::from_millis(timeout_ms))
                 .await;
@@ -355,6 +372,50 @@ const STEERED_EARLY: &str =
 /// The result for a command that outlived the foreground wait, in either
 /// direction. The promise of automatic delivery is the whole point: without
 /// it the model burns calls polling `task_output`.
+/// How long a command waits before doing anything, when it opens with a
+/// `sleep` long enough to make it a check-in (`sleep 600 && ./status.sh`,
+/// `sleep 5m; curl …`, or a bare `sleep 90` used as a timer).
+///
+/// Waiting in the foreground for that blocks the whole turn: the user can't
+/// talk to the agent, and each poll re-reads the conversation. Run detached,
+/// the agent carries on or ends its turn, and the output wakes it.
+pub fn check_in_delay(command: &str) -> Option<Duration> {
+    let rest = command.trim_start().strip_prefix("sleep ")?.trim_start();
+    let (amount, after) = rest.split_at(
+        rest.find(|c: char| c.is_whitespace() || c == ';' || c == '&')
+            .unwrap_or(rest.len()),
+    );
+    let after = after.trim_start();
+    if !(after.is_empty() || after.starts_with("&&") || after.starts_with(';')) {
+        return None;
+    }
+    let (number, scale) = match amount.char_indices().last()? {
+        (i, 's') => (&amount[..i], 1.0),
+        (i, 'm') => (&amount[..i], 60.0),
+        (i, 'h') => (&amount[..i], 3600.0),
+        _ => (amount, 1.0),
+    };
+    let secs = number.parse::<f64>().ok()? * scale;
+    (secs.is_finite() && secs >= CHECK_IN_MIN_SECS).then(|| Duration::from_secs_f64(secs))
+}
+
+/// What `run_shell` says when it schedules a check-in.
+fn scheduled(id: u64, delay: Duration, command: &str) -> String {
+    let mins = delay.as_secs() / 60;
+    let when = match (mins, delay.as_secs() % 60) {
+        (0, secs) => format!("{secs}s"),
+        (m, 0) => format!("{m}m"),
+        (m, secs) => format!("{m}m{secs}s"),
+    };
+    format!(
+        "scheduled check-in (task {id}) in {when}: {command}\n\
+         It runs in the background. Its output will be delivered to you automatically, and \
+         you will be woken to act on it even if your turn has ended — do not wait or poll \
+         for it. Carry on with other work, or end your turn now and tell the user when \
+         you'll check back."
+    )
+}
+
 fn backgrounded(id: u64, headline: &str, tail: &str) -> String {
     format!(
         "exit_code: still-running\n{headline}\n\
@@ -577,6 +638,67 @@ mod tests {
             .get(hash)
             .unwrap()
             .contains("test tests::case_77 ... ok"));
+    }
+
+    #[test]
+    fn a_leading_sleep_long_enough_is_a_check_in() {
+        let secs = |c: &str| check_in_delay(c).map(|d| d.as_secs());
+        assert_eq!(
+            secs("sleep 1200 && .venv/bin/python sweep.py status"),
+            Some(1200)
+        );
+        assert_eq!(secs("sleep 90; curl -s localhost:8000/health"), Some(90));
+        assert_eq!(secs("sleep 5m && ./status.sh"), Some(300));
+        assert_eq!(secs("  sleep 1.5h"), Some(5400));
+        assert_eq!(secs("sleep 600&&ls"), Some(600));
+        assert_eq!(
+            secs("sleep 2 && cargo test"),
+            None,
+            "a short pause isn't one"
+        );
+        assert_eq!(secs("sleep 60 | cat"), None);
+        assert_eq!(
+            secs("cargo build && sleep 600"),
+            None,
+            "the sleep must come first"
+        );
+        assert_eq!(secs("sleep $DELAY && x"), None);
+    }
+
+    /// The pattern from a real session: the model slept 20 minutes in the
+    /// foreground, 55 times, with the user locked out of the chat.
+    #[tokio::test]
+    async fn a_check_in_returns_at_once_and_its_output_is_delivered_later() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = Workspace::new(dir.path()).unwrap();
+        let tasks = crate::tasks::BackgroundTasks::in_temp();
+        let tool = ShellTool::with_tasks(ws, tasks.clone());
+        let out = tool
+            .invoke(serde_json::json!({
+                "command": "sleep 20 && echo checked",
+                "timeout_ms": 1_260_000
+            }))
+            .await
+            .unwrap();
+        assert!(out.starts_with("scheduled check-in (task "), "{out}");
+        assert!(out.contains("in 20s"), "{out}");
+        assert_eq!(tasks.running_count().await, 1, "it runs detached");
+        tasks.kill(1).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_requested_foreground_wait_is_capped() {
+        const { assert!(MAX_FOREGROUND_MS < 1_260_000) };
+        let dir = tempfile::tempdir().unwrap();
+        let ws = Workspace::new(dir.path()).unwrap();
+        let tasks = crate::tasks::BackgroundTasks::in_temp();
+        let tool = ShellTool::with_tasks(ws, tasks);
+        // A short command still returns its output, whatever it asked for.
+        let out = tool
+            .invoke(serde_json::json!({"command": "echo hi", "timeout_ms": 1_260_000}))
+            .await
+            .unwrap();
+        assert!(out.contains("hi"), "{out}");
     }
 
     #[tokio::test]

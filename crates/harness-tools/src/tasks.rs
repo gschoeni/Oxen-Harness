@@ -407,6 +407,21 @@ impl BackgroundTasks {
         text
     }
 
+    /// The task's log from byte `from` on, and the offset to read from next,
+    /// without moving the `task_output` cursor — for a host following a task
+    /// live. Empty once nothing new has been written.
+    pub async fn read_log(&self, id: u64, from: u64) -> (String, u64) {
+        let log_path = {
+            let tasks = self.tasks.lock().await;
+            match tasks.get(&id) {
+                Some(entry) => entry.log_path.clone(),
+                None => return (String::new(), from),
+            }
+        };
+        let (text, next, _) = read_since(&log_path, from, false).await;
+        (text, next)
+    }
+
     /// Wait up to `timeout` for task `id` to exit. `None` means it's still
     /// running when time ran out (the caller decides what that means —
     /// `run_shell` reports it as auto-backgrounded).
@@ -810,14 +825,15 @@ async fn read_since(path: &Path, cursor: u64, final_read: bool) -> (String, u64,
 pub struct TaskOutputArgs {
     /// The id `run_shell` returned when the task started (or auto-backgrounded).
     pub task_id: u64,
-    /// Block up to this many ms for it to finish (default 0, max 600000).
+    /// Block up to this many ms for it to finish (default 0, max 120000).
     /// Use only when you have nothing else to do until it finishes.
     pub wait_ms: Option<u64>,
 }
 
-/// The longest a `task_output` call will block. Past ten minutes the model has
-/// stopped waiting for a task and started hiding from the user.
-const MAX_TASK_WAIT_MS: u64 = 600_000;
+/// The longest a `task_output` call will block: the same ceiling as a
+/// foreground `run_shell`. A turn blocked here is one the user can't talk
+/// to; a finished task's output arrives (and wakes the agent) on its own.
+const MAX_TASK_WAIT_MS: u64 = 120_000;
 
 /// Check on a background task: status + output since the last check.
 pub struct TaskOutputTool {
