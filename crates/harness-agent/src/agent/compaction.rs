@@ -79,7 +79,7 @@ impl Agent {
             if self.calibrated(raw).saturating_mul(100)
                 >= budget.saturating_mul(PREFIRE_THRESHOLD_PERCENT)
             {
-                self.maybe_prefire();
+                self.maybe_prefire(tool_defs);
             }
             return Ok(raw);
         }
@@ -150,35 +150,19 @@ impl Agent {
         let Some(cut) = compact::summary_cut_index(&self.messages, KEEP_RECENT_TURNS) else {
             return Ok(self.fits_budget(budget, tool_defs));
         };
-        let start = self.transcript_start();
-        let rendered = compact::render_for_summary(&self.messages[start..cut]);
-        // Summarization runs on the (possibly cheaper) summary model: it
-        // re-reads the whole elided span, which at frontier rates would make
-        // every compaction cost a frontier-sized prompt.
-        let prompt_estimate =
-            budget::estimate_tokens_for_chars(compact::SUMMARY_PROMPT.len() + rendered.len());
-        let started = std::time::Instant::now();
+        let job = self.summary_job(cut, tool_defs);
         let _slot = self
             .tree_call_slot(&tokio_util::sync::CancellationToken::new())
             .await?;
-        let assembled = summarize(&self.client, self.summary_model(), rendered).await?;
-        let (prompt, completion) = budget::split_oneshot_usage(&assembled, prompt_estimate);
-        self.record_usage_event(
-            self.summary_model(),
-            prompt,
-            completion,
-            "summary",
-            &CallOutcome {
-                latency_ms: Some(started.elapsed().as_millis() as u64),
-                ..CallOutcome::default()
-            },
-        );
-        self.apply_summary(
-            cut,
-            &assembled.content,
-            "summarized earlier conversation",
-            on_event,
-        );
+        let run = run_summary(&self.client, job).await;
+        self.record_summary_run(&run);
+        match run.result {
+            Ok(summary) => {
+                self.apply_summary(cut, &summary, "summarized earlier conversation", on_event)
+            }
+            // Nothing usable came back: the turn can't go on without room.
+            Err(e) => return Err(e.into()),
+        }
         Ok(self.fits_budget(budget, tool_defs))
     }
 
@@ -204,6 +188,103 @@ impl Agent {
             "summary",
             &CallOutcome::default(),
         );
+    }
+
+    /// Record every call a summary run made, with what the provider served
+    /// from cache, so a summary read off the cached prefix is priced as one.
+    fn record_summary_run(&self, run: &SummaryRun) {
+        for call in &run.calls {
+            match &call.reply {
+                Some(assembled) => {
+                    let (prompt, completion) =
+                        budget::split_oneshot_usage(assembled, call.prompt_estimate);
+                    let usage = assembled.usage.as_ref();
+                    self.record_usage_event(
+                        self.summary_model(),
+                        prompt,
+                        completion,
+                        "summary",
+                        &CallOutcome {
+                            cached_prompt_tokens: usage
+                                .map_or(0, |u| u.cached_prompt_tokens() as usize),
+                            cache_write_tokens: usage
+                                .map_or(0, |u| u.cache_write_tokens() as usize),
+                            latency_ms: Some(call.latency_ms),
+                            ..CallOutcome::default()
+                        },
+                    );
+                }
+                None => self.record_summary_usage(call.prompt_estimate, 0),
+            }
+        }
+    }
+
+    /// The calls that summarize `[transcript_start()..cut)`.
+    ///
+    /// When the summary runs on the conversation's own model, the first try
+    /// resends the request as it was last sent and appends the instruction,
+    /// so the provider reads the whole conversation from its prompt cache
+    /// instead of billing the span afresh. The kept turns ride along (cached
+    /// too), and the instruction says where the summary stops. The fallback,
+    /// and the only call when a cheaper summary model is configured or the
+    /// conversation is too big to resend, is a compact rendering of just the
+    /// span.
+    pub(super) fn summary_job(
+        &mut self,
+        cut: usize,
+        tool_defs: &[serde_json::Value],
+    ) -> SummaryJob {
+        let start = self.transcript_start();
+        let rendered = compact::render_for_summary(&self.messages[start..cut]);
+        let fallback = SummaryCall {
+            prompt_estimate: budget::estimate_tokens_for_chars(
+                compact::SUMMARY_PROMPT.len() + rendered.len(),
+            ),
+            request: ChatRequest::new(
+                self.summary_model(),
+                vec![
+                    ChatMessage::system(compact::SUMMARY_PROMPT.to_string()),
+                    ChatMessage::user(rendered),
+                ],
+            )
+            .max_tokens(SUMMARY_MAX_TOKENS)
+            .streaming(true),
+            // Cut off is still better than nothing at this point.
+            accept_truncated: true,
+        };
+
+        let live_tokens =
+            self.calibrated(budget::estimate_prompt_tokens(&self.messages, tool_defs));
+        let fits = live_tokens.saturating_add(SUMMARY_MAX_TOKENS + 1_000) <= self.context_window();
+        if self.summary_model() != self.config.model || !fits {
+            return SummaryJob {
+                calls: vec![fallback],
+            };
+        }
+        let (mut outbound, _) = self.prepare_outbound();
+        outbound.push(ChatMessage::user(compact::live_summary_instruction(
+            &self.messages[cut],
+            KEEP_RECENT_TURNS,
+        )));
+        let anchors = self
+            .config
+            .prompt_cache
+            .anchors_for(&self.config.model, &outbound);
+        let live = SummaryCall {
+            prompt_estimate: live_tokens,
+            // Same model, tools, tier and anchors as the turn's requests, so
+            // the prefix is byte-for-byte the one the provider has cached.
+            request: ChatRequest::new(&self.config.model, outbound)
+                .with_tools(tool_defs.to_vec())
+                .max_tokens(SUMMARY_MAX_TOKENS)
+                .streaming(true)
+                .with_service_tier(self.config.service_tier.clone())
+                .with_cache_anchors(anchors),
+            accept_truncated: false,
+        };
+        SummaryJob {
+            calls: vec![live, fallback],
+        }
     }
 
     /// Where the summarizable transcript begins: past the leading system
@@ -245,7 +326,7 @@ impl Agent {
     /// the result is consumed by [`Agent::consume_prefire`] when compaction
     /// actually triggers. Costs one speculative model call; if compaction
     /// never triggers the result is simply dropped.
-    pub(super) fn maybe_prefire(&mut self) {
+    pub(super) fn maybe_prefire(&mut self, tool_defs: &[serde_json::Value]) {
         if self.prefire.is_some() {
             return;
         }
@@ -256,14 +337,11 @@ impl Agent {
         if cut <= start {
             return;
         }
-        let rendered = compact::render_for_summary(&self.messages[start..cut]);
-        // The call's approximate input cost, kept so its spend is accounted
-        // even when the provider reports no usage (or the summary is later
-        // discarded) — the request hits the provider either way.
-        let prompt_estimate =
-            budget::estimate_tokens_for_chars(compact::SUMMARY_PROMPT.len() + rendered.len());
+        let job = self.summary_job(cut, tool_defs);
+        // The first call's approximate input cost, kept so its spend is
+        // accounted if the task is dropped before it reports.
+        let prompt_estimate = job.calls.first().map_or(0, |c| c.prompt_estimate);
         let client = self.client.clone();
-        let model = self.summary_model().to_string();
         // A lane's prefire waits its turn like any of its calls.
         let slots = (self.config.depth > 0)
             .then(|| self.config.tree.clone())
@@ -273,7 +351,7 @@ impl Agent {
                 Some(tree) => tree.call_slot().await.ok(),
                 None => None,
             };
-            summarize(&client, &model, rendered).await
+            run_summary(&client, job).await
         });
         self.prefire = Some(PrefireSummary {
             cut,
@@ -303,23 +381,21 @@ impl Agent {
             pre.handle.abort();
             return false;
         }
-        let prompt_estimate = pre.prompt_estimate;
         // Usually already finished; if the hard threshold arrived first, this
         // waits out the remainder — no worse than the synchronous call.
-        let Ok(Ok(assembled)) = pre.handle.await else {
-            self.record_summary_usage(prompt_estimate, 0);
+        let Ok(run) = pre.handle.await else {
+            self.record_summary_usage(pre.prompt_estimate, 0);
             return false;
         };
-        // Account the speculative call's spend (provider-reported when
+        // Account the speculative calls' spend (provider-reported when
         // available, estimated otherwise) — same policy as [`Agent::complete`].
-        let (prompt, completion) = budget::split_oneshot_usage(&assembled, prompt_estimate);
-        self.record_summary_usage(prompt, completion);
-        if assembled.content.is_empty() {
+        self.record_summary_run(&run);
+        let Ok(summary) = run.result else {
             return false;
-        }
+        };
         self.apply_summary(
             pre.cut,
-            &assembled.content,
+            &summary,
             "summarized earlier conversation (prepared in background)",
             on_event,
         );
@@ -327,22 +403,102 @@ impl Agent {
     }
 }
 
-/// One-shot summarization call used by the background prefire task — free of
-/// `&self` so it can run on a spawned task while the agent keeps working.
-/// Usage is accounted by the consumer (see [`Agent::consume_prefire`]).
-async fn summarize(
-    client: &OxenClient,
-    model: &str,
-    rendered: String,
-) -> Result<AssembledMessage, harness_llm::LlmError> {
-    let messages = vec![
-        ChatMessage::system(compact::SUMMARY_PROMPT.to_string()),
-        ChatMessage::user(rendered),
-    ];
-    let request = ChatRequest::new(model, messages).streaming(true);
-    client
-        .stream_chat(&request, &CancellationToken::new(), |_| {})
-        .await
+/// The most a compaction summary may run to. Uncapped, a rambling summary
+/// could spend the model's whole reply limit at output rates, and a summary
+/// that long defeats its purpose.
+const SUMMARY_MAX_TOKENS: usize = 8_000;
+
+/// One way to ask for a summary.
+pub(crate) struct SummaryCall {
+    request: ChatRequest,
+    /// Approximate input tokens, for accounting when the provider reports
+    /// no usage.
+    prompt_estimate: usize,
+    /// Whether a summary cut off at `SUMMARY_MAX_TOKENS` still counts.
+    accept_truncated: bool,
+}
+
+/// Summary calls to try in order until one returns a usable summary.
+pub(crate) struct SummaryJob {
+    calls: Vec<SummaryCall>,
+}
+
+/// What one summary call cost, for accounting.
+pub(crate) struct SummaryAttempt {
+    reply: Option<AssembledMessage>,
+    prompt_estimate: usize,
+    latency_ms: u64,
+}
+
+/// Every call a summary job made, and the summary it settled on.
+pub(crate) struct SummaryRun {
+    calls: Vec<SummaryAttempt>,
+    result: Result<String, harness_llm::LlmError>,
+}
+
+/// Run a summary job — free of `&self` so the background prefire can run it
+/// on a spawned task while the agent keeps working. Usage is accounted by
+/// the caller from the returned attempts.
+async fn run_summary(client: &OxenClient, job: SummaryJob) -> SummaryRun {
+    let mut calls = Vec::new();
+    let mut result = Err(harness_llm::LlmError::Stream(
+        "no summary call was made".into(),
+    ));
+    for call in job.calls {
+        let started = std::time::Instant::now();
+        let reply = client
+            .stream_chat(&call.request, &CancellationToken::new(), |_| {})
+            .await;
+        let latency_ms = started.elapsed().as_millis() as u64;
+        match reply {
+            Ok(assembled) => {
+                let summary = usable_summary(&assembled, call.accept_truncated);
+                calls.push(SummaryAttempt {
+                    reply: Some(assembled),
+                    prompt_estimate: call.prompt_estimate,
+                    latency_ms,
+                });
+                match summary {
+                    Some(text) => {
+                        result = Ok(text);
+                        break;
+                    }
+                    None => {
+                        result = Err(harness_llm::LlmError::Stream(
+                            "the summary came back empty, cut off, or as a tool call".into(),
+                        ))
+                    }
+                }
+            }
+            Err(e) => {
+                calls.push(SummaryAttempt {
+                    reply: None,
+                    prompt_estimate: call.prompt_estimate,
+                    latency_ms,
+                });
+                result = Err(e);
+            }
+        }
+    }
+    SummaryRun { calls, result }
+}
+
+/// The summary a reply carries, if it is one. A model asked to stop and
+/// summarize mid-task sometimes calls a tool instead, and a summary cut off
+/// at the length limit loses its last sections, which say what was in
+/// progress; both are refused when there is a fallback to try.
+fn usable_summary(assembled: &AssembledMessage, accept_truncated: bool) -> Option<String> {
+    let text = assembled.content.trim();
+    if text.is_empty() || assembled.wants_tools() {
+        return None;
+    }
+    if assembled.finish_reason.as_deref() == Some("length") {
+        if !accept_truncated {
+            return None;
+        }
+        return Some(format!("{text}\n[summary cut off at its length limit]"));
+    }
+    Some(text.to_string())
 }
 
 #[cfg(test)]
@@ -608,6 +764,160 @@ mod tests {
 
         assert!(err.llm().is_some_and(|e| e.is_context_overflow()), "{err}");
         refused.assert_async().await;
+    }
+
+    /// Five turns of big prose: nothing to prune, so only a summary frees room.
+    fn prose_agent(url: &str, roles: crate::config::ModelRoles) -> Agent {
+        let store = Arc::new(HistoryStore::open_in_memory().unwrap());
+        let session = test_session(&store, "qwen3-8b");
+        for i in 0..5 {
+            store
+                .append_message(&session, &ChatMessage::user(format!("question {i}")))
+                .unwrap();
+            store
+                .append_message(
+                    &session,
+                    &ChatMessage::assistant(format!("{i}").repeat(4000)),
+                )
+                .unwrap();
+        }
+        let config = AgentConfig {
+            model: "qwen3-8b".into(),
+            system_prompt: Some("be brief".into()),
+            roles,
+            ..AgentConfig::default()
+        };
+        let client = OxenClient::new(url, "key", "qwen3-8b");
+        Agent::resume_from_store(client, ToolRegistry::new(), store, session, config).unwrap()
+    }
+
+    type Seen = Arc<std::sync::Mutex<Vec<serde_json::Value>>>;
+
+    /// A request matcher that takes bodies passing `want` and records them
+    /// in arrival order.
+    fn recording(
+        seen: &Seen,
+        want: impl Fn(&str) -> bool + Send + Sync + 'static,
+    ) -> impl Fn(&mockito::Request) -> bool + Send + Sync + 'static {
+        let sink = seen.clone();
+        move |req: &mockito::Request| {
+            let text = String::from_utf8_lossy(req.body().unwrap()).to_string();
+            if !want(&text) {
+                return false;
+            }
+            sink.lock()
+                .unwrap()
+                .push(serde_json::from_str(&text).unwrap());
+            true
+        }
+    }
+
+    fn message_texts(body: &serde_json::Value) -> Vec<String> {
+        body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| match &m["content"] {
+                serde_json::Value::String(t) => t.clone(),
+                parts => parts
+                    .as_array()
+                    .map(|p| p.iter().filter_map(|p| p["text"].as_str()).collect())
+                    .unwrap_or_default(),
+            })
+            .collect()
+    }
+
+    /// On the conversation's own model, the summary resends the request as
+    /// the turn sends it, so the provider reads it from cache, and appends
+    /// the instruction. A model that answers with a tool call instead gets
+    /// the compact rendering as a fallback.
+    #[tokio::test]
+    async fn the_summary_resends_the_cached_prefix_and_falls_back_when_refused() {
+        let mut server = mockito::Server::new_async().await;
+        let seen = Seen::default();
+        let live = server
+            .mock("POST", "/chat/completions")
+            .match_request(recording(&seen, |b| b.contains("Pause the task")))
+            .with_status(200)
+            .with_header("content-type", "text/event-stream")
+            .with_body(crate::test_support::sse_tool_call(
+                "c1",
+                "read_file",
+                serde_json::json!({}),
+            ))
+            .expect(1)
+            .create_async()
+            .await;
+        let rendered = server
+            .mock("POST", "/chat/completions")
+            .match_request(recording(&seen, |b| !b.contains("Pause the task")))
+            .with_status(200)
+            .with_header("content-type", "text/event-stream")
+            .with_body(sse_prose("RENDERED SUMMARY"))
+            .expect(1)
+            .create_async()
+            .await;
+        let mut agent = prose_agent(&server.url(), Default::default());
+        let sent_by_a_turn = agent.prepare_outbound().0;
+
+        agent.compact_to_fit(4_000, &[], &mut |_| {}).await.unwrap();
+
+        live.assert_async().await;
+        rendered.assert_async().await;
+        let bodies = seen.lock().unwrap();
+        let live_body = &bodies[0];
+        let texts = message_texts(live_body);
+        let expected: Vec<String> = sent_by_a_turn
+            .iter()
+            .map(|m| m.content_text().unwrap_or_default())
+            .collect();
+        assert_eq!(
+            texts[..expected.len()],
+            expected[..],
+            "the prefix is resent as is"
+        );
+        assert_eq!(texts.len(), expected.len() + 1);
+        assert!(
+            texts.last().unwrap().contains("\"question 2\""),
+            "{}",
+            texts.last().unwrap()
+        );
+        assert_eq!(live_body["max_tokens"], SUMMARY_MAX_TOKENS);
+        let fallback = &bodies[1];
+        assert!(message_texts(fallback)[0].starts_with("Summarize the following"));
+        assert_eq!(fallback["max_tokens"], SUMMARY_MAX_TOKENS);
+        assert!(agent.messages().iter().any(|m| m
+            .content_text()
+            .is_some_and(|t| t.contains("RENDERED SUMMARY"))));
+    }
+
+    /// A cheaper summary model can't read the conversation model's cache,
+    /// so it gets only the compact rendering.
+    #[tokio::test]
+    async fn a_separate_summary_model_gets_only_the_rendered_span() {
+        let mut server = mockito::Server::new_async().await;
+        let seen = Seen::default();
+        let summary = server
+            .mock("POST", "/chat/completions")
+            .match_request(recording(&seen, |_| true))
+            .with_status(200)
+            .with_header("content-type", "text/event-stream")
+            .with_body(sse_prose("CHEAP SUMMARY"))
+            .expect(1)
+            .create_async()
+            .await;
+        let roles = crate::config::ModelRoles {
+            summary: Some("cheap-model".into()),
+            ..Default::default()
+        };
+        let mut agent = prose_agent(&server.url(), roles);
+
+        agent.compact_to_fit(4_000, &[], &mut |_| {}).await.unwrap();
+
+        summary.assert_async().await;
+        let bodies = seen.lock().unwrap();
+        assert_eq!(bodies[0]["model"], "cheap-model");
+        assert!(!bodies[0].to_string().contains("Pause the task"));
     }
 
     #[tokio::test]

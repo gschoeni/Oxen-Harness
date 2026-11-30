@@ -106,8 +106,23 @@ pub fn summary_cut_index(messages: &[ChatMessage], keep_recent_turns: usize) -> 
     (cut > start).then_some(cut)
 }
 
-/// Flatten a slice of messages to plain text for the summarizer prompt. Each
-/// line is `role: text`; attachment-only messages contribute just their role.
+/// Characters of one tool result the summarizer sees. Old tool output is
+/// mostly read-once evidence the model has already acted on; its head says
+/// what it was and its tail usually holds the error or the result line.
+const SUMMARY_TOOL_HEAD: usize = 1_400;
+const SUMMARY_TOOL_TAIL: usize = 600;
+/// Characters of one tool call's arguments the summarizer sees: enough for
+/// the path, command or pattern, not a whole file being written.
+const SUMMARY_ARGS_CHARS: usize = 400;
+/// Characters of any other message. User messages carry intent and are kept
+/// far longer than output; this only stops a pasted log from dominating.
+const SUMMARY_MESSAGE_CHARS: usize = 12_000;
+
+/// Flatten a slice of messages to plain text for the summarizer prompt, one
+/// `role: text` entry per message. Tool calls are listed by name and
+/// arguments (what was done matters as much as what came back), tool output
+/// is cut to its head and tail, and attachment-only messages contribute just
+/// their role.
 pub fn render_for_summary(messages: &[ChatMessage]) -> String {
     let mut out = String::new();
     for m in messages {
@@ -116,12 +131,64 @@ pub fn render_for_summary(messages: &[ChatMessage]) -> String {
             .as_ref()
             .map(MessageContent::as_text)
             .unwrap_or_default();
+        let text = if m.role == "tool" {
+            head_and_tail(&text, SUMMARY_TOOL_HEAD, SUMMARY_TOOL_TAIL)
+        } else {
+            head_and_tail(&text, SUMMARY_MESSAGE_CHARS, 0)
+        };
         out.push_str(&m.role);
         out.push_str(": ");
         out.push_str(&text);
         out.push('\n');
+        for call in m.tool_calls.iter().flatten() {
+            out.push_str("  called ");
+            out.push_str(&call.function.name);
+            out.push(' ');
+            out.push_str(&head_and_tail(
+                &call.function.arguments,
+                SUMMARY_ARGS_CHARS,
+                0,
+            ));
+            out.push('\n');
+        }
     }
     out
+}
+
+/// `text` cut to its first `head` and last `tail` characters, with a note of
+/// how much went between them. Char-safe.
+fn head_and_tail(text: &str, head: usize, tail: usize) -> String {
+    let count = text.chars().count();
+    if count <= head + tail {
+        return text.to_string();
+    }
+    let first: String = text.chars().take(head).collect();
+    let last: String = text.chars().skip(count - tail).collect();
+    format!(
+        "{first}\n[… {} chars omitted …]\n{last}",
+        count - head - tail
+    )
+}
+
+/// The instruction appended to the live conversation when the summary is
+/// read off the cached prompt (see `Agent::summary_job`). The model sees the
+/// whole conversation, so it is told exactly where the summary stops: at
+/// the `keep_recent_turns`-th most recent user message, `first_kept`, which
+/// stays verbatim along with everything after it.
+pub fn live_summary_instruction(first_kept: &ChatMessage, keep_recent_turns: usize) -> String {
+    let opening = first_kept
+        .content
+        .as_ref()
+        .map(MessageContent::as_text)
+        .unwrap_or_default();
+    let opening = harness_core::text::ellipsize(&harness_core::text::collapse_ws(&opening), 160);
+    format!(
+        "Pause the task: do not call any tools and do not continue the work. The conversation \
+         is about to be compacted to free context. The last {keep_recent_turns} user messages \
+         and everything after them stay as they are; the first of them begins: \
+         \"{opening}\". Everything before that message is replaced by your summary.\n\n\
+         {SUMMARY_PROMPT}\n\nSummarize only the part before that message."
+    )
 }
 
 /// The marker prefixed to a summary message so it's distinguishable in the
@@ -204,6 +271,40 @@ mod tests {
 
     fn tool_msg(id: &str, content: &str) -> ChatMessage {
         ChatMessage::tool_result(id.to_string(), content.to_string())
+    }
+
+    #[test]
+    fn the_summary_rendering_lists_tool_calls_and_cuts_tool_output_to_head_and_tail() {
+        let call = harness_llm::ToolCall {
+            id: "c1".into(),
+            kind: "function".into(),
+            function: harness_llm::FunctionCall {
+                name: "run_shell".into(),
+                arguments: r#"{"command":"cargo test"}"#.into(),
+            },
+        };
+        let output = format!("START{}error: the END", "x".repeat(50_000));
+        let rendered = render_for_summary(&[
+            ChatMessage::user("fix the tests"),
+            ChatMessage::assistant_with_tools(String::new(), vec![call]),
+            tool_msg("c1", &output),
+        ]);
+        assert!(
+            rendered.contains(r#"called run_shell {"command":"cargo test"}"#),
+            "{rendered}"
+        );
+        assert!(rendered.contains("START") && rendered.contains("error: the END"));
+        assert!(rendered.contains("chars omitted"));
+        assert!(rendered.len() < 3_000, "{} chars", rendered.len());
+    }
+
+    #[test]
+    fn the_live_instruction_names_where_the_summary_stops() {
+        let kept = ChatMessage::user("now   wire it\ninto the CLI");
+        let text = live_summary_instruction(&kept, 3);
+        assert!(text.contains("\"now wire it into the CLI\""), "{text}");
+        assert!(text.contains("do not call any tools"));
+        assert!(text.contains(SUMMARY_PROMPT));
     }
 
     #[test]
