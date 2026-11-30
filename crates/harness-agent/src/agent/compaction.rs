@@ -201,7 +201,7 @@ impl Agent {
                         budget::split_oneshot_usage(assembled, call.prompt_estimate);
                     let usage = assembled.usage.as_ref();
                     self.record_usage_event(
-                        self.summary_model(),
+                        &call.billing_key,
                         prompt,
                         completion,
                         "summary",
@@ -215,6 +215,9 @@ impl Agent {
                         },
                     );
                 }
+                // A request the provider refused outright (a 4xx) wasn't
+                // billed; anything else may have been, so it's estimated.
+                None if call.refused => {}
                 None => self.record_summary_usage(call.prompt_estimate, 0),
             }
         }
@@ -226,7 +229,10 @@ impl Agent {
     /// resends the request as it was last sent and appends the instruction,
     /// so the provider reads the whole conversation from its prompt cache
     /// instead of billing the span afresh. The kept turns ride along (cached
-    /// too), and the instruction says where the summary stops. The fallback,
+    /// too) and are summarized briefly with the rest: asking the model to
+    /// stop at a message it has to recognize by its text goes wrong when
+    /// that text repeats or is empty, and a little overlap with the turns
+    /// kept verbatim costs nothing. The fallback,
     /// and the only call when a cheaper summary model is configured or the
     /// conversation is too big to resend, is a compact rendering of just the
     /// span.
@@ -238,6 +244,7 @@ impl Agent {
         let start = self.transcript_start();
         let rendered = compact::render_for_summary(&self.messages[start..cut]);
         let fallback = SummaryCall {
+            billing_key: self.summary_model().to_string(),
             prompt_estimate: budget::estimate_tokens_for_chars(
                 compact::SUMMARY_PROMPT.len() + rendered.len(),
             ),
@@ -256,7 +263,13 @@ impl Agent {
 
         let live_tokens =
             self.calibrated(budget::estimate_prompt_tokens(&self.messages, tool_defs));
-        let fits = live_tokens.saturating_add(SUMMARY_MAX_TOKENS + 1_000) <= self.context_window();
+        // A size the provider already refused is over its real window.
+        let window = self
+            .refused_prompt_tokens
+            .map_or(self.context_window(), |refused| {
+                refused.min(self.context_window())
+            });
+        let fits = live_tokens.saturating_add(SUMMARY_MAX_TOKENS + 1_000) < window;
         if self.summary_model() != self.config.model || !fits {
             return SummaryJob {
                 calls: vec![fallback],
@@ -264,7 +277,6 @@ impl Agent {
         }
         let (mut outbound, _) = self.prepare_outbound();
         outbound.push(ChatMessage::user(compact::live_summary_instruction(
-            &self.messages[cut],
             KEEP_RECENT_TURNS,
         )));
         let anchors = self
@@ -272,6 +284,10 @@ impl Agent {
             .prompt_cache
             .anchors_for(&self.config.model, &outbound);
         let live = SummaryCall {
+            billing_key: harness_core::billing_key(
+                &self.config.model,
+                self.config.service_tier.as_deref(),
+            ),
             prompt_estimate: live_tokens,
             // Same model, tools, tier and anchors as the turn's requests, so
             // the prefix is byte-for-byte the one the provider has cached.
@@ -412,6 +428,8 @@ const SUMMARY_MAX_TOKENS: usize = 8_000;
 /// One way to ask for a summary.
 pub(crate) struct SummaryCall {
     request: ChatRequest,
+    /// The model (and tier) the call is priced under.
+    billing_key: String,
     /// Approximate input tokens, for accounting when the provider reports
     /// no usage.
     prompt_estimate: usize,
@@ -427,6 +445,9 @@ pub(crate) struct SummaryJob {
 /// What one summary call cost, for accounting.
 pub(crate) struct SummaryAttempt {
     reply: Option<AssembledMessage>,
+    billing_key: String,
+    /// The provider refused the request outright (a 4xx), so billed nothing.
+    refused: bool,
     prompt_estimate: usize,
     latency_ms: u64,
 }
@@ -456,6 +477,8 @@ async fn run_summary(client: &OxenClient, job: SummaryJob) -> SummaryRun {
                 let summary = usable_summary(&assembled, call.accept_truncated);
                 calls.push(SummaryAttempt {
                     reply: Some(assembled),
+                    billing_key: call.billing_key,
+                    refused: false,
                     prompt_estimate: call.prompt_estimate,
                     latency_ms,
                 });
@@ -472,8 +495,14 @@ async fn run_summary(client: &OxenClient, job: SummaryJob) -> SummaryRun {
                 }
             }
             Err(e) => {
+                let refused = matches!(
+                    &e,
+                    harness_llm::LlmError::Api { status, .. } if (400..500).contains(status)
+                );
                 calls.push(SummaryAttempt {
                     reply: None,
+                    billing_key: call.billing_key,
+                    refused,
                     prompt_estimate: call.prompt_estimate,
                     latency_ms,
                 });
@@ -879,7 +908,7 @@ mod tests {
         );
         assert_eq!(texts.len(), expected.len() + 1);
         assert!(
-            texts.last().unwrap().contains("\"question 2\""),
+            texts.last().unwrap().contains("Pause the task"),
             "{}",
             texts.last().unwrap()
         );
@@ -890,6 +919,17 @@ mod tests {
         assert!(agent.messages().iter().any(|m| m
             .content_text()
             .is_some_and(|t| t.contains("RENDERED SUMMARY"))));
+    }
+
+    /// Once a provider has refused a prompt size, the live summary (which
+    /// resends the whole conversation) isn't tried at that size again.
+    #[test]
+    fn a_refused_prompt_size_skips_the_live_summary() {
+        let mut agent = prose_agent("http://127.0.0.1:1", Default::default());
+        let cut = compact::summary_cut_index(&agent.messages, KEEP_RECENT_TURNS).unwrap();
+        assert_eq!(agent.summary_job(cut, &[]).calls.len(), 2);
+        agent.refused_prompt_tokens = Some(agent.context_tokens());
+        assert_eq!(agent.summary_job(cut, &[]).calls.len(), 1);
     }
 
     /// A cheaper summary model can't read the conversation model's cache,

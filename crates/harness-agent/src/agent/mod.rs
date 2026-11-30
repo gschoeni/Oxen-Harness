@@ -150,6 +150,10 @@ pub struct Agent {
     /// Cumulative estimated tokens saved (`On`) or would-be saved (`Audit`)
     /// by compression this run.
     tokens_saved: usize,
+    /// The smallest prompt (calibrated tokens) a provider has refused as over
+    /// its context window this session: the real window is below it,
+    /// whatever the estimate says, so nothing that size is resent.
+    refused_prompt_tokens: Option<usize>,
     /// A compaction summary being prepared speculatively in the background
     /// (spawned when the transcript nears the budget, consumed when
     /// compaction actually triggers — see `Agent::maybe_prefire`). `None`
@@ -317,6 +321,7 @@ impl Agent {
             compress_cfg: CompressConfig::default(),
             compression_cache: HashMap::new(),
             tokens_saved: 0,
+            refused_prompt_tokens: None,
             prefire: None,
             interjections: crate::Interjections::with_notifier(steer),
             rules: crate::rules::RuleSet::default(),
@@ -399,6 +404,7 @@ impl Agent {
             compress_cfg: CompressConfig::default(),
             compression_cache: HashMap::new(),
             tokens_saved: 0,
+            refused_prompt_tokens: None,
             prefire: None,
             interjections: crate::Interjections::with_notifier(steer),
             rules: crate::rules::RuleSet::default(),

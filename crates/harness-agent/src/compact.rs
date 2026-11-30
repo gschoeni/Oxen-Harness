@@ -83,7 +83,9 @@ pub fn prune_tool_results_to_free(
 /// line window contains the earlier window. A whole-file read is compared
 /// as such, never as covering a window: on a large file it returns an
 /// outline with bodies elided, so it can't stand in for a window that
-/// showed them.
+/// showed them. Only a read that came back whole covers anything: one that
+/// failed, or that `read_file` cut short at its line or character limit,
+/// may not show what the earlier read did.
 ///
 /// Rewrites already-sent messages, so it runs only inside compaction, where
 /// the cached prefix is being rewritten anyway.
@@ -99,18 +101,24 @@ pub fn prune_superseded_reads(messages: &mut [ChatMessage]) -> usize {
             }
         }
     }
-    let reads: Vec<(usize, ReadWindow)> = messages
+    // (message index, window, whether the result came back whole)
+    let reads: Vec<(usize, ReadWindow, bool)> = messages
         .iter()
         .enumerate()
         .filter(|(_, m)| m.role == "tool")
         .filter_map(|(i, m)| {
             let window = calls.get(m.tool_call_id.as_deref()?)?;
-            Some((i, window.clone()))
+            let text = m.content.as_ref().map(MessageContent::as_text)?;
+            let whole = !text.starts_with("tool error") && !text.contains(READ_CUT_SHORT);
+            Some((i, window.clone(), whole))
         })
         .collect();
     let mut freed = 0;
-    for (n, (i, window)) in reads.iter().enumerate() {
-        let Some(later) = reads[n + 1..].iter().find(|(_, w)| w.covers(window)) else {
+    for (n, (i, window, _)) in reads.iter().enumerate() {
+        let Some(later) = reads[n + 1..]
+            .iter()
+            .find(|(_, w, whole)| *whole && w.covers(window))
+        else {
             continue;
         };
         let msg = &mut messages[*i];
@@ -134,6 +142,9 @@ pub fn prune_superseded_reads(messages: &mut [ChatMessage]) -> usize {
 }
 
 const SUPERSEDED_PREFIX: &str = "[superseded by a later read";
+/// The notice `read_file` ends a result with when it showed less than the
+/// file (its line or character limit).
+const READ_CUT_SHORT: &str = "[showing lines ";
 
 /// The file and line window one `read_file` call asked for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -279,22 +290,17 @@ fn head_and_tail(text: &str, head: usize, tail: usize) -> String {
 
 /// The instruction appended to the live conversation when the summary is
 /// read off the cached prompt (see `Agent::summary_job`). The model sees the
-/// whole conversation, so it is told exactly where the summary stops: at
-/// the `keep_recent_turns`-th most recent user message, `first_kept`, which
-/// stays verbatim along with everything after it.
-pub fn live_summary_instruction(first_kept: &ChatMessage, keep_recent_turns: usize) -> String {
-    let opening = first_kept
-        .content
-        .as_ref()
-        .map(MessageContent::as_text)
-        .unwrap_or_default();
-    let opening = harness_core::text::ellipsize(&harness_core::text::collapse_ws(&opening), 160);
+/// whole conversation and summarizes all of it: the last
+/// `keep_recent_turns` user messages and everything after them are kept
+/// verbatim after the summary, so it only has to note them briefly.
+pub fn live_summary_instruction(keep_recent_turns: usize) -> String {
     format!(
         "Pause the task: do not call any tools and do not continue the work. The conversation \
-         is about to be compacted to free context. The last {keep_recent_turns} user messages \
-         and everything after them stay as they are; the first of them begins: \
-         \"{opening}\". Everything before that message is replaced by your summary.\n\n\
-         {SUMMARY_PROMPT}\n\nSummarize only the part before that message."
+         is about to be compacted to free context: your summary will replace it, except the \
+         last {keep_recent_turns} user messages and everything after them, which stay \
+         verbatim after the summary.\n\n{SUMMARY_PROMPT}\n\nSummarize the whole conversation \
+         above. Cover the part before those last {keep_recent_turns} user messages in full; \
+         mention the rest only briefly, since it stays."
     )
 }
 
@@ -406,10 +412,9 @@ mod tests {
     }
 
     #[test]
-    fn the_live_instruction_names_where_the_summary_stops() {
-        let kept = ChatMessage::user("now   wire it\ninto the CLI");
-        let text = live_summary_instruction(&kept, 3);
-        assert!(text.contains("\"now wire it into the CLI\""), "{text}");
+    fn the_live_instruction_says_what_stays_verbatim() {
+        let text = live_summary_instruction(3);
+        assert!(text.contains("last 3 user messages"), "{text}");
         assert!(text.contains("do not call any tools"));
         assert!(text.contains(SUMMARY_PROMPT));
     }
@@ -466,6 +471,25 @@ mod tests {
         assert_eq!(text(10), body);
         assert!(freed > 2 * body.len() - 200);
         assert_eq!(prune_superseded_reads(&mut msgs), 0, "idempotent");
+    }
+
+    #[test]
+    fn a_later_read_that_was_cut_short_or_failed_covers_nothing() {
+        let body = "1\tfn main() {}\n".repeat(200);
+        let mut msgs = vec![
+            read(
+                "r1",
+                serde_json::json!({"path": "big.rs", "offset": 2500, "limit": 50}),
+            ),
+            tool_msg("r1", &body),
+            read("r2", serde_json::json!({"path": "big.rs", "offset": 1})),
+            tool_msg("r2", &format!("{body}… [showing lines 1-2000 of 9000]\n")),
+            read("r3", serde_json::json!({"path": "a.rs"})),
+            tool_msg("r3", &body),
+            read("r4", serde_json::json!({"path": "a.rs"})),
+            tool_msg("r4", "tool error: no such file"),
+        ];
+        assert_eq!(prune_superseded_reads(&mut msgs), 0);
     }
 
     #[test]

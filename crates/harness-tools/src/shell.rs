@@ -419,19 +419,18 @@ fn finished_output(
     let Some(condensed) = minimize::condense(command, stdout, stderr) else {
         return format_streams(code, stdout, stderr);
     };
-    let how = match store {
-        Some(store) => {
-            let original = format_streams(code, stdout, stderr);
-            let marker = harness_compress::ccr::marker(&store.put(&original), Some("full_output"));
-            format!("call retrieve_original with {marker}")
-        }
-        None => "re-run it piped through `cat`".to_string(),
-    };
+    // Without a store the dropped lines aren't kept. Re-running to see them
+    // isn't suggested: a push or an install isn't safe to repeat.
+    let how = store.map(|store| {
+        let original = format_streams(code, stdout, stderr);
+        let marker = harness_compress::ccr::marker(&store.put(&original), Some("full_output"));
+        format!("; for the full output, call retrieve_original with {marker}")
+    });
     let mut out = format_streams(code, &condensed.stdout, &condensed.stderr);
     out.push_str(&format!(
-        "\n[condensed: {} lines of progress and passing-test output dropped; for the full \
-         output, {how}]",
-        condensed.dropped_lines
+        "\n[condensed: {} lines of progress and passing-test output dropped{}]",
+        condensed.dropped_lines,
+        how.unwrap_or_default()
     ));
     out
 }

@@ -50,8 +50,8 @@ pub fn condense(command: &str, stdout: &str, stderr: &str) -> Option<Condensed> 
         return None;
     }
     let family = family_of(command)?;
-    let (out, out_dropped) = condense_stream(family, stdout);
-    let (err, err_dropped) = condense_stream(family, stderr);
+    let (out, out_dropped) = condense_stream(family, Stream::Stdout, stdout);
+    let (err, err_dropped) = condense_stream(family, Stream::Stderr, stderr);
     let before = stdout.len() + stderr.len();
     let after = out.len() + err.len();
     if before.saturating_sub(after) * 100 < before * MIN_SAVED_PERCENT {
@@ -69,13 +69,19 @@ fn family_of(command: &str) -> Option<Family> {
     if has_pipe(command) {
         return None;
     }
-    let last = command
+    // Output of a chain mixes every command's; condense only when the one
+    // command that produced it is known (a leading `cd` prints nothing).
+    let parts: Vec<&str> = command
         .split(['\n', ';'])
         .flat_map(|part| part.split("&&"))
         .flat_map(|part| part.split("||"))
         .map(str::trim)
         .filter(|part| !part.is_empty())
-        .last()?;
+        .collect();
+    let (last, before) = parts.split_last()?;
+    if !before.iter().all(|part| part.starts_with("cd ")) {
+        return None;
+    }
     let mut words = last.split_whitespace().skip_while(|w| {
         is_env_assignment(w) || matches!(w, &"env" | &"time" | &"command" | &"exec")
     });
@@ -169,36 +175,53 @@ fn is_signal(line: &str) -> bool {
     .any(|w| lower.contains(w))
 }
 
+/// Which stream a line came from. Cargo writes its own progress to stderr
+/// and leaves stdout to the program (`cargo run`) or the test harness, so
+/// its progress rules never touch stdout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stream {
+    Stdout,
+    Stderr,
+}
+
 /// Condense one stream, returning it and how many lines were dropped.
-fn condense_stream(family: Family, text: &str) -> (String, usize) {
+fn condense_stream(family: Family, stream: Stream, text: &str) -> (String, usize) {
     let mut kept: Vec<String> = Vec::new();
     let mut dropped = 0;
     let mut passed_summaries = SummaryTally::default();
+    // Where the merged passing summary goes: where the first one was, so a
+    // failing run still ends on its failure summary.
+    let mut summary_at = None;
+    // Consecutive repeats of the last kept line, folded into a count.
+    let mut repeats = 0usize;
     for raw in text.lines() {
         // A progress meter redraws with `\r`; only its final state matters.
         let line = raw.rsplit('\r').next().unwrap_or(raw);
         let line = strip_ansi(line);
-        if family == Family::CargoTest {
+        if family == Family::CargoTest && stream == Stream::Stdout {
             if let Some(tally) = passed_summary(&line) {
                 passed_summaries.add(tally);
+                summary_at.get_or_insert(kept.len());
                 dropped += 1;
                 continue;
             }
         }
-        if !is_signal(&line) && is_noise(family, &line) {
+        if !is_signal(&line) && is_noise(family, stream, &line) {
             dropped += 1;
             continue;
         }
-        // Repeats of the same line say nothing new.
         if kept.last().is_some_and(|prev| *prev == line) && !line.trim().is_empty() {
+            repeats += 1;
             dropped += 1;
             continue;
         }
+        flush_repeats(&mut kept, &mut repeats, &mut dropped);
         kept.push(line);
     }
-    if let Some(summary) = passed_summaries.line() {
+    flush_repeats(&mut kept, &mut repeats, &mut dropped);
+    if let (Some(summary), Some(at)) = (passed_summaries.line(), summary_at) {
         // One line stands in for the per-binary summaries it replaced.
-        kept.push(summary);
+        kept.insert(at, summary);
         dropped -= 1;
     }
     // Blank runs left behind by dropped lines.
@@ -219,15 +242,31 @@ fn condense_stream(family: Family, text: &str) -> (String, usize) {
     (out, dropped)
 }
 
-/// Whether `line` is noise for `family`. Only called on lines that carry no
-/// error signal.
-fn is_noise(family: Family, line: &str) -> bool {
+/// After a run of repeats of the last kept line, say how many were folded
+/// into it (one repeat isn't worth a note).
+fn flush_repeats(kept: &mut Vec<String>, repeats: &mut usize, dropped: &mut usize) {
+    match *repeats {
+        0 => {}
+        1 => {
+            if let Some(last) = kept.last().cloned() {
+                kept.push(last);
+                *dropped -= 1;
+            }
+        }
+        n => kept.push(format!("[the line above repeated {n} more times]")),
+    }
+    *repeats = 0;
+}
+
+/// Whether `line` is noise for `family` on `stream`. Only called on lines
+/// that carry no error signal.
+fn is_noise(family: Family, stream: Stream, line: &str) -> bool {
     let t = line.trim_start();
     match family {
         Family::CargoBuild | Family::CargoTest | Family::Nextest => {
-            cargo_progress(t)
+            (stream == Stream::Stderr && cargo_progress(t))
                 || match family {
-                    Family::CargoTest => {
+                    Family::CargoTest if stream == Stream::Stdout => {
                         (t.starts_with("test ") && t.ends_with(" ... ok"))
                             || (t.starts_with("test ") && t.ends_with(" ... ignored"))
                             || t.starts_with("running ")
@@ -424,7 +463,7 @@ mod tests {
     use super::*;
 
     fn cargo_test_output(binaries: usize, tests: usize) -> String {
-        let mut out = String::from("   Compiling harness-core v0.0.12\n   Compiling harness-llm v0.0.12\n    Finished `test` profile in 9.1s\n");
+        let mut out = String::new();
         for b in 0..binaries {
             out.push_str(&format!(
                 "     Running unittests src/lib.rs (target/debug/deps/crate{b}-abc)\n\nrunning {tests} tests\n"
@@ -450,7 +489,6 @@ mod tests {
             c.stdout
         );
         assert!(c.stdout.contains("across 6 test binaries"));
-        assert!(c.stdout.contains("Finished"), "the build outcome stays");
     }
 
     #[test]
@@ -475,6 +513,45 @@ mod tests {
             assert!(c.stdout.contains(kept), "lost {kept:?}:\n{}", c.stdout);
         }
         assert!(!c.stdout.contains("... ok"));
+    }
+
+    #[test]
+    fn a_programs_own_output_is_never_taken_for_cargo_progress() {
+        let out = "Updating 3 rows\nAdding user bob\nInstalling hooks\n".repeat(200);
+        let err = "   Compiling demo v0.1.0\n".repeat(100);
+        let c = condense("cargo run --bin migrate", &out, &err).unwrap();
+        assert!(c
+            .stdout
+            .starts_with("Updating 3 rows\nAdding user bob\nInstalling hooks\n"));
+        assert_eq!(c.stdout.lines().count(), 600, "stdout is the program's");
+        assert!(c.stderr.trim().is_empty());
+    }
+
+    #[test]
+    fn repeats_are_folded_with_a_count() {
+        let out = "0\n".repeat(40);
+        let err = "   Compiling demo v0.1.0\n".repeat(200);
+        let c = condense("cargo run", &out, &err).unwrap();
+        assert_eq!(c.stdout, "0\n[the line above repeated 39 more times]\n");
+    }
+
+    #[test]
+    fn a_chain_is_condensed_only_behind_a_cd() {
+        assert_eq!(family_of("cd app && cargo build"), Some(Family::CargoBuild));
+        assert_eq!(family_of("./gen.sh && cargo build"), None);
+    }
+
+    #[test]
+    fn a_failing_run_still_ends_on_its_failure_summary() {
+        let mut out = cargo_test_output(3, 30);
+        out.push_str(
+            "running 1 test\ntest broken ... FAILED\n\nfailures:\n    broken\n\n\
+             test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out\n",
+        );
+        let c = condense("cargo test", &out, "").unwrap();
+        let last = c.stdout.trim_end().lines().last().unwrap();
+        assert!(last.starts_with("test result: FAILED."), "{}", c.stdout);
+        assert!(c.stdout.contains("90 passed; 0 failed"));
     }
 
     #[test]

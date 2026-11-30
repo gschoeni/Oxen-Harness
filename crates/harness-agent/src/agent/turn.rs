@@ -396,6 +396,12 @@ impl Agent {
                 {
                     turn.overflow_recovered = true;
                     turn.nudge = nudge;
+                    // The refused request isn't a round the model worked.
+                    turn.rounds = turn.rounds.saturating_sub(1);
+                    self.refused_prompt_tokens = Some(
+                        self.refused_prompt_tokens
+                            .map_or(prompt_tokens, |seen| seen.min(prompt_tokens)),
+                    );
                     let target = prompt_tokens.saturating_mul(OVERFLOW_RETRY_PERCENT) / 100;
                     on_event(&AgentEvent::Compacted {
                         detail: format!(

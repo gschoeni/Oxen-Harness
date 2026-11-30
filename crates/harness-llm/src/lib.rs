@@ -242,8 +242,9 @@ impl LlmError {
     /// limit). A single oversized *field* ("string too long") is a different
     /// problem and does not count.
     pub fn is_context_overflow(&self) -> bool {
-        const PHRASES: [&str; 7] = [
+        const PHRASES: [&str; 8] = [
             "prompt is too long",
+            "exceed context limit",
             "context_length_exceeded",
             "maximum context length",
             "context window",
@@ -311,6 +312,7 @@ mod overflow_tests {
             "This model's maximum context length is 128000 tokens",
             "The input token count (1100000) exceeds the maximum number of tokens allowed (1048576).",
             "Error code: context_length_exceeded",
+            "input length and `max_tokens` exceed context limit: 196000 + 8192 > 200000",
         ] {
             assert!(api(400, m).is_context_overflow(), "{m}");
         }

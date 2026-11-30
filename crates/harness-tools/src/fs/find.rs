@@ -273,21 +273,36 @@ fn grep_blocking(opts: GrepOpts<'_>) -> Result<Found, ToolError> {
             continue; // skip binary / unreadable files
         };
 
+        // The cap is reported only when a result is actually left out, not
+        // when the last one shown happens to fill it.
+        let full = |out: &Vec<String>| out.len() >= opts.max_results;
         match opts.mode {
             OutputMode::FilesWithMatches => {
                 if contents.lines().any(|l| re.is_match(l)) {
+                    if full(out) {
+                        found.capped = true;
+                        return Ok(found);
+                    }
                     out.push(rel.display().to_string());
                 }
             }
             OutputMode::Count => {
                 let n = contents.lines().filter(|l| re.is_match(l)).count();
                 if n > 0 {
+                    if full(out) {
+                        found.capped = true;
+                        return Ok(found);
+                    }
                     out.push(format!("{}:{n}", rel.display()));
                 }
             }
             OutputMode::Content => {
                 let mut hits = contents.lines().enumerate().filter(|(_, l)| re.is_match(l));
                 for (i, line) in hits.by_ref().take(MATCHES_PER_FILE) {
+                    if full(out) {
+                        found.capped = true;
+                        return Ok(found);
+                    }
                     let line = line.trim_end();
                     let mut shown: String = line.chars().take(SEARCH_LINE_CHARS).collect();
                     if shown.len() < line.len() {
@@ -295,23 +310,16 @@ fn grep_blocking(opts: GrepOpts<'_>) -> Result<Found, ToolError> {
                         found.clipped_lines += 1;
                     }
                     out.push(format!("{}:{}:{shown}", rel.display(), i + 1));
-                    if out.len() >= opts.max_results {
-                        found.capped = true;
-                        return Ok(found);
-                    }
                 }
                 let more = hits.count();
                 if more > 0 {
+                    // A note, not a result: it doesn't take a result slot.
                     out.push(format!(
                         "{}: … {more} more matches in this file",
                         rel.display()
                     ));
                 }
             }
-        }
-        if out.len() >= opts.max_results {
-            found.capped = true;
-            return Ok(found);
         }
     }
     Ok(found)
@@ -462,6 +470,15 @@ mod tests {
             .unwrap();
         assert_eq!(out.lines().filter(|l| l.ends_with(":ox")).count(), 5);
         assert!(out.contains("[results capped at 5 lines"), "{out}");
+
+        // Exactly filling the cap leaves nothing out, so nothing is capped.
+        let (_dir2, ws2) = workspace();
+        write(&ws2, "three.txt", "ox\nox\nox\n").await;
+        let out = SearchTool::new(ws2)
+            .invoke(serde_json::json!({"pattern": "ox", "max_results": 3}))
+            .await
+            .unwrap();
+        assert!(!out.contains("capped"), "{out}");
     }
 
     #[tokio::test]
