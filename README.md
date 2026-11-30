@@ -461,6 +461,19 @@ announced work without doing it, a stalled plan, a repeated call — a
 `↻ nudge: …` line says why. The desktop app has the same live queue and
 tool chips.
 
+Long waits never hold the chat. A foreground command gets two minutes at
+most (whatever the model asks for), then carries on as a background task.
+When the agent wants to look at something later — a deploy, a training
+sweep — it runs `sleep 1200 && ./status.sh`, which is scheduled as a
+**check-in**: the turn ends at once, the prompt is yours, and the line
+above it counts down (`⏰ check-in in 14m · ./status.sh`). When it fires, or
+any background command finishes while you're idle, the agent wakes on its
+own to act on the result, with your half-typed message left in place. A
+dozen wake-ups in a row with no message from you, and further results wait
+for you instead. `/tasks` lists background commands, `/tasks watch <n>`
+follows one's output live (Ctrl-C detaches; it keeps running), and
+`/tasks kill <n>` stops it.
+
 Independent tool calls in one reply run at the same time (reads, searches,
 fetches); anything that changes the workspace or runs a process waits its
 turn and runs alone. A `spawn_agents` fleet started with `wait: false` runs

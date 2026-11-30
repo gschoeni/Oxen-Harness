@@ -199,6 +199,12 @@ pub(crate) async fn run_classic_repl(
     Ok(())
 }
 
+/// How many times in a row the agent is woken by background results with no
+/// message from the user in between. A model that keeps scheduling check-ins
+/// would otherwise run (and bill) unattended forever; past this, results
+/// wait for the user's next message, and the readout says so.
+const AUTO_WAKE_LIMIT: u32 = 12;
+
 /// The interactive REPL for a live terminal: a bordered, bottom-pinned box
 /// composer (multi-line, history, queue) for both idle input and in-turn
 /// queueing. Reads one submission at idle via [`live::read_idle`], then dispatches
@@ -220,7 +226,18 @@ pub(crate) async fn run_box_repl(
     } else {
         String::new()
     };
+    // Wake-ups since the user last sent something (see `AUTO_WAKE_LIMIT`).
+    let mut auto_wakes: u32 = 0;
     loop {
+        if auto_wakes == AUTO_WAKE_LIMIT {
+            println!(
+                "  {}",
+                ui.dim(&format!(
+                    "⏸ the agent woke {AUTO_WAKE_LIMIT} times in a row for background results — \
+                     the next ones wait for your message"
+                )),
+            );
+        }
         if !queue.is_empty() {
             println!(
                 "  {} {}",
@@ -229,7 +246,8 @@ pub(crate) async fn run_box_repl(
             );
         }
         let meters = crate::turn::MeterFacts::of(agent);
-        let idle = live::read_idle(ui, &mut queue, &mut history, &seed, meters).await?;
+        let wake = auto_wakes < AUTO_WAKE_LIMIT;
+        let idle = live::read_idle(ui, &mut queue, &mut history, &seed, meters, wake).await?;
         match idle {
             live::Idle::Exit => {
                 print!("{}", theme::death_screen(ui, &ctx.session()));
@@ -253,7 +271,29 @@ pub(crate) async fn run_box_repl(
                 };
                 continue;
             }
+            live::Idle::Wake(draft) => {
+                auto_wakes += 1;
+                println!(
+                    "\n  {}",
+                    ui.brown("⏰ background work finished — waking the agent"),
+                );
+                let mut carryover = draft;
+                let exit = crate::turn::run_turn_and_drain(
+                    agent,
+                    TurnRequest::Deliver,
+                    ui,
+                    &mut queue,
+                    &mut carryover,
+                )
+                .await?;
+                seed = carryover;
+                if exit {
+                    print!("{}", theme::death_screen(ui, &ctx.session()));
+                    break;
+                }
+            }
             live::Idle::Submit(line) => {
+                auto_wakes = 0;
                 let mut carryover = String::new();
                 let exit = handle_line(&line, agent, ui, &mut queue, &mut carryover, ctx).await?;
                 seed = carryover;

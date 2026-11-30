@@ -303,7 +303,7 @@ pub(crate) const SLASH_COMMANDS: &[SlashSpec] = &[
     SlashSpec {
         name: "/tasks",
         aliases: &[],
-        description: "list background commands; `kill <n>` stops one",
+        description: "list background commands; `watch <n>` follows one, `kill <n>` stops it",
         build: Command::Tasks,
         completer: ArgCompleter::None,
     },

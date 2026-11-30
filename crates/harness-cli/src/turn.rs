@@ -27,6 +27,9 @@ use crate::{attach, brave, commands, live, pricing};
 pub(crate) enum TurnRequest {
     Prompt(String),
     Continue,
+    /// Hand the agent what finished in the background while it was idle (a
+    /// check-in, a build), with no new message from the user.
+    Deliver,
 }
 
 /// Whether the transcript stops mid-turn — it ends on a user message (the
@@ -176,7 +179,7 @@ pub(crate) async fn run_turn_and_drain(
     if live_enabled(ui) {
         // The live composer hands back any half-typed next message so the idle
         // prompt can keep it instead of wiping it when the turn ends.
-        let (exit, draft) = live::run_prompt(agent, request, ui, queue).await?;
+        let (exit, draft) = live::run_prompt(agent, request, ui, queue, carryover).await?;
         *carryover = draft;
         return Ok(exit);
     }
@@ -241,7 +244,7 @@ async fn run_prompt(
             (text, attachments)
         }
         // A retry re-drives the transcript as-is; there is no new message.
-        TurnRequest::Continue => (String::new(), Vec::new()),
+        TurnRequest::Continue | TurnRequest::Deliver => (String::new(), Vec::new()),
     };
 
     let renderer = Rc::new(RefCell::new(TurnRenderer::new(ui.clone())));
@@ -249,7 +252,7 @@ async fn run_prompt(
 
     let cb = renderer.clone();
     let mut on_event = move |event: &harness_agent::AgentEvent| cb.borrow_mut().on_event(event);
-    let is_continue = matches!(request, TurnRequest::Continue);
+
     let result = tokio::select! {
         // Ctrl-C cancels the in-flight turn; the session continues.
         _ = tokio::signal::ctrl_c() => {
@@ -261,10 +264,15 @@ async fn run_prompt(
             return Ok(PromptOutcome::Interrupted);
         }
         result = async {
-            if is_continue {
-                agent.continue_turn(&mut on_event).await
-            } else {
-                agent.run_turn_with_attachments(text, attachments, &mut on_event).await
+            match request {
+                TurnRequest::Continue => agent.continue_turn(&mut on_event).await,
+                TurnRequest::Deliver => agent
+                    .deliver_pending(&mut on_event)
+                    .await
+                    .map(Option::unwrap_or_default),
+                TurnRequest::Prompt(_) => {
+                    agent.run_turn_with_attachments(text, attachments, &mut on_event).await
+                }
             }
         } => result,
     };
