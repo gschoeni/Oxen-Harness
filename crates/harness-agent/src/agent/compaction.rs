@@ -27,6 +27,14 @@ const KEEP_RECENT_TOOLS: usize = 2;
 /// …and the last few whole turns.
 const KEEP_RECENT_TURNS: usize = 3;
 
+/// When pruning has to run, it frees down to this percentage of the budget,
+/// not just to the line. Pruning exactly the overflow leaves the transcript
+/// at the limit, so the next tool round overflows again and stubs the next
+/// result — one rewrite of the cached prefix per round, each a full-price
+/// cache miss from that point on. The headroom buys several rounds per
+/// rewrite (omp's `COMPACTION_RECOVERY_BAND`).
+const PRUNE_RECOVERY_PERCENT: usize = 80;
+
 /// At this percentage of the prompt budget, a compaction summary starts
 /// cooking speculatively in the background (see [`Agent::maybe_prefire`]) so
 /// it's warm when the hard 100% line forces a splice.
@@ -101,11 +109,14 @@ impl Agent {
         F: FnMut(&AgentEvent),
     {
         // Stage 1: prune stale tool output — cheap, no model call. Oldest
-        // first, and only as much as the overflow calls for, so a small
-        // overrun doesn't blank every tool result the model is still
-        // working from. If the estimate was optimistic, the rest goes too
-        // before the (expensive) summary is considered.
-        let target = self.chars_over_budget(budget, tool_defs);
+        // first, and down to the recovery band rather than the whole lot, so
+        // an overrun doesn't blank every tool result the model is still
+        // working from, nor leave the transcript poised to overflow (and
+        // rewrite the cached prefix) again next round. If the estimate was
+        // optimistic, the rest goes too before the (expensive) summary is
+        // considered.
+        let band = budget.saturating_mul(PRUNE_RECOVERY_PERCENT) / 100;
+        let target = self.chars_over_budget(band, tool_defs);
         let mut freed =
             compact::prune_tool_results_to_free(&mut self.messages, KEEP_RECENT_TOOLS, target);
         if !self.fits_budget(budget, tool_defs) {
@@ -460,6 +471,143 @@ mod tests {
             .expect("the prefired summary should be spliced into the transcript");
         assert_eq!(note.role, "user");
         summary.assert_async().await;
+    }
+
+    /// An overflow by a hair prunes down to the recovery band, not just under
+    /// the line: otherwise every following tool round overflows again and
+    /// stubs one more result, rewriting the cached prefix each time.
+    #[tokio::test]
+    async fn pruning_frees_down_to_the_recovery_band_not_just_the_overflow() {
+        let store = Arc::new(HistoryStore::open_in_memory().unwrap());
+        let session = test_session(&store, "qwen3-8b");
+        let big = "x".repeat(4000);
+        for i in 0..10 {
+            store
+                .append_message(&session, &ChatMessage::user(format!("q{i}")))
+                .unwrap();
+            store
+                .append_message(
+                    &session,
+                    &ChatMessage::tool_result(format!("t{i}"), big.clone()),
+                )
+                .unwrap();
+        }
+        let client = OxenClient::new("http://127.0.0.1:1/api/ai", "key", "qwen3-8b");
+        let config = AgentConfig {
+            model: "qwen3-8b".into(),
+            system_prompt: None,
+            ..AgentConfig::default()
+        };
+        let mut agent =
+            Agent::resume_from_store(client, ToolRegistry::new(), store, session, config).unwrap();
+        let before = budget::estimate_prompt_tokens(&agent.messages, &[]);
+        // Over by a sliver: one stub would do to get under the line.
+        let limit = before - 10;
+
+        let fit = agent.compact_to_fit(limit, &[], &mut |_| {}).await.unwrap();
+
+        assert!(fit);
+        let after = budget::estimate_prompt_tokens(&agent.messages, &[]);
+        assert!(
+            after <= limit * PRUNE_RECOVERY_PERCENT / 100,
+            "pruned only to {after} of {limit}"
+        );
+        let stubbed = agent
+            .messages
+            .iter()
+            .filter(|m| m.content_text().is_some_and(|t| t.contains("elided")))
+            .count();
+        assert!(
+            (2..8).contains(&stubbed),
+            "the band, not every prunable result: {stubbed} stubbed"
+        );
+    }
+
+    /// The window estimate can be optimistic. A provider's "prompt is too
+    /// long" compacts and retries once instead of ending the turn, which
+    /// would have the user re-send (and re-pay for) the same prompt.
+    #[tokio::test]
+    async fn a_provider_overflow_compacts_and_retries_once() {
+        let mut server = mockito::Server::new_async().await;
+        let refused = server
+            .mock("POST", "/chat/completions")
+            .with_status(400)
+            .with_body(r#"{"error":{"message":"prompt is too long: 9000 tokens > 8000 maximum"}}"#)
+            .expect(1)
+            .create_async()
+            .await;
+        let answered = server
+            .mock("POST", "/chat/completions")
+            .with_status(200)
+            .with_header("content-type", "text/event-stream")
+            .with_body(sse_prose("fits now"))
+            .expect(1)
+            .create_async()
+            .await;
+        let store = Arc::new(HistoryStore::open_in_memory().unwrap());
+        let session = test_session(&store, "qwen3-8b");
+        for i in 0..6 {
+            store
+                .append_message(&session, &ChatMessage::user(format!("q{i}")))
+                .unwrap();
+            store
+                .append_message(
+                    &session,
+                    &ChatMessage::tool_result(format!("t{i}"), "x".repeat(4000)),
+                )
+                .unwrap();
+        }
+        let config = AgentConfig {
+            model: "qwen3-8b".into(),
+            system_prompt: None,
+            ..AgentConfig::default()
+        };
+        let client = OxenClient::new(server.url(), "key", "qwen3-8b");
+        let mut agent =
+            Agent::resume_from_store(client, ToolRegistry::new(), store, session, config).unwrap();
+        let before = agent.context_tokens();
+
+        let mut details = Vec::new();
+        let out = agent
+            .run_turn("go on", |e| {
+                if let AgentEvent::Compacted { detail } = e {
+                    details.push(detail.clone());
+                }
+            })
+            .await
+            .expect("the overflow should be recovered, not end the turn");
+
+        assert_eq!(out, "fits now");
+        refused.assert_async().await;
+        answered.assert_async().await;
+        assert!(agent.context_tokens() < before, "{details:?}");
+        assert!(details.iter().any(|d| d.contains("refused")), "{details:?}");
+    }
+
+    #[tokio::test]
+    async fn a_second_provider_overflow_in_one_turn_ends_it() {
+        let mut server = mockito::Server::new_async().await;
+        let refused = server
+            .mock("POST", "/chat/completions")
+            .with_status(400)
+            .with_body(r#"{"error":{"message":"prompt is too long"}}"#)
+            .expect(2)
+            .create_async()
+            .await;
+        let store = Arc::new(HistoryStore::open_in_memory().unwrap());
+        let session = test_session(&store, "qwen3-8b");
+        let config = AgentConfig {
+            model: "qwen3-8b".into(),
+            system_prompt: None,
+            ..AgentConfig::default()
+        };
+        let client = OxenClient::new(server.url(), "key", "qwen3-8b");
+        let mut agent = Agent::new(client, ToolRegistry::new(), store, session, config).unwrap();
+
+        let err = agent.run_turn("hi", |_| {}).await.unwrap_err();
+
+        assert!(err.llm().is_some_and(|e| e.is_context_overflow()), "{err}");
+        refused.assert_async().await;
     }
 
     #[tokio::test]

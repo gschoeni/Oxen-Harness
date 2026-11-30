@@ -233,6 +233,37 @@ impl LlmError {
         self.transient_kind().is_some()
     }
 
+    /// Whether the provider refused the request because the prompt is
+    /// larger than the model's context window. Retrying as-is can't help,
+    /// but a compacted transcript can: the window our estimate assumed was
+    /// optimistic. Matched on the wording each provider family uses, since
+    /// the proxy relays them as a bare 400 (or 413 for a body over the
+    /// limit). A single oversized *field* ("string too long") is a different
+    /// problem and does not count.
+    pub fn is_context_overflow(&self) -> bool {
+        const PHRASES: [&str; 7] = [
+            "prompt is too long",
+            "context_length_exceeded",
+            "maximum context length",
+            "context window",
+            "input is too long",
+            "exceeds the maximum number of tokens",
+            "too many input tokens",
+        ];
+        match self {
+            LlmError::Api {
+                status: 400 | 413,
+                message,
+                body,
+                ..
+            } => {
+                let text = format!("{message}\n{body}").to_ascii_lowercase();
+                PHRASES.iter().any(|p| text.contains(p))
+            }
+            _ => false,
+        }
+    }
+
     /// Which kind of transient failure this is — a rate limit waits longer
     /// and gets more attempts than a blip (see [`retry::Backoff`]) — or
     /// `None` when retrying can't help.
@@ -257,6 +288,35 @@ pub fn chat_completions_url(base_url: &str) -> String {
 /// The default Oxen.ai chat completions endpoint.
 pub fn default_chat_completions_url() -> String {
     chat_completions_url(DEFAULT_BASE_URL)
+}
+
+#[cfg(test)]
+mod overflow_tests {
+    use super::LlmError;
+
+    fn api(status: u16, message: &str) -> LlmError {
+        LlmError::Api {
+            status,
+            message: message.into(),
+            body: String::new(),
+            retry_after: None,
+        }
+    }
+
+    #[test]
+    fn each_providers_overflow_wording_is_recognized_and_nothing_else() {
+        for m in [
+            "prompt is too long: 210000 tokens > 200000 maximum",
+            "This model's maximum context length is 128000 tokens",
+            "The input token count (1100000) exceeds the maximum number of tokens allowed (1048576).",
+            "Error code: context_length_exceeded",
+        ] {
+            assert!(api(400, m).is_context_overflow(), "{m}");
+        }
+        assert!(!api(400, "Invalid 'input[3].output': string too long").is_context_overflow());
+        assert!(!api(500, "prompt is too long").is_context_overflow());
+        assert!(!api(400, "invalid tool schema").is_context_overflow());
+    }
 }
 
 #[cfg(test)]

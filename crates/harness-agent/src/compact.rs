@@ -34,9 +34,9 @@ pub fn prune_tool_results(messages: &mut [ChatMessage], keep_recent_tools: usize
 
 /// [`prune_tool_results`] that stops as soon as it has freed `target_chars`:
 /// the oldest results go first, and the ones the model may still be working
-/// from survive when the overflow was small. Freeing exactly what's needed
-/// keeps more of the transcript readable, and each prune is one rewrite of
-/// the cached prefix, so pruning less doesn't cost extra cache misses.
+/// from survive when the overflow was small. Each call that frees anything
+/// rewrites the cached prefix from the first stub on, so callers should ask
+/// for headroom, not the bare overflow (see `PRUNE_RECOVERY_PERCENT`).
 pub fn prune_tool_results_to_free(
     messages: &mut [ChatMessage],
     keep_recent_tools: usize,

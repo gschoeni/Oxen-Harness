@@ -9,7 +9,7 @@
 
 use harness_llm::stream::AssembledMessage;
 use harness_llm::types::ChatMessage;
-use harness_llm::Attachment;
+use harness_llm::{Attachment, LlmError};
 use harness_tools::Concurrency;
 use tokio_util::sync::CancellationToken;
 
@@ -52,6 +52,11 @@ fn bounded_by_construction(tool: &str) -> bool {
 /// wrap up: enough for a step and a report, not for more reading.
 const ALLOWANCE_WARN_PERCENT_LEFT: u64 = 20;
 
+/// When the provider refuses a prompt as over its context window, the retry
+/// compacts to this percentage of what was refused: the window is smaller
+/// than the estimate assumed, by an unknown amount, so aim well under it.
+const OVERFLOW_RETRY_PERCENT: usize = 70;
+
 #[derive(Default)]
 struct TurnState {
     /// A one-shot corrective appended to the *next* request only. Never
@@ -77,6 +82,9 @@ struct TurnState {
     allowance_warned: bool,
     /// Model rounds so far this turn, for the round budget.
     rounds: u32,
+    /// The provider already refused one request this turn as over its
+    /// context window, and the transcript was compacted to retry it.
+    overflow_recovered: bool,
     /// The persisted `seq` of the user message that started the turn — the
     /// turn's address for everything a tool call makes (see
     /// `harness_tools::CallContext`). `None` when nothing is persisted.
@@ -374,9 +382,33 @@ impl Agent {
                     }
                 }
             }
-            let (assembled, mut outcome, rule_hits) = self
+            let reply = self
                 .stream_reply(outbound, &tool_defs, nudge.as_ref(), &cancel, &mut on_event)
-                .await?;
+                .await;
+            let (assembled, mut outcome, rule_hits) = match reply {
+                // Our window estimate was optimistic: the provider says the
+                // prompt doesn't fit. Ending the turn would make the user
+                // re-send (and re-pay for) the same oversized prompt, so
+                // compact well below what was refused and try once more.
+                Err(e)
+                    if !turn.overflow_recovered
+                        && e.llm().is_some_and(LlmError::is_context_overflow) =>
+                {
+                    turn.overflow_recovered = true;
+                    turn.nudge = nudge;
+                    let target = prompt_tokens.saturating_mul(OVERFLOW_RETRY_PERCENT) / 100;
+                    on_event(&AgentEvent::Compacted {
+                        detail: format!(
+                            "the provider refused a ~{prompt_tokens}-token prompt as over its \
+                             context window; compacting and retrying"
+                        ),
+                    });
+                    self.compact_to_fit(target, &tool_defs, &mut on_event)
+                        .await?;
+                    continue;
+                }
+                reply => reply?,
+            };
             self.rule_history.next_round();
 
             if cancel.is_cancelled() {
