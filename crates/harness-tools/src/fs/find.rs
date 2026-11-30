@@ -14,9 +14,18 @@ use crate::{CallContext, ToolError, TypedTool};
 use globset::GlobBuilder;
 use regex::RegexBuilder;
 
-use super::{
-    DEFAULT_MAX_RESULTS, FIND_FILES_TOOL, MAX_LINE_LEN, MAX_SEARCH_FILE_BYTES, SEARCH_FILES_TOOL,
-};
+use super::{DEFAULT_MAX_RESULTS, FIND_FILES_TOOL, MAX_SEARCH_FILE_BYTES, SEARCH_FILES_TOOL};
+
+/// The most result lines one `search_files` call returns, whatever the model
+/// asks for: past this a search is a dump, not an answer.
+const MAX_SEARCH_RESULTS: usize = 500;
+/// A matching line is clipped to this many characters. A grep hit only has
+/// to say where to look; minified bundles and lockfiles otherwise put whole
+/// kilobytes per hit into the context.
+const SEARCH_LINE_CHARS: usize = 300;
+/// Content mode shows at most this many hits per file, so one noisy file
+/// can't spend the whole result budget.
+const MATCHES_PER_FILE: usize = 20;
 
 /// Find files by glob pattern (the agent's `Glob`), respecting `.gitignore`.
 pub struct FindFilesTool {
@@ -126,7 +135,7 @@ pub struct SearchArgs {
     /// Case-insensitive matching.
     #[serde(default)]
     pub case_insensitive: bool,
-    /// Cap on the number of result lines (default 200).
+    /// Cap on the number of result lines (default 200, at most 500).
     pub max_results: Option<usize>,
 }
 
@@ -147,7 +156,10 @@ impl TypedTool for SearchTool {
         let glob = args.glob;
         let mode = args.output_mode;
         let case_insensitive = args.case_insensitive;
-        let max_results = args.max_results.unwrap_or(DEFAULT_MAX_RESULTS);
+        let max_results = args
+            .max_results
+            .unwrap_or(DEFAULT_MAX_RESULTS)
+            .clamp(1, MAX_SEARCH_RESULTS);
         let root = self.workspace.root().to_path_buf();
         // `path` is resolved through the sandbox so it cannot escape the workspace.
         let search_root = match &args.path {
@@ -155,7 +167,7 @@ impl TypedTool for SearchTool {
             None => root.clone(),
         };
 
-        let results = tokio::task::spawn_blocking(move || {
+        let found = tokio::task::spawn_blocking(move || {
             grep_blocking(GrepOpts {
                 root: &root,
                 search_root: &search_root,
@@ -169,11 +181,25 @@ impl TypedTool for SearchTool {
         .await
         .map_err(|e| ToolError::Execution(format!("search task: {e}")))??;
 
-        if results.is_empty() {
-            Ok("no matches".to_string())
-        } else {
-            Ok(results.join("\n"))
+        if found.lines.is_empty() {
+            return Ok("no matches".to_string());
         }
+        let mut out = found.lines.join("\n");
+        // Say what was cut, so the model narrows the search instead of
+        // reasoning from a silently partial list.
+        if found.capped {
+            out.push_str(&format!(
+                "\n[results capped at {max_results} lines; narrow with `path` or `glob`, or use \
+                 output_mode `files_with_matches`]"
+            ));
+        }
+        if found.clipped_lines > 0 {
+            out.push_str(&format!(
+                "\n[{} long lines clipped to {SEARCH_LINE_CHARS} chars; read_file shows them whole]",
+                found.clipped_lines
+            ));
+        }
+        Ok(out)
     }
 }
 
@@ -200,7 +226,17 @@ struct GrepOpts<'a> {
     max_results: usize,
 }
 
-fn grep_blocking(opts: GrepOpts<'_>) -> Result<Vec<String>, ToolError> {
+/// What a search found, and what it left out.
+#[derive(Default)]
+struct Found {
+    lines: Vec<String>,
+    /// The result-line cap stopped the walk early.
+    capped: bool,
+    /// Matching lines shown clipped.
+    clipped_lines: usize,
+}
+
+fn grep_blocking(opts: GrepOpts<'_>) -> Result<Found, ToolError> {
     let re = RegexBuilder::new(opts.pattern)
         .case_insensitive(opts.case_insensitive)
         .build()
@@ -217,7 +253,8 @@ fn grep_blocking(opts: GrepOpts<'_>) -> Result<Vec<String>, ToolError> {
         None => None,
     };
 
-    let mut out = Vec::new();
+    let mut found = Found::default();
+    let out = &mut found.lines;
     for entry in ignore::Walk::new(opts.search_root).flatten() {
         if !entry.file_type().is_some_and(|t| t.is_file()) {
             continue;
@@ -249,23 +286,35 @@ fn grep_blocking(opts: GrepOpts<'_>) -> Result<Vec<String>, ToolError> {
                 }
             }
             OutputMode::Content => {
-                for (i, line) in contents.lines().enumerate() {
-                    if re.is_match(line) {
-                        let shown: String = line.trim_end().chars().take(MAX_LINE_LEN).collect();
-                        out.push(format!("{}:{}:{shown}", rel.display(), i + 1));
-                        if out.len() >= opts.max_results {
-                            return Ok(out);
-                        }
+                let mut hits = contents.lines().enumerate().filter(|(_, l)| re.is_match(l));
+                for (i, line) in hits.by_ref().take(MATCHES_PER_FILE) {
+                    let line = line.trim_end();
+                    let mut shown: String = line.chars().take(SEARCH_LINE_CHARS).collect();
+                    if shown.len() < line.len() {
+                        shown.push('…');
+                        found.clipped_lines += 1;
                     }
+                    out.push(format!("{}:{}:{shown}", rel.display(), i + 1));
+                    if out.len() >= opts.max_results {
+                        found.capped = true;
+                        return Ok(found);
+                    }
+                }
+                let more = hits.count();
+                if more > 0 {
+                    out.push(format!(
+                        "{}: … {more} more matches in this file",
+                        rel.display()
+                    ));
                 }
             }
         }
-        // Per-file modes append at most one line per file; cap once we have enough.
-        if opts.mode != OutputMode::Content && out.len() >= opts.max_results {
-            return Ok(out);
+        if out.len() >= opts.max_results {
+            found.capped = true;
+            return Ok(found);
         }
     }
-    Ok(out)
+    Ok(found)
 }
 
 /// Every path under `root` that a gitignore-aware walk reaches, relative to
@@ -378,6 +427,41 @@ mod tests {
             .await
             .unwrap();
         assert!(out.contains("c.rs:2"));
+    }
+
+    /// A noisy file can't spend the whole budget, a minified line can't put
+    /// kilobytes into the context, and every cut is said out loud.
+    #[tokio::test]
+    async fn search_caps_hits_per_file_clips_long_lines_and_says_so() {
+        let (_dir, ws) = workspace();
+        write(&ws, "noisy.txt", &"ox\n".repeat(50)).await;
+        write(&ws, "min.js", &format!("ox{}\n", "y".repeat(5000))).await;
+        let out = SearchTool::new(ws.clone())
+            .invoke(serde_json::json!({"pattern": "ox", "path": "noisy.txt"}))
+            .await
+            .unwrap();
+        assert_eq!(
+            out.lines().filter(|l| l.ends_with(":ox")).count(),
+            MATCHES_PER_FILE
+        );
+        assert!(
+            out.contains("noisy.txt: … 30 more matches in this file"),
+            "{out}"
+        );
+
+        let out = SearchTool::new(ws.clone())
+            .invoke(serde_json::json!({"pattern": "ox", "path": "min.js"}))
+            .await
+            .unwrap();
+        assert!(out.len() < SEARCH_LINE_CHARS + 200, "{} chars", out.len());
+        assert!(out.contains("1 long lines clipped"), "{out}");
+
+        let out = SearchTool::new(ws)
+            .invoke(serde_json::json!({"pattern": "ox", "path": "noisy.txt", "max_results": 5}))
+            .await
+            .unwrap();
+        assert_eq!(out.lines().filter(|l| l.ends_with(":ox")).count(), 5);
+        assert!(out.contains("[results capped at 5 lines"), "{out}");
     }
 
     #[tokio::test]
