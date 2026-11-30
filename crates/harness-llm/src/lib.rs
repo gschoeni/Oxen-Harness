@@ -16,8 +16,9 @@ pub use attachment::{
     mime_for_extension, saved_media_path, Attachment, AttachmentError, AttachmentKind,
 };
 pub use attachment_store::{
-    base64_len, hydrate_content, hydrate_content_bounded, hydrated_data_uri_len, AttachmentStore,
-    MAX_OUTBOUND_ATTACHMENT_BYTES, MAX_OUTBOUND_ATTACHMENT_PARTS,
+    base64_len, hydrate_content, hydrate_content_bounded, hydrated_data_uri_len,
+    settle_media_window, AttachmentStore, MAX_OUTBOUND_ATTACHMENT_BYTES,
+    MAX_OUTBOUND_ATTACHMENT_PARTS,
 };
 pub use auth::{base_url_from_host, host_from_base_url, resolve_base_url};
 pub use client::OxenClient;

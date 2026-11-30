@@ -18,7 +18,7 @@ use base64::Engine;
 use sha2::{Digest, Sha256};
 
 use crate::attachment::{mime_for_extension, sniff_image_mime, Attachment, AttachmentKind};
-use crate::types::{ContentPart, MessageContent};
+use crate::types::{ChatMessage, ContentPart, MessageContent};
 
 /// Subdirectory (relative to the project root) holding stored attachments.
 const ATTACHMENTS_SUBDIR: &str = ".oxen-harness/attachments";
@@ -212,9 +212,7 @@ pub fn hydrate_content_bounded(
             };
             if *remaining_parts == 0 || size > *remaining_bytes {
                 let omitted = slot.clone();
-                *part = ContentPart::text(format!(
-                    "[older attached {label} `{omitted}` omitted from the active context]"
-                ));
+                *part = omitted_note(label, &omitted);
                 continue;
             }
             *remaining_parts -= 1;
@@ -229,6 +227,123 @@ pub fn hydrate_content_bounded(
             }
         }
     }
+}
+
+/// Media kept in a request once a batch of old media has been dropped: half
+/// the hard budget, so each drop buys room for several new attachments.
+const MEDIA_LOW_WATER_PARTS: usize = MAX_OUTBOUND_ATTACHMENT_PARTS / 2;
+const MEDIA_LOW_WATER_BYTES: usize = MAX_OUTBOUND_ATTACHMENT_BYTES / 2;
+
+/// Drop old images and PDFs from `messages` in batches, so the request keeps
+/// within the outbound media budget without rewriting history every time a
+/// new attachment arrives.
+///
+/// The budget used to be a sliding window: the newest
+/// [`MAX_OUTBOUND_ATTACHMENT_PARTS`] parts were sent, so the fifth screenshot
+/// turned the first into an "omitted" note, the sixth the second, and so on.
+/// Each of those rewrote a message the provider had already cached, and every
+/// token after it was billed at full price again. Here the window fills up to
+/// the hard budget, and only when an attachment would overflow it do the
+/// oldest go, down to half the budget. Media from one message are never split
+/// by that batch drop, so the attachment that triggered it always survives.
+///
+/// The plan is a pure function of the media in order, replayed from the
+/// oldest, and a later attachment never changes a decision made before it
+/// except by triggering the next batch. So the same transcript always gets
+/// the same plan: across rounds, and after a resume. Returns how many parts
+/// were dropped. Run [`hydrate_content_bounded`] afterwards as the hard limit
+/// for anything this leaves over budget (one message holding more media than
+/// the whole budget).
+pub fn settle_media_window(messages: &mut [ChatMessage], root: &Path) -> usize {
+    // (message index, part index, wire size) for every part the budget charges.
+    let mut media: Vec<(usize, usize, usize)> = Vec::new();
+    for (m, message) in messages.iter().enumerate() {
+        let Some(MessageContent::Parts(parts)) = &message.content else {
+            continue;
+        };
+        for (p, part) in parts.iter().enumerate() {
+            let slot = match part {
+                ContentPart::ImageUrl { image_url } => &image_url.url,
+                ContentPart::File { file } => &file.file_data,
+                ContentPart::Text { .. } => continue,
+            };
+            if let Some(size) = charged_size(slot, root) {
+                media.push((m, p, size));
+            }
+        }
+    }
+
+    let mut dropped = vec![false; media.len()];
+    let mut window = std::collections::VecDeque::new();
+    let (mut parts, mut bytes) = (0usize, 0usize);
+    for (k, &(message, _, size)) in media.iter().enumerate() {
+        window.push_back(k);
+        parts += 1;
+        bytes += size;
+        if parts <= MAX_OUTBOUND_ATTACHMENT_PARTS && bytes <= MAX_OUTBOUND_ATTACHMENT_BYTES {
+            continue;
+        }
+        while parts > MEDIA_LOW_WATER_PARTS || bytes > MEDIA_LOW_WATER_BYTES {
+            let Some(&oldest) = window.front() else { break };
+            if media[oldest].0 == message {
+                break;
+            }
+            window.pop_front();
+            dropped[oldest] = true;
+            parts -= 1;
+            bytes -= media[oldest].2;
+        }
+    }
+
+    let mut count = 0;
+    for (k, &(m, p, _)) in media.iter().enumerate() {
+        if !dropped[k] {
+            continue;
+        }
+        let Some(MessageContent::Parts(parts)) = messages[m].content.as_mut() else {
+            continue;
+        };
+        let (slot, label) = match &parts[p] {
+            ContentPart::ImageUrl { image_url } => (image_url.url.clone(), "image"),
+            ContentPart::File { file } => (file.file_data.clone(), "file"),
+            ContentPart::Text { .. } => continue,
+        };
+        parts[p] = omitted_note(label, &slot);
+        count += 1;
+    }
+    count
+}
+
+/// What an attachment costs the outbound budget in wire bytes, or `None` for
+/// a remote URL, which the provider fetches itself.
+fn charged_size(slot: &str, root: &Path) -> Option<usize> {
+    if slot.starts_with(DATA_URI_SCHEME) {
+        return Some(slot.len());
+    }
+    if is_inline_ref(slot) {
+        return None;
+    }
+    // Before reading the file: base64 is 4/3 of it, plus the URI prefix. A
+    // missing file costs nothing here; hydration reports it as unavailable.
+    Some(
+        std::fs::metadata(root.join(slot))
+            .map(|m| hydrated_data_uri_len(extension_of(slot), m.len() as usize))
+            .unwrap_or(0),
+    )
+}
+
+/// The note an attachment dropped from the request is replaced with. Inline
+/// data is not echoed back: it would put the bytes we just dropped into the
+/// note.
+fn omitted_note(label: &str, slot: &str) -> ContentPart {
+    let name = if slot.starts_with(DATA_URI_SCHEME) {
+        "(inline)"
+    } else {
+        slot
+    };
+    ContentPart::text(format!(
+        "[older attached {label} `{name}` omitted from the active context]"
+    ))
 }
 
 /// Lower-case hex encoding of a byte slice.
@@ -513,5 +628,99 @@ mod tests {
             !fits(&over),
             "6 MiB raw (> 8 MiB on the wire) must be omitted"
         );
+    }
+
+    /// One small stored image per user message, `n` messages.
+    fn screenshots(dir: &Path, n: usize) -> Vec<ChatMessage> {
+        let store = AttachmentStore::new(dir);
+        (0..n)
+            .map(|i| {
+                let att = Attachment::from_bytes(format!("s{i}.png"), vec![i as u8; 64]).unwrap();
+                ChatMessage::user_parts(vec![
+                    ContentPart::text(format!("look {i}")),
+                    store.store_part(&att).unwrap(),
+                ])
+            })
+            .collect()
+    }
+
+    fn kept(messages: &[ChatMessage]) -> Vec<usize> {
+        messages
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| {
+                matches!(&m.content, Some(MessageContent::Parts(p))
+                    if p.iter().any(|p| matches!(p, ContentPart::ImageUrl { .. })))
+            })
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    /// The point of the batch: between drops, every request sends the
+    /// earlier messages exactly as the request before it did.
+    #[test]
+    fn media_drop_in_batches_so_sent_messages_stay_as_they_were_sent() {
+        let dir = tempfile::tempdir().unwrap();
+        let all = screenshots(dir.path(), 9);
+        let mut previous: Option<Vec<ChatMessage>> = None;
+        let mut rewrites = 0;
+        for n in 1..=all.len() {
+            let mut msgs = all[..n].to_vec();
+            settle_media_window(&mut msgs, dir.path());
+            assert!(kept(&msgs).len() <= MAX_OUTBOUND_ATTACHMENT_PARTS);
+            assert!(
+                kept(&msgs).contains(&(n - 1)),
+                "the newest image is always sent"
+            );
+            if let Some(prev) = &previous {
+                let same = prev.iter().zip(&msgs).all(|(a, b)| {
+                    serde_json::to_string(a).unwrap() == serde_json::to_string(b).unwrap()
+                });
+                rewrites += usize::from(!same);
+            }
+            previous = Some(msgs);
+        }
+        // A sliding window rewrites on every image past the fourth (5 times
+        // for 9 images); batches rewrite only when the window overflows.
+        assert_eq!(rewrites, 2, "rewrites of already-sent messages");
+    }
+
+    #[test]
+    fn the_plan_is_the_same_on_every_replay() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = screenshots(dir.path(), 7);
+        let mut b = a.clone();
+        settle_media_window(&mut a, dir.path());
+        settle_media_window(&mut b, dir.path());
+        assert_eq!(
+            serde_json::to_string(&a).unwrap(),
+            serde_json::to_string(&b).unwrap()
+        );
+    }
+
+    #[test]
+    fn a_batch_drop_never_splits_the_message_that_triggered_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AttachmentStore::new(dir.path());
+        let mut msgs = screenshots(dir.path(), 2);
+        let parts = (0..3)
+            .map(|i| {
+                let att = Attachment::from_bytes(format!("n{i}.png"), vec![100 + i; 64]).unwrap();
+                store.store_part(&att).unwrap()
+            })
+            .collect();
+        msgs.push(ChatMessage::user_parts(parts));
+        let dropped = settle_media_window(&mut msgs, dir.path());
+        assert_eq!(dropped, 2, "the two older screenshots go");
+        let Some(MessageContent::Parts(last)) = &msgs[2].content else {
+            panic!("parts")
+        };
+        assert!(last
+            .iter()
+            .all(|p| matches!(p, ContentPart::ImageUrl { .. })));
+        assert!(msgs[0]
+            .content_text()
+            .unwrap()
+            .contains("omitted from the active context"));
     }
 }

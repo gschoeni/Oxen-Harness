@@ -1265,6 +1265,14 @@ impl Agent {
                 }
             }
         }
+        // Old media leave the request in batches rather than one per new
+        // attachment, so already-sent messages stay byte-identical and
+        // cached between drops (see `settle_media_window`).
+        let root = self
+            .attachments
+            .as_ref()
+            .map_or_else(|| std::path::Path::new("."), |store| store.root());
+        harness_llm::settle_media_window(&mut messages, root);
         if let Some(store) = &self.attachments {
             let mut remaining_bytes = MAX_OUTBOUND_ATTACHMENT_BYTES;
             let mut remaining_parts = MAX_OUTBOUND_ATTACHMENT_PARTS;

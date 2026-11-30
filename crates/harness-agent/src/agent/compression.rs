@@ -16,6 +16,44 @@ use crate::config::AgentConfig;
 
 use super::Agent;
 
+/// Stale tool output is compressed in batches of at least this many
+/// characters. Compressing a result rewrites a message the provider already
+/// cached, and everything after it is billed at full price again. Compressing
+/// one result per round as each one aged past the protected tail paid that
+/// every round. Batching pays it once per ~4K tokens of savings, and the
+/// uncompressed output waiting for the next batch costs only cache reads.
+const COMPRESS_BATCH_CHARS: usize = 16_000;
+
+/// Which tool results to send compressed, given each one's size in order
+/// (`None` for a result that is never compressed).
+///
+/// Replayed from the oldest result: once `keep_recent` newer results exist,
+/// a result is stale, and when the stale results not yet compressed reach
+/// `batch` characters, all of them are compressed together. A result's fate
+/// therefore depends only on the results before it and the next batch, so the
+/// same transcript always gets the same plan, round after round and across a
+/// resume, and a compressed result stays compressed.
+fn compression_plan(sizes: &[Option<usize>], keep_recent: usize, batch: usize) -> Vec<bool> {
+    let mut plan = vec![false; sizes.len()];
+    let mut first_pending = 0;
+    let mut pending = 0usize;
+    for newest in 0..sizes.len() {
+        let stale_end = (newest + 1).saturating_sub(keep_recent);
+        if stale_end == 0 {
+            continue;
+        }
+        pending += sizes[stale_end - 1].unwrap_or(0);
+        if pending >= batch {
+            for (i, size) in sizes.iter().enumerate().take(stale_end).skip(first_pending) {
+                plan[i] = size.is_some();
+            }
+            first_pending = stale_end;
+            pending = 0;
+        }
+    }
+    plan
+}
+
 impl Agent {
     /// The compression mode this agent was built with (a UI showing "armed"
     /// state needs the agent's actual mode, not the current global preference —
@@ -64,7 +102,9 @@ impl Agent {
     /// Only stale `tool` messages are candidates — never the most recent few
     /// (the model is still working with them), never `retrieve_original`
     /// results (re-compressing them would loop), and the compressor itself
-    /// protects errors, small output, and anything already compressed. In
+    /// protects errors, small output, and anything already compressed.
+    /// Candidates are compressed in batches (see `compression_plan`), so a
+    /// message already sent stays as it was sent until the next batch. In
     /// `Audit` mode the report is computed but the original messages are
     /// returned; in `Off` this is exactly [`Agent::outbound_messages`].
     ///
@@ -91,22 +131,30 @@ impl Agent {
             .filter(|(_, m)| m.role == "tool")
             .map(|(i, _)| i)
             .collect();
-        let protect_from = tool_indices
-            .len()
-            .saturating_sub(self.compress_cfg.keep_recent_tools);
+        let sizes: Vec<Option<usize>> = tool_indices
+            .iter()
+            .map(|&i| {
+                let exempt = messages[i]
+                    .tool_call_id
+                    .as_ref()
+                    .is_some_and(|id| retrieve_ids.contains(id));
+                match &messages[i].content {
+                    Some(MessageContent::Text(text)) if !exempt => Some(text.len()),
+                    _ => None,
+                }
+            })
+            .collect();
+        let plan = compression_plan(
+            &sizes,
+            self.compress_cfg.keep_recent_tools,
+            COMPRESS_BATCH_CHARS,
+        );
 
         let apply = self.config.compression == CompressionMode::On;
         // Audit passes no store: the identical pipeline runs, nothing is kept.
         let store = if apply { self.ccr.as_deref() } else { None };
 
-        for &i in &tool_indices[..protect_from] {
-            if messages[i]
-                .tool_call_id
-                .as_ref()
-                .is_some_and(|id| retrieve_ids.contains(id))
-            {
-                continue;
-            }
+        for (&i, _) in tool_indices.iter().zip(&plan).filter(|(_, &due)| due) {
             let Some(MessageContent::Text(text)) = &messages[i].content else {
                 continue;
             };
@@ -213,11 +261,39 @@ mod tests {
             store
                 .append_message(
                     &session,
-                    &ChatMessage::tool_result(format!("t{i}"), repetitive_json_rows(200)),
+                    &ChatMessage::tool_result(format!("t{i}"), repetitive_json_rows(400)),
                 )
                 .unwrap();
         }
         session
+    }
+
+    #[test]
+    fn stale_results_are_compressed_in_batches_and_stay_compressed() {
+        let big = Some(10_000);
+        // Two results: nothing is stale yet.
+        assert_eq!(compression_plan(&[big, big], 2, 16_000), [false, false]);
+        // One stale result, under the batch: still sent as it was.
+        assert_eq!(
+            compression_plan(&[big, big, big], 2, 16_000),
+            [false, false, false]
+        );
+        // A second stale result crosses the batch: both go at once.
+        let four = compression_plan(&[big, big, big, big], 2, 16_000);
+        assert_eq!(four, [true, true, false, false]);
+        // Later rounds never undo or extend the batch until the next one.
+        let five = compression_plan(&[big; 5], 2, 16_000);
+        assert_eq!(five[..4], four[..]);
+        assert_eq!(five, [true, true, false, false, false]);
+        // Exempt results neither count toward a batch nor get compressed.
+        assert_eq!(
+            compression_plan(&[None, big, big, big], 2, 16_000),
+            [false, false, false, false]
+        );
+        assert_eq!(
+            compression_plan(&[None, big, big, big, big, big], 2, 16_000),
+            [false, true, true, false, false, false]
+        );
     }
 
     #[test]
