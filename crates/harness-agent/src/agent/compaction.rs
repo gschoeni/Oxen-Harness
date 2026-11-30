@@ -115,10 +115,11 @@ impl Agent {
         // rewrite the cached prefix) again next round. If the estimate was
         // optimistic, the rest goes too before the (expensive) summary is
         // considered.
+        // Reads a later read already covers go first: pure duplication.
         let band = budget.saturating_mul(PRUNE_RECOVERY_PERCENT) / 100;
+        let mut freed = compact::prune_superseded_reads(&mut self.messages);
         let target = self.chars_over_budget(band, tool_defs);
-        let mut freed =
-            compact::prune_tool_results_to_free(&mut self.messages, KEEP_RECENT_TOOLS, target);
+        freed += compact::prune_tool_results_to_free(&mut self.messages, KEEP_RECENT_TOOLS, target);
         if !self.fits_budget(budget, tool_defs) {
             freed += compact::prune_tool_results(&mut self.messages, KEEP_RECENT_TOOLS);
         }

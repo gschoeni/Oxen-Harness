@@ -74,6 +74,113 @@ pub fn prune_tool_results_to_free(
     freed
 }
 
+/// Stub every `read_file` result that a later read of the same file
+/// already covers, returning the characters freed.
+///
+/// Re-reading a file after editing it is the normal rhythm of coding work,
+/// and every earlier copy is both stale and paid for again on each call. A
+/// later read covers an earlier one when it asked for the same path and its
+/// line window contains the earlier window. A whole-file read is compared
+/// as such, never as covering a window: on a large file it returns an
+/// outline with bodies elided, so it can't stand in for a window that
+/// showed them.
+///
+/// Rewrites already-sent messages, so it runs only inside compaction, where
+/// the cached prefix is being rewritten anyway.
+pub fn prune_superseded_reads(messages: &mut [ChatMessage]) -> usize {
+    // tool_call_id → (path, window) for every read_file call.
+    let mut calls: std::collections::HashMap<&str, ReadWindow> = std::collections::HashMap::new();
+    for m in messages.iter() {
+        for call in m.tool_calls.iter().flatten() {
+            if call.function.name == harness_tools::fs::READ_FILE_TOOL {
+                if let Some(window) = ReadWindow::parse(&call.function.arguments) {
+                    calls.insert(call.id.as_str(), window);
+                }
+            }
+        }
+    }
+    let reads: Vec<(usize, ReadWindow)> = messages
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| m.role == "tool")
+        .filter_map(|(i, m)| {
+            let window = calls.get(m.tool_call_id.as_deref()?)?;
+            Some((i, window.clone()))
+        })
+        .collect();
+    let mut freed = 0;
+    for (n, (i, window)) in reads.iter().enumerate() {
+        let Some(later) = reads[n + 1..].iter().find(|(_, w)| w.covers(window)) else {
+            continue;
+        };
+        let msg = &mut messages[*i];
+        let Some(text) = msg.content.as_ref().map(MessageContent::as_text) else {
+            continue;
+        };
+        if text.starts_with(SUPERSEDED_PREFIX) {
+            continue;
+        }
+        let stub = format!(
+            "{SUPERSEDED_PREFIX} of `{}`; see the later read]",
+            later.1.path
+        );
+        if text.len() <= stub.len() {
+            continue;
+        }
+        freed += text.len() - stub.len();
+        msg.content = Some(MessageContent::Text(stub));
+    }
+    freed
+}
+
+const SUPERSEDED_PREFIX: &str = "[superseded by a later read";
+
+/// The file and line window one `read_file` call asked for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ReadWindow {
+    path: String,
+    /// `None` for a whole-file read; otherwise the 1-based first line and
+    /// the exclusive end (`None` for "to the end").
+    lines: Option<(usize, Option<usize>)>,
+}
+
+impl ReadWindow {
+    fn parse(arguments: &str) -> Option<Self> {
+        let args: serde_json::Value = serde_json::from_str(arguments).ok()?;
+        let path = args.get("path")?.as_str()?;
+        let path = path.strip_prefix("./").unwrap_or(path).to_string();
+        let offset = args.get("offset").and_then(serde_json::Value::as_u64);
+        let limit = args.get("limit").and_then(serde_json::Value::as_u64);
+        let lines = match (offset, limit) {
+            (None, None) => None,
+            (offset, limit) => {
+                let start = offset.unwrap_or(1).max(1) as usize;
+                Some((start, limit.map(|l| start + l as usize)))
+            }
+        };
+        Some(Self { path, lines })
+    }
+
+    /// Whether this read shows everything `earlier` showed.
+    fn covers(&self, earlier: &ReadWindow) -> bool {
+        if self.path != earlier.path {
+            return false;
+        }
+        match (self.lines, earlier.lines) {
+            (None, None) => true,
+            (Some((start, end)), Some((e_start, e_end))) => {
+                start <= e_start
+                    && match (end, e_end) {
+                        (None, _) => true,
+                        (Some(_), None) => false,
+                        (Some(end), Some(e_end)) => end >= e_end,
+                    }
+            }
+            _ => false,
+        }
+    }
+}
+
 const ELIDED_PREFIX: &str = "[earlier tool output elided";
 
 fn elided_stub(original_len: usize) -> String {
@@ -305,6 +412,60 @@ mod tests {
         assert!(text.contains("\"now wire it into the CLI\""), "{text}");
         assert!(text.contains("do not call any tools"));
         assert!(text.contains(SUMMARY_PROMPT));
+    }
+
+    fn read(id: &str, args: serde_json::Value) -> ChatMessage {
+        ChatMessage::assistant_with_tools(
+            String::new(),
+            vec![harness_llm::ToolCall {
+                id: id.into(),
+                kind: "function".into(),
+                function: harness_llm::FunctionCall {
+                    name: "read_file".into(),
+                    arguments: args.to_string(),
+                },
+            }],
+        )
+    }
+
+    #[test]
+    fn a_read_covered_by_a_later_read_is_stubbed_and_nothing_else() {
+        let body = "1\tfn main() {}\n".repeat(200);
+        let mut msgs = vec![
+            ChatMessage::user("fix main"),
+            read("r1", serde_json::json!({"path": "src/main.rs"})),
+            tool_msg("r1", &body),
+            read(
+                "r2",
+                serde_json::json!({"path": "src/lib.rs", "offset": 10, "limit": 50}),
+            ),
+            tool_msg("r2", &body),
+            read("r3", serde_json::json!({"path": "src/lib.rs"})),
+            tool_msg("r3", &body),
+            read("r4", serde_json::json!({"path": "./src/main.rs"})),
+            tool_msg("r4", &body),
+            read(
+                "r5",
+                serde_json::json!({"path": "src/lib.rs", "offset": 1, "limit": 500}),
+            ),
+            tool_msg("r5", &body),
+        ];
+        let freed = prune_superseded_reads(&mut msgs);
+        let text = |i: usize| msgs[i].content_text().unwrap();
+        assert!(text(2).contains("superseded"), "main.rs, re-read whole");
+        assert!(
+            text(4).contains("superseded"),
+            "lib.rs 10..60, inside 1..501"
+        );
+        assert_eq!(
+            text(6),
+            body,
+            "a whole-file read is never covered by a window"
+        );
+        assert_eq!(text(8), body, "the latest read of main.rs stays");
+        assert_eq!(text(10), body);
+        assert!(freed > 2 * body.len() - 200);
+        assert_eq!(prune_superseded_reads(&mut msgs), 0, "idempotent");
     }
 
     #[test]
