@@ -19,6 +19,7 @@ use serde::Deserialize;
 use crate::sandbox::Workspace;
 use crate::{CallContext, ToolError, TypedTool};
 
+pub mod minimize;
 pub mod session;
 
 use crate::steer::SteerSignal;
@@ -261,7 +262,13 @@ impl TypedTool for ShellTool {
                         .take_streams(id)
                         .await
                         .ok_or_else(|| ToolError::Execution("task vanished".into()))?;
-                    let mut out = format_streams(exit.code, &stdout, &stderr);
+                    let mut out = finished_output(
+                        command,
+                        exit.code,
+                        &stdout,
+                        &stderr,
+                        tasks.overflow_store().map(Arc::as_ref),
+                    );
                     // Output past the cap isn't gone, just parked.
                     if let Some(marker) = overflow {
                         out.push_str(&format!(
@@ -326,7 +333,7 @@ impl TypedTool for ShellTool {
                 "exit_code: timeout\ncommand exceeded {timeout_ms} ms and was terminated: {command}"
             ));
         }
-        let mut out = format_streams(output.code, &output.stdout, &output.stderr);
+        let mut out = finished_output(command, output.code, &output.stdout, &output.stderr, None);
         self.append_session_note(carrier.as_ref(), &mut out);
         Ok(out)
     }
@@ -396,6 +403,37 @@ impl Drop for StateFile {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.0);
     }
+}
+
+/// A finished command's result, with the output of well-known noisy
+/// commands condensed (see [`minimize`]). What was dropped stays reachable:
+/// parked in `store` behind a `retrieve_original` marker when there is one,
+/// otherwise by re-running the command piped, which is never condensed.
+fn finished_output(
+    command: &str,
+    code: Option<i32>,
+    stdout: &str,
+    stderr: &str,
+    store: Option<&harness_compress::CcrStore>,
+) -> String {
+    let Some(condensed) = minimize::condense(command, stdout, stderr) else {
+        return format_streams(code, stdout, stderr);
+    };
+    let how = match store {
+        Some(store) => {
+            let original = format_streams(code, stdout, stderr);
+            let marker = harness_compress::ccr::marker(&store.put(&original), Some("full_output"));
+            format!("call retrieve_original with {marker}")
+        }
+        None => "re-run it piped through `cat`".to_string(),
+    };
+    let mut out = format_streams(code, &condensed.stdout, &condensed.stderr);
+    out.push_str(&format!(
+        "\n[condensed: {} lines of progress and passing-test output dropped; for the full \
+         output, {how}]",
+        condensed.dropped_lines
+    ));
+    out
 }
 
 /// The classic `run_shell` result shape: exit code, stdout, stderr.
@@ -496,6 +534,50 @@ mod tests {
             "timed-out command lingered for {:?}",
             started.elapsed()
         );
+    }
+
+    /// A passing test run reaches the model as its summary, and the full
+    /// output is one `retrieve_original` call away.
+    #[tokio::test]
+    async fn a_noisy_known_command_is_condensed_and_the_original_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = Workspace::new(dir.path()).unwrap();
+        let store = Arc::new(harness_compress::CcrStore::default());
+        let tasks = crate::tasks::BackgroundTasks::in_temp_with_overflow(Some(store.clone()));
+        let tool = ShellTool::with_tasks(ws, tasks);
+        // A stand-in `cargo` on PATH that prints a passing test run.
+        let bin = dir.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let script = bin.join("cargo");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\nfor i in $(seq 1 120); do echo \"test tests::case_$i ... ok\"; done\n\
+             echo 'test result: ok. 120 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out'\n",
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let command = format!("PATH={}:$PATH cargo test", bin.display());
+        let out = tool
+            .invoke(serde_json::json!({ "command": command }))
+            .await
+            .unwrap();
+        assert!(out.contains("exit_code: 0"), "{out}");
+        assert!(!out.contains("... ok"), "{out}");
+        assert!(out.contains("120 passed"), "{out}");
+        assert!(out.contains("[condensed: 120 lines"), "{out}");
+        let hash = out
+            .split("<<ccr:")
+            .nth(1)
+            .and_then(|rest| rest.split([' ', '>']).next())
+            .expect("a retrieve marker");
+        assert!(store
+            .get(hash)
+            .unwrap()
+            .contains("test tests::case_77 ... ok"));
     }
 
     #[tokio::test]

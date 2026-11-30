@@ -440,6 +440,11 @@ impl BackgroundTasks {
             .map(|entry| entry.done.clone())
     }
 
+    /// The store output dropped from a result is parked in, when there is one.
+    pub fn overflow_store(&self) -> Option<&Arc<harness_compress::CcrStore>> {
+        self.overflow.as_ref()
+    }
+
     /// Remove a finished task and hand back its bounded stdout/stderr tails —
     /// the foreground-completion path, matching `run_shell`'s classic output.
     ///
