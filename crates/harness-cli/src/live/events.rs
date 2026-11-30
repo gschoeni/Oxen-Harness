@@ -253,7 +253,9 @@ impl Live {
             // before a tool call) costs no row at all.
             let lead = self.last_write != LastWrite::Blank;
             self.md = Some(
-                MarkdownStream::new(self.ui.clone(), self.region.crlf()).with_leading_break(lead),
+                MarkdownStream::new(self.ui.clone(), self.region.crlf())
+                    .with_leading_break(lead)
+                    .with_width(self.cols as usize),
             );
             // Keep a live indicator going *below* the streamed text so a pause
             // mid-response (or a long, not-yet-complete line such as a code block)
