@@ -6,6 +6,7 @@
 //! machinery: the scroll region, the tail spinner, the pinned meters, and the
 //! picker screen hand-off.
 
+use std::io::Write;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
@@ -342,14 +343,33 @@ impl Live {
         };
     }
 
-    /// Draw an inline picture into the region and move the cursor past the
-    /// rows it covers, indented like a tool line.
+    /// Draw an inline picture into the region, indented like a tool line, and
+    /// leave the cursor under it.
+    ///
+    /// The picture is painted downward from the cursor without moving it
+    /// (`C=1` / `doNotMoveCursor`), and terminals don't clip it at the scroll
+    /// region's margin. So its rows are made first. They are counted before
+    /// they are fed, so a region following a short conversation grows under
+    /// them (pushing the pinned area down) instead of scrolling the
+    /// conversation away. Then the cursor climbs back and draws into the
+    /// blank rows. Drawn before the rows exist, it spills over the meter and
+    /// composer.
     pub(super) fn print_image(&mut self, placed: &crate::graphics::Placed) {
-        self.write_region(&format!(
-            "  {}{}",
-            placed.sequence,
-            "\n".repeat(placed.rows)
-        ));
+        if self.last_write == LastWrite::Text {
+            self.region_write("\n");
+        }
+        let rows = placed.rows.max(1);
+        self.with_tail_lifted(|live| {
+            let feed = "\r\n".repeat(rows);
+            live.advance.note(feed.as_bytes());
+            live.follow_conversation();
+            let _ = write!(
+                live.out,
+                "{feed}\x1b[{rows}A\r  {}\x1b[{rows}B\r",
+                placed.sequence
+            );
+        });
+        self.last_write = LastWrite::Line;
         self.request_paint();
     }
 

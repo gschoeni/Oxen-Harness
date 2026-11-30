@@ -745,3 +745,76 @@ fn the_title_tracks_the_session_and_a_waiting_prompt_rings() {
         "a waiting prompt must ring exactly once"
     );
 }
+
+/// Terminals paint an inline picture downward from the cursor without
+/// clipping it at the scroll region, so its rows must already be blank region
+/// rows, above the pinned area, when the picture is drawn. Otherwise it
+/// covers the meter and composer.
+#[test]
+fn an_inline_image_is_drawn_into_reserved_rows_above_the_pinned_area() {
+    const IMG: &str = "<IMG>";
+    const ROWS: usize = 6;
+    // Early in a conversation the pinned area sits right under the output.
+    let (mut live, handle) = capture_live_at(40, 24, 3);
+    live.begin_turn(&[]);
+    live.tick_spinner();
+    live.print_line("  📎 attached: shot.png");
+    live.print_image(&crate::graphics::Placed {
+        sequence: IMG.into(),
+        rows: ROWS,
+    });
+
+    let bytes = handle.bytes();
+    let at = bytes
+        .windows(IMG.len())
+        .position(|w| w == IMG.as_bytes())
+        .expect("the image sequence was written");
+    // Two lines of earlier conversation leave the cursor on row 3.
+    let prelude = "earlier one\r\nearlier two\r\n";
+    let before = screen_of(prelude, &bytes[..at], 40, 24);
+    let (cursor_row, _) = before.screen().cursor_position();
+    let rows = rows_text(&before);
+    let divider = rows
+        .iter()
+        .position(|r| r.starts_with("──"))
+        .expect("divider");
+    let image_rows = cursor_row as usize..cursor_row as usize + ROWS;
+    assert!(
+        image_rows.end <= divider,
+        "image rows {image_rows:?} must end above the divider at {divider}:\n{}",
+        rows.join("\n")
+    );
+    assert!(
+        rows[image_rows.clone()].iter().all(|r| r.is_empty()),
+        "image rows {image_rows:?} must be blank when drawn:\n{}",
+        rows.join("\n")
+    );
+    assert!(
+        rows[cursor_row as usize - 1].ends_with("attached: shot.png"),
+        "the image sits right under its attached line:\n{}",
+        rows.join("\n")
+    );
+
+    // Afterwards the spinner rides below the picture, not over it.
+    let after = rows_text(&screen(&handle, 40, 24, prelude));
+    let img = after.iter().position(|r| r.contains(IMG)).expect("image");
+    let spinner = after
+        .iter()
+        .skip(img + 1)
+        .position(|r| !r.is_empty())
+        .map(|i| i + img + 1)
+        .expect("spinner");
+    assert!(
+        spinner >= img + ROWS,
+        "spinner at {spinner} must sit below the image rows from {img}:\n{}",
+        after.join("\n")
+    );
+}
+
+/// [`screen`] over a prefix of the captured bytes.
+fn screen_of(prelude: &str, bytes: &[u8], cols: u16, rows: u16) -> vt100::Parser {
+    let mut parser = vt100::Parser::new(rows, cols, 0);
+    parser.process(prelude.as_bytes());
+    parser.process(bytes);
+    parser
+}
