@@ -38,8 +38,8 @@ pub enum PromptCacheMode {
 
 impl PromptCacheMode {
     /// The message indices to anchor for a request to `model`: the last two
-    /// content-bearing `user`/`assistant` messages, or nothing when the
-    /// mode/model opts out.
+    /// content-bearing `user`/`assistant` messages, plus the tip when it is a
+    /// tool result — or nothing when the mode/model opts out.
     ///
     /// Why this shape (each verified against hub.oxen.ai's Anthropic proxy):
     /// a breakpoint caches the *entire* prefix up to it — system prompt and
@@ -49,7 +49,16 @@ impl PromptCacheMode {
     /// a parts-form `system` message is rejected outright, a marker on a
     /// `tool` message is accepted but produces no caching, and an assistant
     /// message without content has nowhere to carry the marker — so those
-    /// three never get an anchor.
+    /// never get one of the two working anchors.
+    ///
+    /// The tip tool result gets a third marker anyway. Mid-turn, the newest
+    /// messages are all tool calls and results, so the two working anchors
+    /// stay on the turn's opening message while every round re-bills the
+    /// growing loop (one session held 17K cached tokens for ~60 rounds while
+    /// the prompt grew to ~200K). The proxy accepts the tool-role marker and
+    /// ignores it today; once it maps the marker onto Anthropic's
+    /// `tool_result` block the loop caches with no harness change. Three
+    /// markers stay inside Anthropic's limit of four.
     pub fn anchors_for(&self, model: &str, messages: &[ChatMessage]) -> Vec<usize> {
         let enabled = match self {
             PromptCacheMode::Off => false,
@@ -68,6 +77,11 @@ impl PromptCacheMode {
             .take(2)
             .collect();
         anchors.reverse();
+        if let Some(tip) = messages.len().checked_sub(1) {
+            if messages[tip].role == "tool" && messages[tip].content.is_some() {
+                anchors.push(tip);
+            }
+        }
         anchors
     }
 }
@@ -178,12 +192,13 @@ mod tests {
     }
 
     #[test]
-    fn tool_results_and_contentless_assistant_turns_are_never_anchored() {
+    fn mid_turn_anchors_fall_back_to_user_and_assistant_plus_the_tip_tool_result() {
         // The realistic mid-turn shape: the newest messages are a pure tool
-        // call and its result. Neither can carry a working marker (verified:
-        // tool-role markers are ignored by the provider; a content-less
-        // assistant message has nowhere to put one), so the anchors fall back
-        // to the latest content-bearing user/assistant messages.
+        // call and its result. A content-less assistant message has nowhere
+        // to put a marker, and the proxy ignores tool-role markers today, so
+        // the working anchors fall back to the latest content-bearing
+        // user/assistant messages — and the tip tool result is marked too,
+        // for when the proxy carries it through.
         let msgs = vec![
             ChatMessage::system("s"),
             ChatMessage::user("u1"),
@@ -203,7 +218,14 @@ mod tests {
         ];
         assert_eq!(
             PromptCacheMode::Auto.anchors_for("claude-fable-5", &msgs),
-            vec![1, 2]
+            vec![1, 2, 4]
+        );
+        // Only the tip: an earlier tool result is never marked.
+        let mut answered = msgs.clone();
+        answered.push(ChatMessage::assistant("done"));
+        assert_eq!(
+            PromptCacheMode::Auto.anchors_for("claude-fable-5", &answered),
+            vec![2, 5]
         );
     }
 
