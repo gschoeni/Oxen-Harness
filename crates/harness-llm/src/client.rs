@@ -13,6 +13,16 @@ use harness_core::DEFAULT_MODEL;
 /// response (see [`OxenClient::stream_chat`]).
 const DONE_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
+/// How long a stream may go silent before its first byte. Generous: a local
+/// server works through a large prompt before it emits anything, and that can
+/// take minutes on a laptop.
+const FIRST_BYTE_IDLE: std::time::Duration = std::time::Duration::from_secs(600);
+/// How long a stream may go silent once the reply has started. Tokens and
+/// keep-alives arrive every few seconds; two minutes of nothing is a
+/// connection that died without closing, and without this the turn hangs on
+/// it forever.
+const MID_STREAM_IDLE: std::time::Duration = std::time::Duration::from_secs(120);
+
 /// A client for one Oxen.ai inference endpoint and model.
 #[derive(Debug, Clone)]
 pub struct OxenClient {
@@ -22,6 +32,9 @@ pub struct OxenClient {
     model: String,
     /// How long to read past `[DONE]`; [`DONE_GRACE`] outside tests.
     done_grace: std::time::Duration,
+    /// Silence allowed before the first byte and between later ones;
+    /// [`FIRST_BYTE_IDLE`] and [`MID_STREAM_IDLE`] outside tests.
+    idle: (std::time::Duration, std::time::Duration),
 }
 
 impl OxenClient {
@@ -37,7 +50,19 @@ impl OxenClient {
             api_key: api_key.into(),
             model: model.into(),
             done_grace: DONE_GRACE,
+            idle: (FIRST_BYTE_IDLE, MID_STREAM_IDLE),
         }
+    }
+
+    /// Shorten the idle limits so a test of the watchdog doesn't wait minutes.
+    #[cfg(test)]
+    fn with_idle(
+        mut self,
+        first_byte: std::time::Duration,
+        mid_stream: std::time::Duration,
+    ) -> Self {
+        self.idle = (first_byte, mid_stream);
+        self
     }
 
     /// Shorten the post-`[DONE]` grace so a test of it doesn't sleep 2s.
@@ -149,7 +174,9 @@ impl OxenClient {
         let mut stream = resp.bytes_stream();
 
         let mut cancelled = false;
+        let mut started = false;
         'read: loop {
+            let idle = if started { self.idle.1 } else { self.idle.0 };
             // The long wait lives here — a local server processing a large prompt
             // may not emit a byte for many seconds. `select!` lets a stop break
             // out of that pending read immediately instead of hanging on it.
@@ -159,11 +186,20 @@ impl OxenClient {
                     cancelled = true;
                     break;
                 }
-                next = stream.next() => match next {
-                    Some(bytes) => bytes?,
-                    None => break,
+                next = tokio::time::timeout(idle, stream.next()) => match next {
+                    Ok(Some(bytes)) => bytes?,
+                    Ok(None) => break,
+                    // Transient, like any cut-off stream: the retry policy
+                    // re-sends the request.
+                    Err(_) => {
+                        return Err(LlmError::Stream(format!(
+                            "the stream went silent for {}s and was abandoned",
+                            idle.as_secs()
+                        )))
+                    }
                 },
             };
+            started = true;
             for payload in decoder.push(&bytes) {
                 for event in assembler.accept(&payload) {
                     on_event(&event);
@@ -460,6 +496,44 @@ mod tests {
         server.abort();
 
         assert_eq!(assembled.content, "ox");
+    }
+
+    /// A connection that dies without closing used to hang the turn forever.
+    #[tokio::test]
+    async fn a_stream_that_goes_silent_mid_reply_is_abandoned_as_transient() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 64 * 1024];
+            let _ = sock.read(&mut buf).await.unwrap();
+            let body = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ox\"}}]}\n\n";
+            let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\
+                        transfer-encoding: chunked\r\n\r\n";
+            sock.write_all(head.as_bytes()).await.unwrap();
+            sock.write_all(format!("{:x}\r\n{body}\r\n", body.len()).as_bytes())
+                .await
+                .unwrap();
+            // Mid-reply, then nothing: the socket stays open.
+            std::future::pending::<()>().await;
+        });
+
+        let quiet = std::time::Duration::from_millis(150);
+        let client = OxenClient::new(url, "sk-test", "claude-opus-4-8")
+            .with_idle(std::time::Duration::from_secs(5), quiet);
+        let req = ChatRequest::new("claude-opus-4-8", vec![ChatMessage::user("hi")]);
+        let err = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            client.stream_chat(&req, &CancellationToken::new(), |_| {}),
+        )
+        .await
+        .expect("the watchdog should end the wait")
+        .unwrap_err();
+        server.abort();
+
+        assert!(matches!(err, LlmError::Stream(_)), "{err:?}");
+        assert!(err.is_transient());
     }
 
     #[tokio::test]
