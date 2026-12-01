@@ -129,19 +129,17 @@ impl OxenClient {
         serde_json::from_str(&body).map_err(LlmError::from)
     }
 
-    /// Send a streaming chat completion request, invoking `on_event` for each
-    /// surfaced [`StreamEvent`] as it arrives, and returning the fully
-    /// reassembled message.
-    ///
-    /// Cancellation is cooperative: when `cancel` fires, we stop reading and
-    /// return whatever has assembled so far (often empty — e.g. a local server
-    /// still chewing through a long prompt). Dropping the response on the way
-    /// out closes the HTTP connection, which signals the upstream/`llama-server`
-    /// to abort generation. A stop is therefore a normal early return, not an
-    /// error, so callers settle the turn cleanly rather than surfacing a failure.
     /// Send `request`, racing cancellation even before the response headers
     /// land so a stop is honored while still waiting to connect. `None` when
     /// cancelled.
+    /// The error a non-success response describes.
+    async fn api_error(resp: reqwest::Response) -> Result<LlmError, LlmError> {
+        let status = resp.status().as_u16();
+        let headers = resp.headers().clone();
+        let body = resp.text().await?;
+        Ok(LlmError::api_with_headers(status, &headers, &body))
+    }
+
     async fn post_streaming(
         &self,
         request: &ChatRequest,
@@ -161,6 +159,20 @@ impl OxenClient {
         }
     }
 
+    /// Send a streaming chat completion request, invoking `on_event` for each
+    /// surfaced [`StreamEvent`] as it arrives, and returning the fully
+    /// reassembled message.
+    ///
+    /// Cancellation is cooperative: when `cancel` fires, we stop reading and
+    /// return whatever has assembled so far (often empty — e.g. a local server
+    /// still chewing through a long prompt). Dropping the response on the way
+    /// out closes the HTTP connection, which signals the upstream/`llama-server`
+    /// to abort generation. A stop is therefore a normal early return, not an
+    /// error, so callers settle the turn cleanly rather than surfacing a failure.
+    ///
+    /// A request carrying a `reasoning_effort` the model refuses (a 400 that
+    /// isn't a context overflow) is sent once more without it, and the reply
+    /// says so in [`AssembledMessage::reasoning_effort_dropped`].
     pub async fn stream_chat<F>(
         &self,
         request: &ChatRequest,
@@ -173,24 +185,30 @@ impl OxenClient {
         let Some(mut resp) = self.post_streaming(request, cancel).await? else {
             return Ok(AssembledMessage::default());
         };
-        // A reasoning effort is a cost preference, not something the reply
-        // needs, and a model may refuse the level (gpt-5.5-pro takes no
-        // `low`) in words that never name the field. A 400 is deterministic,
-        // so one retry without it costs at most one refused request.
-        if resp.status() == reqwest::StatusCode::BAD_REQUEST && request.reasoning_effort.is_some() {
+        let mut effort_dropped = false;
+        if !resp.status().is_success() {
+            let err = Self::api_error(resp).await?;
+            // A reasoning effort is a cost preference, not something the
+            // reply needs, and a model may refuse the level (gpt-5.5-pro
+            // takes no `low`) in words that never name the field. A 400 is
+            // deterministic, so one retry without it costs at most one
+            // refused request. An overflow would only be refused again.
+            let refused_effort = err.status() == Some(400)
+                && request.reasoning_effort.is_some()
+                && !err.is_context_overflow();
+            if !refused_effort {
+                return Err(err);
+            }
             let mut plain = request.clone();
             plain.reasoning_effort = None;
             let Some(retried) = self.post_streaming(&plain, cancel).await? else {
                 return Ok(AssembledMessage::default());
             };
+            if !retried.status().is_success() {
+                return Err(Self::api_error(retried).await?);
+            }
             resp = retried;
-        }
-
-        let status = resp.status();
-        if !status.is_success() {
-            let headers = resp.headers().clone();
-            let body = resp.text().await?;
-            return Err(LlmError::api_with_headers(status.as_u16(), &headers, &body));
+            effort_dropped = true;
         }
 
         let mut decoder = SseDecoder::new();
@@ -264,7 +282,7 @@ impl OxenClient {
 
         // A user stop returns whatever assembled, never an error.
         if cancelled {
-            return Ok(assembler.finish());
+            return Ok(assembler.finish().with_effort_dropped(effort_dropped));
         }
 
         // A failure after the 200 was committed can't change the status, so
@@ -287,7 +305,7 @@ impl OxenClient {
             ));
         }
 
-        Ok(assembler.finish())
+        Ok(assembler.finish().with_effort_dropped(effort_dropped))
     }
 }
 
@@ -517,8 +535,28 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(reply.content, "ox");
+        assert!(reply.reasoning_effort_dropped);
         refused.assert_async().await;
         plain.assert_async().await;
+
+        // An overflow isn't the effort's fault: resending would only upload
+        // the whole prompt to be refused again.
+        server.reset();
+        let overflow = server
+            .mock("POST", "/chat/completions")
+            .with_status(400)
+            .with_body(
+                r#"{"error":{"detail":"prompt is too long: 210000 tokens > 200000 maximum"}}"#,
+            )
+            .expect(1)
+            .create_async()
+            .await;
+        let err = client
+            .stream_chat(&req, &CancellationToken::new(), |_| {})
+            .await
+            .unwrap_err();
+        assert!(err.is_context_overflow());
+        overflow.assert_async().await;
 
         // Without an effort to drop, a 400 is the caller's error as before.
         server.reset();

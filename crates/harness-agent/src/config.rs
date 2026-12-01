@@ -468,6 +468,7 @@ pub const DEFAULT_TOOL_RESULT_CAP: usize = 30_000;
 
 #[cfg(test)]
 mod tests {
+    use super::*;
 
     #[test]
     fn a_subagent_thinks_at_the_subagent_effort_or_else_its_parents() {
@@ -491,8 +492,6 @@ mod tests {
         // A lane's own lanes are routed the same way.
         assert_eq!(lane.for_subagent().reasoning_effort.as_deref(), Some("low"));
     }
-
-    use super::*;
 
     #[test]
     fn an_unset_role_uses_the_session_model() {

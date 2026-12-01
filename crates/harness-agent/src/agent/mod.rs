@@ -914,6 +914,27 @@ impl Agent {
         Ok(agent)
     }
 
+    /// Record that `model` refused a call's reasoning effort and answered a
+    /// resend without it, so the degraded (pricier) call isn't silent.
+    pub(crate) fn note_dropped_effort(
+        &self,
+        assembled: &harness_llm::AssembledMessage,
+        model: &str,
+        kind: &str,
+    ) {
+        if assembled.reasoning_effort_dropped {
+            crate::errlog::record(
+                self.config.error_log.as_deref(),
+                "reasoning_effort_dropped",
+                serde_json::json!({
+                    "session": self.session_id(),
+                    "model": model,
+                    "kind": kind,
+                }),
+            );
+        }
+    }
+
     /// Run a one-shot completion that is *not* part of the session transcript
     /// (no tools, nothing persisted). Used for side tasks like generating a
     /// theme from a natural-language description, reusing the session's model
@@ -972,6 +993,7 @@ impl Agent {
             .client
             .stream_chat(&request, &CancellationToken::new(), |_| {})
             .await?;
+        self.note_dropped_effort(&assembled, &request.model, kind);
         let raw_prompt = budget::estimate_prompt_tokens(&request.messages, &[]);
         let (prompt, completion) = budget::split_oneshot_usage(&assembled, raw_prompt);
         let outcome = CallOutcome {
@@ -1674,14 +1696,12 @@ mod tests {
         low.assert_async().await;
 
         server.reset();
-        let any_effort = server
-            .mock("POST", "/chat/completions")
-            .match_body(mockito::Matcher::Regex("reasoning_effort".into()))
-            .expect(0)
-            .create_async()
-            .await;
         let plain = server
             .mock("POST", "/chat/completions")
+            .match_request(|r| {
+                !String::from_utf8_lossy(r.body().unwrap_or(&Vec::new()))
+                    .contains("reasoning_effort")
+            })
             .with_status(200)
             .with_header("content-type", "text/event-stream")
             .with_body(crate::test_support::sse_prose("turn"))
@@ -1689,7 +1709,6 @@ mod tests {
             .create_async()
             .await;
         assert_eq!(agent.run_turn("hi", |_| {}).await.unwrap(), "turn");
-        any_effort.assert_async().await;
         plain.assert_async().await;
     }
 

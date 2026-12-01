@@ -355,6 +355,7 @@ impl Agent {
         prompt_tokens: usize,
         mut outcome: CallOutcome,
     ) -> CallOutcome {
+        self.note_dropped_effort(assembled, outcome.model_or(&self.config.model), "turn");
         if let Some(usage) = &assembled.usage {
             // Calibrate against the full prompt the provider processed (see
             // [`budget::reported_full_prompt`] for the two counting styles).
@@ -462,7 +463,9 @@ impl Agent {
                 "retries": outcome.retries,
                 "finish_reason": assembled.finish_reason,
                 "service_tier": assembled.service_tier,
-                "reasoning_effort": self.config.reasoning_effort,
+                "reasoning_effort": (!assembled.reasoning_effort_dropped)
+                    .then_some(self.config.reasoning_effort.as_deref())
+                    .flatten(),
                 "usage": usage.map(|u| serde_json::json!({
                     "prompt_tokens": u.prompt_tokens,
                     "completion_tokens": u.completion_tokens,

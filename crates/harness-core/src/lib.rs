@@ -27,15 +27,17 @@ pub fn billing_key(model: &str, tier: Option<&str>) -> String {
 }
 
 /// The tier a call is billed on, given the tier it asked for and the one the
-/// endpoint reported serving. A report wins, since it is what the hub billed
-/// (it falls back to the default tier when a model doesn't offer the one
-/// asked for); the default tier's names map to `None`, the base rates.
-/// Without a report the requested tier stands.
+/// endpoint reported serving. Without a report the requested tier stands.
+/// With one, the request's tier stands only if it was served: the hub falls
+/// back to the default tier when a model doesn't offer the one asked for,
+/// and bills that. Any other reported tier (Anthropic may report `priority`
+/// capacity nobody asked for) bills at the base rates, since pricing
+/// catalogs list only the tiers a chat can ask for.
 pub fn billed_tier(requested: Option<&str>, served: Option<&str>) -> Option<String> {
+    let requested = requested.filter(|t| !t.is_empty())?;
     match served.map(str::trim) {
-        Some("" | "default" | "auto" | "standard") => None,
-        Some(tier) => Some(tier.to_string()),
-        None => requested.filter(|t| !t.is_empty()).map(str::to_string),
+        Some(served) if !served.eq_ignore_ascii_case(requested) => None,
+        _ => Some(requested.to_string()),
     }
 }
 
@@ -58,16 +60,16 @@ mod tests {
             billed_tier(Some("ultrafast"), Some("ultrafast")).as_deref(),
             Some("ultrafast")
         );
+        assert_eq!(
+            billed_tier(Some("ultrafast"), Some("Ultrafast")).as_deref(),
+            Some("ultrafast")
+        );
         // Asked for it on a model that doesn't offer it: the hub served and
         // billed the default tier, so the base rates apply.
         assert_eq!(billed_tier(Some("ultrafast"), Some("default")), None);
+        // A tier nobody asked for has no catalog price: base rates.
+        assert_eq!(billed_tier(None, Some("priority")), None);
         assert_eq!(billed_tier(None, Some("standard")), None);
-        assert_eq!(billed_tier(None, Some("auto")), None);
-        // A priority call nobody asked for still bills as one.
-        assert_eq!(
-            billed_tier(None, Some("priority")).as_deref(),
-            Some("priority")
-        );
         // An endpoint that says nothing: trust the request.
         assert_eq!(
             billed_tier(Some("ultrafast"), None).as_deref(),

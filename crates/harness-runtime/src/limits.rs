@@ -2,8 +2,10 @@
 //!
 //! Persisted to `~/.oxen-harness/limits.json` (versioned, no secrets). Like
 //! tool prefs, values are read when an agent is built, so a change takes
-//! effect for new (and resumed) chats rather than the live one. Everything
-//! defaults to "off" — a fresh install enforces nothing and routes nothing.
+//! effect for new (and resumed) chats rather than the live one. A fresh
+//! install enforces no limits and routes no models; the one default that acts
+//! is side work asking reasoning models for `low` effort (see
+//! [`ReasoningEfforts`]).
 
 use harness_config::paths;
 use serde::{Deserialize, Serialize};

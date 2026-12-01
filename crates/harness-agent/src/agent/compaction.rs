@@ -197,6 +197,7 @@ impl Agent {
         for call in &run.calls {
             match &call.reply {
                 Some(assembled) => {
+                    self.note_dropped_effort(assembled, &call.model, "summary");
                     let (prompt, completion) =
                         budget::split_oneshot_usage(assembled, call.prompt_estimate);
                     let usage = assembled.usage.as_ref();
@@ -222,7 +223,13 @@ impl Agent {
                 // A request the provider refused outright (a 4xx) wasn't
                 // billed; anything else may have been, so it's estimated.
                 None if call.refused => {}
-                None => self.record_summary_usage(call.prompt_estimate, 0),
+                None => self.record_usage_event(
+                    &harness_core::billing_key(&call.model, call.service_tier.as_deref()),
+                    call.prompt_estimate,
+                    0,
+                    "summary",
+                    &CallOutcome::default(),
+                ),
             }
         }
     }

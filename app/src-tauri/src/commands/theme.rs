@@ -40,7 +40,8 @@ async fn complete_oneshot(state: &AppState, system: &str, user: &str) -> Result<
             ChatMessage::user(user.to_string()),
         ],
     )
-    .streaming(true);
+    .streaming(true)
+    .with_reasoning_effort(harness_runtime::limits::load().reasoning_effort.side_tasks);
     let assembled = client
         .stream_chat(&request, &CancellationToken::new(), |_| {})
         .await

@@ -43,9 +43,17 @@ pub struct AssembledMessage {
     /// The service tier the endpoint reported serving the call on, if it
     /// reported one (see [`crate::types::ChatChunk::service_tier`]).
     pub service_tier: Option<String>,
+    /// The model refused the request's `reasoning_effort`, so the reply came
+    /// from a resend without one (see `OxenClient::stream_chat`).
+    pub reasoning_effort_dropped: bool,
 }
 
 impl AssembledMessage {
+    pub(crate) fn with_effort_dropped(mut self, dropped: bool) -> Self {
+        self.reasoning_effort_dropped = dropped;
+        self
+    }
+
     pub fn wants_tools(&self) -> bool {
         !self.tool_calls.is_empty()
     }
@@ -297,6 +305,7 @@ impl StreamAssembler {
             finish_reason: self.finish_reason,
             usage: self.usage,
             service_tier: self.service_tier,
+            reasoning_effort_dropped: false,
         }
     }
 }

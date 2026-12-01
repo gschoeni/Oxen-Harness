@@ -1799,12 +1799,15 @@ tier it billed. Three harness changes follow:
   message cache, which is the call's whole point; only the from-scratch
   fallback summary asks for the summary effort. A model may refuse a level
   without naming the field (gpt-5.5-pro takes no `low`), so
-  `OxenClient::stream_chat` resends a 400 once without the effort. A sweep
-  of every chat model on the hub found that the only refusal.
+  `OxenClient::stream_chat` resends a 400 (not a context overflow) once
+  without the effort and flags the reply, which the agent records in
+  `errors.jsonl`. A sweep of every chat model on the hub found that the only
+  refusal.
 - **Cache writes bill at 1.25× input** (`ModelPricing::cost_of_call`), with
   the hub's clamp to the uncached tokens. One-hour writes (2×) aren't priced,
   because the harness never asks for that lifetime.
 - **The served tier is the billed tier** (`harness_core::billed_tier`): the
   hub falls back to the default tier when a model lacks the one asked for,
-  so a reported tier wins over the requested one, and `default` maps to the
-  base rates.
+  so the requested tier is ledgered only when the endpoint reports serving
+  it (or reports nothing). Any other reported tier ledgers at the base
+  rates, since pricing catalogs list only tiers a chat can ask for.
