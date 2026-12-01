@@ -385,9 +385,26 @@ impl Savings {
 
     /// The spend-line segment, once there is something saved to report: a
     /// `~0` reading is noise, and `/compression` already says the mode.
-    fn segment(&self) -> Option<String> {
+    ///
+    /// `prompt_rate` is the session's average dollars per prompt token (see
+    /// [`Spend::prompt_rate`]). The saved tokens are counted once per request
+    /// they were trimmed from, and most of those re-sends would have been
+    /// cache hits, so the list input rate would overstate the saving several
+    /// times over. Without a rate (no catalog, an unpriced model) the segment
+    /// reports tokens alone.
+    fn segment(&self, prompt_rate: Option<f64>) -> Option<String> {
+        if self.tokens == 0 {
+            return None;
+        }
         let verb = if self.audit { "would save" } else { "saved" };
-        (self.tokens > 0).then(|| format!("⊙ compression {verb} ~{}", human_tokens(self.tokens)))
+        let tokens = human_tokens(self.tokens);
+        let usd = prompt_rate
+            .map(|rate| crate::theme::format_usd(rate * self.tokens as f64))
+            .filter(|usd| usd.chars().any(|c| ('1'..='9').contains(&c)));
+        Some(match usd {
+            Some(usd) => format!("⊙ compression {verb} ~{usd} ({tokens} tokens)"),
+            None => format!("⊙ compression {verb} ~{tokens} tokens"),
+        })
     }
 }
 
@@ -446,7 +463,7 @@ impl MeterFacts {
                 }),
                 memory: crate::memory_gauge::segment(ui),
                 local: crate::local::is_local(&self.model),
-                savings: self.savings.as_ref().and_then(Savings::segment),
+                savings: self.savings,
             },
             meter_budget(),
         )
@@ -493,8 +510,8 @@ struct Meters<'a> {
     memory: Option<(String, String)>,
     /// The model runs on this machine (so it is free).
     local: bool,
-    /// The compression-savings segment, once compression saved anything.
-    savings: Option<String>,
+    /// Compression's running savings, while compression is on or auditing.
+    savings: Option<Savings>,
 }
 
 /// One `· `-joined piece of a meter line, with the width it costs and how
@@ -613,8 +630,8 @@ fn meter_lines(ui: &Ui, m: &Meters, budget: Option<usize>) -> Vec<String> {
     {
         spend.push(Seg::new(rate.clone(), ui.dim(&rate), 2));
     }
-    if let Some(saved) = &m.savings {
-        spend.push(Seg::new(saved.clone(), ui.dim(saved), 3));
+    if let Some(saved) = m.savings.and_then(|s| s.segment(m.spend.prompt_rate())) {
+        spend.push(Seg::new(saved.clone(), ui.dim(&saved), 3));
     }
 
     // Line 3 — how fast it is going, and, while a local model runs, what it
@@ -929,23 +946,48 @@ mod tests {
 
     #[test]
     fn compression_savings_ride_the_spend_line_once_there_are_any() {
+        // `meter-savings-model` has no rate, so the segment counts tokens.
         let ui = plain_ui();
         let with = |audit, tokens| Meters {
-            savings: super::Savings { audit, tokens }.segment(),
+            savings: Some(super::Savings { audit, tokens }),
             ..meters(50_000, "meter-savings-model")
         };
         let saved = meter_lines(&ui, &with(false, 12_300), None);
         assert!(
-            saved[1].ends_with("⊙ compression saved ~12.3k"),
+            saved[1].ends_with("⊙ compression saved ~12.3k tokens"),
             "{saved:?}"
         );
         let audit = meter_lines(&ui, &with(true, 900), None);
         assert!(
-            audit[1].ends_with("⊙ compression would save ~900"),
+            audit[1].ends_with("⊙ compression would save ~900 tokens"),
             "{audit:?}"
         );
         let nothing = meter_lines(&ui, &with(true, 0), None);
         assert!(!nothing.concat().contains('⊙'), "no ~0 noise: {nothing:?}");
+    }
+
+    #[test]
+    fn compression_savings_are_priced_at_the_sessions_own_prompt_rate() {
+        let audit = super::Savings {
+            audit: true,
+            tokens: 20_000_000,
+        };
+        // 20M tokens at a cache-heavy $0.40/M: $8, not the $60 a $3/M list
+        // rate would claim.
+        assert_eq!(
+            audit.segment(Some(0.000_000_4)).as_deref(),
+            Some("⊙ compression would save ~$8.00 (20.0M tokens)")
+        );
+        // A saving too small to show in dollars falls back to tokens rather
+        // than reading as free.
+        let tiny = super::Savings {
+            audit: false,
+            tokens: 10,
+        };
+        assert_eq!(
+            tiny.segment(Some(1e-9)).as_deref(),
+            Some("⊙ compression saved ~10 tokens")
+        );
     }
 
     #[test]

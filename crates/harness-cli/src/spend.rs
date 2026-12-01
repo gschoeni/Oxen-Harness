@@ -134,11 +134,25 @@ pub(crate) struct Spend {
     pub(crate) prompt_tokens: usize,
     pub(crate) completion_tokens: usize,
     pub(crate) price: Price,
+    /// What the priced models' prompts cost, cache hits and writes
+    /// included, over how many prompt tokens: the session's real input rate.
+    prompt_usd: f64,
+    priced_prompt_tokens: usize,
 }
 
 impl Spend {
     pub(crate) fn total_tokens(&self) -> usize {
         self.prompt_tokens + self.completion_tokens
+    }
+
+    /// What a prompt token has cost this session on average, cache hits and
+    /// writes included, or `None` before any priced prompt. Prompts that are
+    /// mostly re-sent history bill mostly at the cached rate, so this, not the
+    /// list input rate, is what one more (or one fewer) prompt token costs.
+    pub(crate) fn prompt_rate(&self) -> Option<f64> {
+        let priced = matches!(self.price, Price::Priced(_) | Price::Partial { .. });
+        (priced && self.priced_prompt_tokens > 0)
+            .then(|| self.prompt_usd / self.priced_prompt_tokens as f64)
     }
 
     /// The root agent's own counters priced at its model's rate — the figure
@@ -226,6 +240,8 @@ fn price_rows_with(
     let mut prompt_tokens = 0usize;
     let mut completion_tokens = 0usize;
     let mut usd = 0.0;
+    let mut prompt_usd = 0.0;
+    let mut priced_prompt_tokens = 0usize;
     let mut priced_any = false;
     let mut unpriced: Vec<String> = Vec::new();
     for row in rows {
@@ -244,6 +260,8 @@ fn price_rows_with(
                 let cached = row.cached_prompt_tokens.max(0) as usize;
                 let written = row.cache_write_tokens.max(0) as usize;
                 usd += rate.cost_of_call(prompt, cached, written, completion);
+                prompt_usd += rate.cost_of_call(prompt, cached, written, 0);
+                priced_prompt_tokens += prompt;
             }
             None if unpriced.contains(&row.model) => {}
             None => unpriced.push(row.model.clone()),
@@ -262,6 +280,8 @@ fn price_rows_with(
         prompt_tokens,
         completion_tokens,
         price,
+        prompt_usd,
+        priced_prompt_tokens,
     }
 }
 
@@ -363,6 +383,28 @@ mod tests {
             panic!("priced");
         };
         assert!((usd - 0.12).abs() < 1e-9, "{usd}");
+    }
+
+    #[test]
+    fn the_prompt_rate_averages_cache_hits_writes_and_models() {
+        // `big` ($3/M in): 100k prompt, 50k of them written → $0.30 + $0.0375.
+        // `small` ($1/M in): 100k prompt → $0.10. Output never counts, and the
+        // unpriced model's prompt stays out of the average.
+        let mut writes = row("big", 100_000, 1_000_000);
+        writes.cache_write_tokens = 50_000;
+        let spend = price_rows_with(
+            &[writes, row("small", 100_000, 0), row("mystery", 500_000, 0)],
+            true,
+            rates,
+        );
+        let rate = spend.prompt_rate().expect("priced prompts");
+        assert!((rate - 0.4375 / 200_000.0).abs() < 1e-15, "{rate}");
+
+        // No catalog yet, or nothing priced: no rate to quote.
+        let cold = price_rows_with(&[row("big", 100, 0)], false, rates);
+        assert_eq!(cold.prompt_rate(), None);
+        let unpriced = price_rows_with(&[row("mystery", 100, 0)], true, rates);
+        assert_eq!(unpriced.prompt_rate(), None);
     }
 
     #[test]
