@@ -40,6 +40,9 @@ pub struct AssembledMessage {
     /// Real token usage from the endpoint, if it sent a usage chunk. `None`
     /// means the caller should fall back to a client-side estimate.
     pub usage: Option<Usage>,
+    /// The service tier the endpoint reported serving the call on, if it
+    /// reported one (see [`crate::types::ChatChunk::service_tier`]).
+    pub service_tier: Option<String>,
 }
 
 impl AssembledMessage {
@@ -89,6 +92,7 @@ pub struct StreamAssembler {
     finish_reason: Option<String>,
     tool_fragments: BTreeMap<u64, ToolFragment>,
     usage: Option<Usage>,
+    service_tier: Option<String>,
     done: bool,
     failure: Option<StreamFailure>,
 }
@@ -193,6 +197,9 @@ impl StreamAssembler {
         if let Some(usage) = chunk.usage {
             self.usage = Some(usage);
         }
+        if let Some(tier) = chunk.service_tier {
+            self.service_tier = Some(tier);
+        }
 
         let mut events = Vec::new();
         for choice in chunk.choices {
@@ -289,6 +296,7 @@ impl StreamAssembler {
             tool_calls,
             finish_reason: self.finish_reason,
             usage: self.usage,
+            service_tier: self.service_tier,
         }
     }
 }
@@ -465,6 +473,20 @@ mod tests {
         assert_eq!(a, vec![StreamEvent::Reasoning("let me think".into())]);
         assert_eq!(b, vec![StreamEvent::Reasoning(" more".into())]);
         assert_eq!(asm.finish().content, "hi");
+    }
+
+    #[test]
+    fn captures_the_service_tier_the_endpoint_reports() {
+        let mut asm = StreamAssembler::new();
+        asm.accept(
+            r#"{"choices":[{"index":0,"delta":{"content":"hi"}}],"service_tier":"default"}"#,
+        );
+        asm.accept(r#"{"choices":[],"usage":{"prompt_tokens":1},"service_tier":"priority"}"#);
+        assert_eq!(asm.finish().service_tier.as_deref(), Some("priority"));
+
+        let mut silent = StreamAssembler::new();
+        silent.accept(r#"{"choices":[{"index":0,"delta":{"content":"hi"}}]}"#);
+        assert_eq!(silent.finish().service_tier, None);
     }
 
     #[test]

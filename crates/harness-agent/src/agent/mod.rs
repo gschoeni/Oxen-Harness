@@ -193,7 +193,8 @@ pub(crate) struct CallOutcome {
     /// The request model that produced the accepted answer. Usually the
     /// session model; different after a successful per-call fallback.
     pub(crate) model: Option<String>,
-    /// The service tier that answer ran on, when the request named one.
+    /// The service tier that answer was billed on: the one the endpoint
+    /// reported serving, else the one the request named.
     pub(crate) service_tier: Option<String>,
     pub(crate) cached_prompt_tokens: usize,
     pub(crate) cache_write_tokens: usize,
@@ -974,7 +975,10 @@ impl Agent {
         let (prompt, completion) = budget::split_oneshot_usage(&assembled, raw_prompt);
         let outcome = CallOutcome {
             model: Some(request.model.clone()),
-            service_tier: request.service_tier.clone(),
+            service_tier: harness_core::billed_tier(
+                request.service_tier.as_deref(),
+                assembled.service_tier.as_deref(),
+            ),
             cached_prompt_tokens: assembled
                 .usage
                 .map(|u| u.cached_prompt_tokens() as usize)

@@ -200,8 +200,12 @@ impl Agent {
                     let (prompt, completion) =
                         budget::split_oneshot_usage(assembled, call.prompt_estimate);
                     let usage = assembled.usage.as_ref();
+                    let tier = harness_core::billed_tier(
+                        call.service_tier.as_deref(),
+                        assembled.service_tier.as_deref(),
+                    );
                     self.record_usage_event(
-                        &call.billing_key,
+                        &harness_core::billing_key(&call.model, tier.as_deref()),
                         prompt,
                         completion,
                         "summary",
@@ -244,7 +248,6 @@ impl Agent {
         let start = self.transcript_start();
         let rendered = compact::render_for_summary(&self.messages[start..cut]);
         let fallback = SummaryCall {
-            billing_key: self.summary_model().to_string(),
             prompt_estimate: budget::estimate_tokens_for_chars(
                 compact::SUMMARY_PROMPT.len() + rendered.len(),
             ),
@@ -284,10 +287,6 @@ impl Agent {
             .prompt_cache
             .anchors_for(&self.config.model, &outbound);
         let live = SummaryCall {
-            billing_key: harness_core::billing_key(
-                &self.config.model,
-                self.config.service_tier.as_deref(),
-            ),
             prompt_estimate: live_tokens,
             // Same model, tools, tier and anchors as the turn's requests, so
             // the prefix is byte-for-byte the one the provider has cached.
@@ -428,8 +427,6 @@ const SUMMARY_MAX_TOKENS: usize = 8_000;
 /// One way to ask for a summary.
 pub(crate) struct SummaryCall {
     request: ChatRequest,
-    /// The model (and tier) the call is priced under.
-    billing_key: String,
     /// Approximate input tokens, for accounting when the provider reports
     /// no usage.
     prompt_estimate: usize,
@@ -445,7 +442,9 @@ pub(crate) struct SummaryJob {
 /// What one summary call cost, for accounting.
 pub(crate) struct SummaryAttempt {
     reply: Option<AssembledMessage>,
-    billing_key: String,
+    /// The model the call asked, and the tier it asked to run on.
+    model: String,
+    service_tier: Option<String>,
     /// The provider refused the request outright (a 4xx), so billed nothing.
     refused: bool,
     prompt_estimate: usize,
@@ -477,7 +476,8 @@ async fn run_summary(client: &OxenClient, job: SummaryJob) -> SummaryRun {
                 let summary = usable_summary(&assembled, call.accept_truncated);
                 calls.push(SummaryAttempt {
                     reply: Some(assembled),
-                    billing_key: call.billing_key,
+                    model: call.request.model.clone(),
+                    service_tier: call.request.service_tier.clone(),
                     refused: false,
                     prompt_estimate: call.prompt_estimate,
                     latency_ms,
@@ -501,7 +501,8 @@ async fn run_summary(client: &OxenClient, job: SummaryJob) -> SummaryRun {
                 );
                 calls.push(SummaryAttempt {
                     reply: None,
-                    billing_key: call.billing_key,
+                    model: call.request.model.clone(),
+                    service_tier: call.request.service_tier.clone(),
                     refused,
                     prompt_estimate: call.prompt_estimate,
                     latency_ms,

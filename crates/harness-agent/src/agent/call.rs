@@ -220,7 +220,10 @@ impl Agent {
                 Ok(assembled) => {
                     let outcome = CallOutcome {
                         model: Some(request.model.clone()),
-                        service_tier: request.service_tier.clone(),
+                        service_tier: harness_core::billed_tier(
+                            request.service_tier.as_deref(),
+                            assembled.service_tier.as_deref(),
+                        ),
                         latency_ms: Some(started.elapsed().as_millis() as u64),
                         retries: attempt - 1,
                         throughput: final_reading,
@@ -457,6 +460,7 @@ impl Agent {
                 "latency_ms": outcome.latency_ms,
                 "retries": outcome.retries,
                 "finish_reason": assembled.finish_reason,
+                "service_tier": assembled.service_tier,
                 "usage": usage.map(|u| serde_json::json!({
                     "prompt_tokens": u.prompt_tokens,
                     "completion_tokens": u.completion_tokens,
@@ -670,6 +674,62 @@ mod tests {
         assert_eq!(logged["model"], "backup-model");
         down.assert_async().await;
         healthy.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn a_call_is_ledgered_on_the_tier_the_endpoint_says_it_served() {
+        // Asked for ultrafast on a model the hub can't run that way: the hub
+        // serves (and bills) the default tier and says so on its chunks.
+        let mut server = mockito::Server::new_async().await;
+        let body = [
+            r#"{"choices":[{"index":0,"delta":{"content":"hi"}}],"service_tier":"default"}"#,
+            r#"{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"service_tier":"default"}"#,
+            r#"{"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":2},"service_tier":"default"}"#,
+        ]
+        .iter()
+        .map(|chunk| format!("data: {chunk}\n\n"))
+        .collect::<String>()
+            + "data: [DONE]\n\n";
+        let reply = server
+            .mock("POST", "/chat/completions")
+            .match_body(mockito::Matcher::Regex(
+                r#""service_tier":"ultrafast""#.into(),
+            ))
+            .with_status(200)
+            .with_header("content-type", "text/event-stream")
+            .with_body(body)
+            .expect(1)
+            .create_async()
+            .await;
+        let store = Arc::new(HistoryStore::open_in_memory().unwrap());
+        let session = test_session(&store, "gpt-6-1-terra");
+        let client = OxenClient::new(server.url(), "key", "gpt-6-1-terra");
+        let mut agent = Agent::new(
+            client,
+            ToolRegistry::new(),
+            store.clone(),
+            session,
+            AgentConfig {
+                model: "gpt-6-1-terra".into(),
+                system_prompt: None,
+                ..AgentConfig::default()
+            },
+        )
+        .unwrap();
+        agent.set_service_tier(Some("ultrafast".into()));
+        assert_eq!(agent.run_turn("hello", |_| {}).await.unwrap(), "hi");
+        reply.assert_async().await;
+        let models: Vec<String> = store
+            .model_usage_breakdown()
+            .unwrap()
+            .into_iter()
+            .map(|u| u.model)
+            .collect();
+        assert_eq!(
+            models,
+            vec!["gpt-6-1-terra".to_string()],
+            "billed at the base rates"
+        );
     }
 
     #[tokio::test]

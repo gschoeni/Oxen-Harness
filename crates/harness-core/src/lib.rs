@@ -26,6 +26,19 @@ pub fn billing_key(model: &str, tier: Option<&str>) -> String {
     }
 }
 
+/// The tier a call is billed on, given the tier it asked for and the one the
+/// endpoint reported serving. A report wins, since it is what the hub billed
+/// (it falls back to the default tier when a model doesn't offer the one
+/// asked for); the default tier's names map to `None`, the base rates.
+/// Without a report the requested tier stands.
+pub fn billed_tier(requested: Option<&str>, served: Option<&str>) -> Option<String> {
+    match served.map(str::trim) {
+        Some("" | "default" | "auto" | "standard") => None,
+        Some(tier) => Some(tier.to_string()),
+        None => requested.filter(|t| !t.is_empty()).map(str::to_string),
+    }
+}
+
 /// Default model the harness talks to when none is configured.
 pub const DEFAULT_MODEL: &str = "claude-opus-4-8";
 
@@ -33,3 +46,33 @@ pub const DEFAULT_MODEL: &str = "claude-opus-4-8";
 ///
 /// The chat completions endpoint is `{DEFAULT_BASE_URL}/chat/completions`.
 pub const DEFAULT_BASE_URL: &str = "https://hub.oxen.ai/api/ai";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_reported_tier_is_the_billed_one() {
+        // Asked for ultrafast, served it: billed on it.
+        assert_eq!(
+            billed_tier(Some("ultrafast"), Some("ultrafast")).as_deref(),
+            Some("ultrafast")
+        );
+        // Asked for it on a model that doesn't offer it: the hub served and
+        // billed the default tier, so the base rates apply.
+        assert_eq!(billed_tier(Some("ultrafast"), Some("default")), None);
+        assert_eq!(billed_tier(None, Some("standard")), None);
+        assert_eq!(billed_tier(None, Some("auto")), None);
+        // A priority call nobody asked for still bills as one.
+        assert_eq!(
+            billed_tier(None, Some("priority")).as_deref(),
+            Some("priority")
+        );
+        // An endpoint that says nothing: trust the request.
+        assert_eq!(
+            billed_tier(Some("ultrafast"), None).as_deref(),
+            Some("ultrafast")
+        );
+        assert_eq!(billed_tier(Some(""), None), None);
+    }
+}

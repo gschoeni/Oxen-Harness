@@ -654,6 +654,10 @@ pub struct ChatResponse {
     pub choices: Vec<Choice>,
     #[serde(default)]
     pub usage: Option<Usage>,
+    /// The service tier the endpoint says it served (and billed) the call
+    /// on. `None` when it doesn't say.
+    #[serde(default)]
+    pub service_tier: Option<String>,
 }
 
 impl ChatResponse {
@@ -742,6 +746,10 @@ pub struct ChatChunk {
     /// `stream_options.include_usage` (and the endpoint honors it).
     #[serde(default)]
     pub usage: Option<Usage>,
+    /// The service tier the endpoint served the call on, which OpenAI and
+    /// the Oxen hub repeat on every chunk. `None` when it doesn't say.
+    #[serde(default)]
+    pub service_tier: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
