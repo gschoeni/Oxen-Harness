@@ -5,6 +5,18 @@
 
 ---
 
+## Hub billing parity — 2026-11-30
+
+The spend meters match the hub's bill. Prompt-cache writes are priced at the
+hub's 1.25× input rate, and usage is ledgered under the service tier the hub
+says it served (a tier the model doesn't offer bills as standard). Summaries
+and side tasks ask for `low` reasoning effort, set per role under
+`reasoning_effort` in `limits.json`. A model that refuses the effort is asked
+again without it, once. The CLI meter prices compression savings at the
+session's own prompt rate. One-hour cache writes are not priced (the harness
+never asks for them), and desktop theme generation is not ledgered. See
+`03-decisions.md`.
+
 ## Media destination switching — 2026-10-25
 
 Each project picks the Oxen repository its assets (today: generations) go
