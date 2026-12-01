@@ -399,6 +399,9 @@ pub struct ModelUsage {
     /// The part of `prompt_tokens` the provider served from its prompt
     /// cache, which bills at the model's cached-input rate when it has one.
     pub cached_prompt_tokens: i64,
+    /// The part of `prompt_tokens` written into the provider's prompt cache,
+    /// which bills at a premium over the input rate.
+    pub cache_write_tokens: i64,
 }
 
 /// Per-call attribution recorded alongside one usage event. Everything is
@@ -1492,7 +1495,7 @@ impl HistoryStore {
                  SELECT s.id FROM sessions s JOIN tree ON s.parent_session = tree.id
              )
              SELECT model, source, SUM(prompt_tokens), SUM(completion_tokens),
-                    SUM(cached_prompt_tokens)
+                    SUM(cached_prompt_tokens), SUM(cache_write_tokens)
              FROM usage_events WHERE session_id IN (SELECT id FROM tree)
              GROUP BY model, source
              ORDER BY SUM(prompt_tokens + completion_tokens) DESC, model ASC",
@@ -1504,6 +1507,7 @@ impl HistoryStore {
                 prompt_tokens: row.get(2)?,
                 completion_tokens: row.get(3)?,
                 cached_prompt_tokens: row.get(4)?,
+                cache_write_tokens: row.get(5)?,
             })
         })?;
         rows.collect::<Result<Vec<_>, _>>()
@@ -1516,7 +1520,7 @@ impl HistoryStore {
         let conn = self.lock()?;
         let mut stmt = conn.prepare(
             "SELECT model, source, SUM(prompt_tokens), SUM(completion_tokens),
-                    SUM(cached_prompt_tokens)
+                    SUM(cached_prompt_tokens), SUM(cache_write_tokens)
              FROM usage_events
              GROUP BY model, source
              ORDER BY SUM(prompt_tokens + completion_tokens) DESC, model ASC",
@@ -1528,6 +1532,7 @@ impl HistoryStore {
                 prompt_tokens: row.get(2)?,
                 completion_tokens: row.get(3)?,
                 cached_prompt_tokens: row.get(4)?,
+                cache_write_tokens: row.get(5)?,
             })
         })?;
         let mut out = Vec::new();
@@ -1542,7 +1547,7 @@ impl HistoryStore {
         let conn = self.lock()?;
         let mut stmt = conn.prepare(
             "SELECT model, source, SUM(prompt_tokens), SUM(completion_tokens),
-                    SUM(cached_prompt_tokens)
+                    SUM(cached_prompt_tokens), SUM(cache_write_tokens)
              FROM usage_events
              WHERE date(created_at, 'unixepoch', 'localtime') = ?1
              GROUP BY model, source
@@ -1555,6 +1560,7 @@ impl HistoryStore {
                 prompt_tokens: row.get(2)?,
                 completion_tokens: row.get(3)?,
                 cached_prompt_tokens: row.get(4)?,
+                cache_write_tokens: row.get(5)?,
             })
         })?;
         rows.collect::<Result<Vec<_>, _>>()
@@ -2766,6 +2772,7 @@ mod tests {
                     session_id: &lane,
                     kind: "turn",
                     cached_prompt_tokens: 30,
+                    cache_write_tokens: 8,
                     ..Default::default()
                 },
             )
@@ -2777,6 +2784,9 @@ mod tests {
         // Cache hits ride along, so the hit share can bill at its own rate.
         assert_eq!(find("tiny").cached_prompt_tokens, 30);
         assert_eq!(find("m").cached_prompt_tokens, 0);
+        // So do cache writes, which bill at a premium.
+        assert_eq!(find("tiny").cache_write_tokens, 8);
+        assert_eq!(find("m").cache_write_tokens, 0);
         let all = store.model_usage_breakdown().unwrap();
         assert_eq!(
             all.iter()

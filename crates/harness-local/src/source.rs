@@ -678,6 +678,12 @@ pub async fn oxen_search_models(
     Ok(hits)
 }
 
+/// What writing a prompt token into the provider's cache costs on top of the
+/// input rate, as a fraction of it: Anthropic's five-minute cache writes bill
+/// at 1.25× input, and the hub passes that through. (One-hour writes cost
+/// 2×, but the harness never asks for that lifetime.)
+pub const CACHE_WRITE_PREMIUM: f64 = 0.25;
+
 /// Per-token US-dollar pricing for a cloud model (input and output priced
 /// separately, matching the Oxen models API's `input_cost_per_token` /
 /// `output_cost_per_token`). Costs are per single token.
@@ -708,11 +714,28 @@ impl ModelPricing {
         cached_tokens: usize,
         output_tokens: usize,
     ) -> f64 {
+        self.cost_of_call(input_tokens, cached_tokens, 0, output_tokens)
+    }
+
+    /// [`Self::cost_with_cache`] where `cache_write_tokens` of the prompt were
+    /// also written into the provider's cache. Written tokens are among the
+    /// uncached ones and bill at the input rate like them, plus the
+    /// [`CACHE_WRITE_PREMIUM`] — the hub's rule, clamped the same way so an
+    /// over-report can't bill more writes than uncached tokens.
+    pub fn cost_of_call(
+        &self,
+        input_tokens: usize,
+        cached_tokens: usize,
+        cache_write_tokens: usize,
+        output_tokens: usize,
+    ) -> f64 {
         let cached = cached_tokens.min(input_tokens);
+        let written = cache_write_tokens.min(input_tokens - cached);
         let cached_rate = self
             .cached_input_cost_per_token
             .unwrap_or(self.input_cost_per_token);
         (input_tokens - cached) as f64 * self.input_cost_per_token
+            + written as f64 * self.input_cost_per_token * CACHE_WRITE_PREMIUM
             + cached as f64 * cached_rate
             + output_tokens as f64 * self.output_cost_per_token
     }
@@ -877,6 +900,31 @@ mod tests {
         assert_eq!(
             pricing["claude-sonnet-5-5"].cached_input_cost_per_token,
             Some(0.00000022)
+        );
+    }
+
+    #[test]
+    fn cache_writes_bill_the_premium_on_top_of_the_input_rate() {
+        let rate = ModelPricing {
+            input_cost_per_token: 0.000_002,
+            output_cost_per_token: 0.000_01,
+            cached_input_cost_per_token: Some(0.000_000_1),
+        };
+        // The hub's bill for a 27,310-token prompt that wrote 27,308 tokens
+        // to the cache and answered in 19 (claude-sonnet-5-5 on the local
+        // hub, Nov 30 2026): $0.068464.
+        assert!((rate.cost_of_call(27_310, 0, 27_308, 19) - 0.068_464).abs() < 1e-9);
+        // The next round read them back: $0.0028488.
+        assert!((rate.cost_of_call(27_352, 27_308, 0, 3) - 0.002_848_8).abs() < 1e-9);
+        // No writes is the plain cached price.
+        assert_eq!(
+            rate.cost_of_call(1_000, 900, 0, 10),
+            rate.cost_with_cache(1_000, 900, 10)
+        );
+        // Writes are clamped to the uncached tokens, as the hub clamps them.
+        assert_eq!(
+            rate.cost_of_call(1_000, 900, 5_000, 0),
+            rate.cost_of_call(1_000, 900, 100, 0)
         );
     }
 

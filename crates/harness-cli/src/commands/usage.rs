@@ -33,9 +33,10 @@ async fn priced_rows(store: &HistoryStore) -> Vec<PricedUsage> {
             .as_ref()
             .and_then(|catalog| catalog.get(&usage.model))
             .map(|p| {
-                p.cost_with_cache(
+                p.cost_of_call(
                     usage.prompt_tokens.max(0) as usize,
                     usage.cached_prompt_tokens.max(0) as usize,
+                    usage.cache_write_tokens.max(0) as usize,
                     usage.completion_tokens.max(0) as usize,
                 )
             });

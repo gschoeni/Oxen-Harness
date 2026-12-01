@@ -123,6 +123,7 @@ impl Tokens {
             prompt_tokens: self.prompt as i64,
             completion_tokens: self.completion as i64,
             cached_prompt_tokens: 0,
+            cache_write_tokens: 0,
         }
     }
 }
@@ -241,7 +242,8 @@ fn price_rows_with(
             Some(rate) => {
                 priced_any = true;
                 let cached = row.cached_prompt_tokens.max(0) as usize;
-                usd += rate.cost_with_cache(prompt, cached, completion);
+                let written = row.cache_write_tokens.max(0) as usize;
+                usd += rate.cost_of_call(prompt, cached, written, completion);
             }
             None if unpriced.contains(&row.model) => {}
             None => unpriced.push(row.model.clone()),
@@ -275,6 +277,7 @@ mod tests {
             prompt_tokens: prompt,
             completion_tokens: completion,
             cached_prompt_tokens: 0,
+            cache_write_tokens: 0,
         }
     }
 
@@ -348,6 +351,18 @@ mod tests {
         assert!((usd - 0.11).abs() < 1e-9, "{usd}");
         assert_eq!(unpriced, &["mystery".to_string()]);
         assert_eq!(spend.price.label().as_deref(), Some("$0.11+"));
+    }
+
+    #[test]
+    fn cache_writes_bill_a_quarter_over_the_input_rate() {
+        // 100k on `small` ($1/M in), 80k of them written to the cache:
+        // $0.10 plus 80k × $0.25/M = $0.12.
+        let mut writes = row("small", 100_000, 0);
+        writes.cache_write_tokens = 80_000;
+        let Price::Priced(usd) = price_rows_with(&[writes], true, rates).price else {
+            panic!("priced");
+        };
+        assert!((usd - 0.12).abs() < 1e-9, "{usd}");
     }
 
     #[test]

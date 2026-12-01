@@ -421,9 +421,10 @@ fn price_usage_with_catalog(
             .and_then(|catalog| catalog.get(&u.model))
             .map(|pricing| {
                 priced_any = true;
-                pricing.cost_with_cache(
+                pricing.cost_of_call(
                     u.prompt_tokens.max(0) as usize,
                     u.cached_prompt_tokens.max(0) as usize,
+                    u.cache_write_tokens.max(0) as usize,
                     u.completion_tokens.max(0) as usize,
                 )
             });
@@ -474,6 +475,7 @@ mod usage_tests {
                     prompt_tokens: 10,
                     completion_tokens: 5,
                     cached_prompt_tokens: 0,
+                    cache_write_tokens: 0,
                 },
                 ModelUsage {
                     model: "missing".into(),
@@ -481,6 +483,7 @@ mod usage_tests {
                     prompt_tokens: 20,
                     completion_tokens: 5,
                     cached_prompt_tokens: 0,
+                    cache_write_tokens: 0,
                 },
             ],
             Some(&catalog),
@@ -512,6 +515,7 @@ mod usage_tests {
                 prompt_tokens: 10,
                 completion_tokens: 5,
                 cached_prompt_tokens: 0,
+                cache_write_tokens: 0,
             }],
             None,
         );
