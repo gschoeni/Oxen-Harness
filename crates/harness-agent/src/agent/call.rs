@@ -118,6 +118,7 @@ impl Agent {
             .max_tokens(self.config.effective_response_reserve())
             .streaming(true)
             .with_service_tier(self.config.service_tier.clone())
+            .with_reasoning_effort(self.config.reasoning_effort.clone())
             .with_cache_anchors(anchors);
 
         let retry = self.config.retry.clone();
@@ -461,6 +462,7 @@ impl Agent {
                 "retries": outcome.retries,
                 "finish_reason": assembled.finish_reason,
                 "service_tier": assembled.service_tier,
+                "reasoning_effort": self.config.reasoning_effort,
                 "usage": usage.map(|u| serde_json::json!({
                     "prompt_tokens": u.prompt_tokens,
                     "completion_tokens": u.completion_tokens,

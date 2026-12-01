@@ -161,6 +161,10 @@ impl SessionService {
             system_prompt: None,
             error_log: harness_config::paths::errors_log().ok(),
             request_log: harness_config::paths::requests_log().ok(),
+            efforts: harness_agent::RoleEfforts {
+                side: limits.reasoning_effort.side_tasks,
+                ..Default::default()
+            },
             ..AgentConfig::default()
         };
         Agent::detached(client, config, self.store()?, session)

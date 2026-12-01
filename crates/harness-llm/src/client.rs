@@ -139,6 +139,28 @@ impl OxenClient {
     /// out closes the HTTP connection, which signals the upstream/`llama-server`
     /// to abort generation. A stop is therefore a normal early return, not an
     /// error, so callers settle the turn cleanly rather than surfacing a failure.
+    /// Send `request`, racing cancellation even before the response headers
+    /// land so a stop is honored while still waiting to connect. `None` when
+    /// cancelled.
+    async fn post_streaming(
+        &self,
+        request: &ChatRequest,
+        cancel: &CancellationToken,
+    ) -> Result<Option<reqwest::Response>, LlmError> {
+        let body = request.to_bytes().map_err(LlmError::Encode)?;
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => Ok(None),
+            resp = self
+                .http
+                .post(self.endpoint())
+                .bearer_auth(&self.api_key)
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .body(body)
+                .send() => Ok(Some(resp?)),
+        }
+    }
+
     pub async fn stream_chat<F>(
         &self,
         request: &ChatRequest,
@@ -148,19 +170,21 @@ impl OxenClient {
     where
         F: FnMut(&StreamEvent),
     {
-        // Race the request against cancellation even before the response headers
-        // land, so a stop is honored while we're still waiting to connect.
-        let resp = tokio::select! {
-            biased;
-            _ = cancel.cancelled() => return Ok(AssembledMessage::default()),
-            resp = self
-                .http
-                .post(self.endpoint())
-                .bearer_auth(&self.api_key)
-                .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .body(request.to_bytes().map_err(LlmError::Encode)?)
-                .send() => resp?,
+        let Some(mut resp) = self.post_streaming(request, cancel).await? else {
+            return Ok(AssembledMessage::default());
         };
+        // A reasoning effort is a cost preference, not something the reply
+        // needs, and a model may refuse the level (gpt-5.5-pro takes no
+        // `low`) in words that never name the field. A 400 is deterministic,
+        // so one retry without it costs at most one refused request.
+        if resp.status() == reqwest::StatusCode::BAD_REQUEST && request.reasoning_effort.is_some() {
+            let mut plain = request.clone();
+            plain.reasoning_effort = None;
+            let Some(retried) = self.post_streaming(&plain, cancel).await? else {
+                return Ok(AssembledMessage::default());
+            };
+            resp = retried;
+        }
 
         let status = resp.status();
         if !status.is_success() {
@@ -459,6 +483,58 @@ mod tests {
         assert_eq!(assembled.content, "Hello ox");
         assert_eq!(assembled.finish_reason.as_deref(), Some("stop"));
         mock.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn a_refused_reasoning_effort_is_dropped_and_the_request_sent_again() {
+        let mut server = mockito::Server::new_async().await;
+        let has_effort = |r: &mockito::Request| {
+            String::from_utf8_lossy(r.body().unwrap_or(&Vec::new())).contains("reasoning_effort")
+        };
+        let refused = server
+            .mock("POST", "/chat/completions")
+            .match_request(move |r| has_effort(r))
+            .with_status(400)
+            .with_body(r#"{"error":{"detail":"Unsupported value: 'low' is not supported with the 'gpt-5.5-pro' model."}}"#)
+            .expect(1)
+            .create_async()
+            .await;
+        let plain = server
+            .mock("POST", "/chat/completions")
+            .match_request(move |r| !has_effort(r))
+            .with_status(200)
+            .with_header("content-type", "text/event-stream")
+            .with_body("data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ox\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+            .expect(1)
+            .create_async()
+            .await;
+        let client = OxenClient::new(server.url(), "sk-test", "gpt-5-5-pro");
+        let req = ChatRequest::new("gpt-5-5-pro", vec![ChatMessage::user("hi")])
+            .streaming(true)
+            .with_reasoning_effort(Some("low".into()));
+        let reply = client
+            .stream_chat(&req, &CancellationToken::new(), |_| {})
+            .await
+            .unwrap();
+        assert_eq!(reply.content, "ox");
+        refused.assert_async().await;
+        plain.assert_async().await;
+
+        // Without an effort to drop, a 400 is the caller's error as before.
+        server.reset();
+        server
+            .mock("POST", "/chat/completions")
+            .with_status(400)
+            .with_body(r#"{"error":{"detail":"bad request"}}"#)
+            .expect(1)
+            .create_async()
+            .await;
+        let bare = ChatRequest::new("m", vec![ChatMessage::user("hi")]).streaming(true);
+        let err = client
+            .stream_chat(&bare, &CancellationToken::new(), |_| {})
+            .await
+            .unwrap_err();
+        assert_eq!(err.status(), Some(400));
     }
 
     #[tokio::test]

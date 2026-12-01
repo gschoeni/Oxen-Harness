@@ -302,6 +302,11 @@ pub struct ChatRequest {
     /// whose catalog entry prices one. `None` leaves the provider's default.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub service_tier: Option<String>,
+    /// How hard a reasoning model should think (`"low"`, `"medium"`,
+    /// `"high"`, …), which the hub maps onto each provider's control.
+    /// `None` leaves the model's default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
     /// Message indices to mark with an Anthropic-style
     /// `cache_control: {"type": "ephemeral"}` breakpoint when the body is
     /// built (see [`ChatRequest::to_bytes`]). Not part of the wire struct
@@ -324,6 +329,7 @@ impl ChatRequest {
             stream: false,
             stream_options: None,
             service_tier: None,
+            reasoning_effort: None,
             cache_anchors: Vec::new(),
         }
     }
@@ -350,6 +356,13 @@ impl ChatRequest {
     /// provider's default.
     pub fn with_service_tier(mut self, tier: Option<String>) -> Self {
         self.service_tier = tier;
+        self
+    }
+
+    /// Ask for `effort` (see [`ChatRequest::reasoning_effort`]); `None`
+    /// leaves the model's default.
+    pub fn with_reasoning_effort(mut self, effort: Option<String>) -> Self {
+        self.reasoning_effort = effort.filter(|e| !e.is_empty());
         self
     }
 
@@ -461,7 +474,8 @@ impl Serialize for WireRequest<'_> {
             + usize::from(req.temperature.is_some())
             + usize::from(req.max_tokens.is_some())
             + usize::from(req.stream_options.is_some())
-            + usize::from(req.service_tier.is_some());
+            + usize::from(req.service_tier.is_some())
+            + usize::from(req.reasoning_effort.is_some());
         let mut s = serializer.serialize_struct("ChatRequest", len)?;
         s.serialize_field("model", &req.model)?;
         s.serialize_field(
@@ -492,6 +506,9 @@ impl Serialize for WireRequest<'_> {
         }
         if let Some(tier) = &req.service_tier {
             s.serialize_field("service_tier", tier)?;
+        }
+        if let Some(effort) = &req.reasoning_effort {
+            s.serialize_field("reasoning_effort", effort)?;
         }
         s.end()
     }
@@ -946,6 +963,19 @@ mod tests {
         let body = fast.to_body().unwrap();
         assert_eq!(body["service_tier"], "ultrafast");
         assert_eq!(body, serde_json::to_value(&fast).unwrap());
+    }
+
+    #[test]
+    fn reasoning_effort_rides_the_wire_only_when_set() {
+        let plain = ChatRequest::new("m", vec![ChatMessage::user("hi")]);
+        assert!(plain.to_body().unwrap().get("reasoning_effort").is_none());
+        let blank = plain.clone().with_reasoning_effort(Some(String::new()));
+        assert!(blank.to_body().unwrap().get("reasoning_effort").is_none());
+
+        let low = plain.with_reasoning_effort(Some("low".into()));
+        let body = low.to_body().unwrap();
+        assert_eq!(body["reasoning_effort"], "low");
+        assert_eq!(body, serde_json::to_value(&low).unwrap());
     }
 
     /// Whether this build's `serde_json` keeps map insertion order. Every

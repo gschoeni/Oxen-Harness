@@ -1770,6 +1770,12 @@ impl SessionService {
                 summary: limits.summary_model,
                 study: limits.study_model,
             },
+            // Side work thinks lightly; a refused level is retried without one.
+            efforts: harness_agent::RoleEfforts {
+                summary: limits.reasoning_effort.summaries,
+                side: limits.reasoning_effort.side_tasks,
+                subagent: limits.reasoning_effort.subagents,
+            },
             // A model that keeps failing hands the call to the next one rather
             // than ending the turn.
             retry: harness_agent::RetryPolicy {

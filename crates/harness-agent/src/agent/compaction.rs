@@ -259,7 +259,8 @@ impl Agent {
                 ],
             )
             .max_tokens(SUMMARY_MAX_TOKENS)
-            .streaming(true),
+            .streaming(true)
+            .with_reasoning_effort(self.config.efforts.summary.clone()),
             // Cut off is still better than nothing at this point.
             accept_truncated: true,
         };
@@ -295,6 +296,7 @@ impl Agent {
                 .max_tokens(SUMMARY_MAX_TOKENS)
                 .streaming(true)
                 .with_service_tier(self.config.service_tier.clone())
+                .with_reasoning_effort(self.config.reasoning_effort.clone())
                 .with_cache_anchors(anchors),
             accept_truncated: false,
         };
@@ -931,6 +933,30 @@ mod tests {
         assert_eq!(agent.summary_job(cut, &[]).calls.len(), 2);
         agent.refused_prompt_tokens = Some(agent.context_tokens());
         assert_eq!(agent.summary_job(cut, &[]).calls.len(), 1);
+    }
+
+    /// The live summary re-reads the cached prefix, so it asks for the
+    /// turn's own effort: a different thinking setting would miss the cache.
+    /// The fallback re-reads the span from scratch at the summary effort.
+    #[test]
+    fn only_the_fallback_summary_asks_for_the_summary_effort() {
+        let mut agent = prose_agent("http://127.0.0.1:1", Default::default());
+        agent.config.efforts.summary = Some("low".into());
+        let cut = compact::summary_cut_index(&agent.messages, KEEP_RECENT_TURNS).unwrap();
+        let job = agent.summary_job(cut, &[]);
+        let efforts: Vec<_> = job
+            .calls
+            .iter()
+            .map(|c| c.request.reasoning_effort.as_deref())
+            .collect();
+        assert_eq!(efforts, vec![None, Some("low")]);
+
+        agent.config.reasoning_effort = Some("high".into());
+        let job = agent.summary_job(cut, &[]);
+        assert_eq!(
+            job.calls[0].request.reasoning_effort.as_deref(),
+            Some("high")
+        );
     }
 
     /// A cheaper summary model can't read the conversation model's cache,

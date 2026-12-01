@@ -151,6 +151,21 @@ impl ModelRoles {
     }
 }
 
+/// Reasoning efforts for work that doesn't need the session's full thinking,
+/// each sent as the request's `reasoning_effort`. `None` sends nothing, which
+/// leaves the model's default. An endpoint that refuses a level gets the call
+/// again without one (see `OxenClient::stream_chat`).
+#[derive(Debug, Clone, Default)]
+pub struct RoleEfforts {
+    /// Compaction summaries that re-read the elided span from scratch.
+    pub summary: Option<String>,
+    /// One-shot side tasks (study questions, theme generation).
+    pub side: Option<String>,
+    /// Detached subagents: fleet lanes, review passes, side agents. `None`
+    /// keeps the parent's effort.
+    pub subagent: Option<String>,
+}
+
 /// A hard ceiling on what one session may spend, in tokens (prompt +
 /// completion, provider-reported where available). Token-denominated rather
 /// than dollars so it works for unpriced endpoints too; hosts with a pricing
@@ -233,6 +248,13 @@ pub struct AgentConfig {
     /// whole elided span, and a fleet lane greps, neither of which needs the
     /// model that writes the code.
     pub roles: ModelRoles,
+    /// How hard this agent's own turn calls ask the model to think (see
+    /// `ChatRequest::reasoning_effort`). `None` leaves the model's default.
+    /// A compaction summary read off the cached prefix asks the same, since
+    /// a different thinking setting would miss the cache it exists to read.
+    pub reasoning_effort: Option<String>,
+    /// Per-role reasoning efforts (see [`RoleEfforts`]).
+    pub efforts: RoleEfforts,
     /// Where to append the developer request log (JSONL, one entry per model
     /// call — prompt size, cache-prefix diff, latency, retries, and the
     /// provider's reported usage including cached tokens). `None` disables it.
@@ -343,6 +365,9 @@ impl AgentConfig {
         // A tier is the chat's own opt-in to pricier calls; a fleet of lanes
         // would multiply it without anyone having chosen that.
         config.service_tier = None;
+        if let Some(effort) = &self.efforts.subagent {
+            config.reasoning_effort = Some(effort.clone());
+        }
         config.initial_attachments.clear();
         config.permissions = config.permissions.map(|gate| Arc::new(gate.for_subagent()));
         config.round_budget = Some(RoundBudget::SUBAGENT);
@@ -414,6 +439,8 @@ impl Default for AgentConfig {
             compression: CompressionMode::Off,
             prompt_cache: crate::cache::PromptCacheMode::default(),
             roles: ModelRoles::default(),
+            reasoning_effort: None,
+            efforts: RoleEfforts::default(),
             request_log: None,
             budget: None,
             retry: RetryPolicy::default(),
@@ -441,6 +468,30 @@ pub const DEFAULT_TOOL_RESULT_CAP: usize = 30_000;
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_subagent_thinks_at_the_subagent_effort_or_else_its_parents() {
+        let parent = AgentConfig {
+            reasoning_effort: Some("high".into()),
+            ..AgentConfig::default()
+        };
+        assert_eq!(
+            parent.for_subagent().reasoning_effort.as_deref(),
+            Some("high")
+        );
+        let routed = AgentConfig {
+            efforts: RoleEfforts {
+                subagent: Some("low".into()),
+                ..Default::default()
+            },
+            ..parent
+        };
+        let lane = routed.for_subagent();
+        assert_eq!(lane.reasoning_effort.as_deref(), Some("low"));
+        // A lane's own lanes are routed the same way.
+        assert_eq!(lane.for_subagent().reasoning_effort.as_deref(), Some("low"));
+    }
+
     use super::*;
 
     #[test]

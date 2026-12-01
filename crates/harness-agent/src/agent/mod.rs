@@ -960,7 +960,8 @@ impl Agent {
         ];
         let mut request = ChatRequest::new(&self.config.model, messages)
             .streaming(true)
-            .with_service_tier(self.config.service_tier.clone());
+            .with_service_tier(self.config.service_tier.clone())
+            .with_reasoning_effort(self.config.efforts.side.clone());
         if let Some(max_tokens) = max_tokens {
             request = request.max_tokens(max_tokens);
         }
@@ -1633,6 +1634,63 @@ mod tests {
             (usage.prompt_tokens + usage.completion_tokens) as usize,
             tokens
         );
+    }
+
+    /// Side work asks for its role's reasoning effort; the turn loop sends
+    /// the session's own, which by default is none at all.
+    #[tokio::test]
+    async fn one_shots_ask_for_the_side_effort_and_turns_for_their_own() {
+        let mut server = mockito::Server::new_async().await;
+        let low = server
+            .mock("POST", "/chat/completions")
+            .match_body(mockito::Matcher::PartialJson(
+                serde_json::json!({"reasoning_effort": "low"}),
+            ))
+            .with_status(200)
+            .with_header("content-type", "text/event-stream")
+            .with_body(crate::test_support::sse_prose("side"))
+            .expect(1)
+            .create_async()
+            .await;
+        let store = Arc::new(HistoryStore::open_in_memory().unwrap());
+        let session = test_session(&store, "m");
+        let mut agent = Agent::new(
+            OxenClient::new(server.url(), "k", "m"),
+            ToolRegistry::new(),
+            store,
+            session,
+            AgentConfig {
+                model: "m".into(),
+                system_prompt: None,
+                efforts: crate::RoleEfforts {
+                    side: Some("low".into()),
+                    ..Default::default()
+                },
+                ..AgentConfig::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(agent.complete("s", "u").await.unwrap(), "side");
+        low.assert_async().await;
+
+        server.reset();
+        let any_effort = server
+            .mock("POST", "/chat/completions")
+            .match_body(mockito::Matcher::Regex("reasoning_effort".into()))
+            .expect(0)
+            .create_async()
+            .await;
+        let plain = server
+            .mock("POST", "/chat/completions")
+            .with_status(200)
+            .with_header("content-type", "text/event-stream")
+            .with_body(crate::test_support::sse_prose("turn"))
+            .expect(1)
+            .create_async()
+            .await;
+        assert_eq!(agent.run_turn("hi", |_| {}).await.unwrap(), "turn");
+        any_effort.assert_async().await;
+        plain.assert_async().await;
     }
 
     /// A cold resume must re-teach the read-before-edit guard everything this

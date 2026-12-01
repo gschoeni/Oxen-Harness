@@ -52,6 +52,42 @@ pub struct Limits {
     /// on; set `false` for a workspace too large to snapshot comfortably.
     #[serde(default)]
     pub workspace_checkpoints: Option<bool>,
+    /// How hard reasoning models think on side work (see
+    /// [`ReasoningEfforts`]).
+    #[serde(default)]
+    pub reasoning_effort: ReasoningEfforts,
+}
+
+/// The `reasoning_effort` a request asks for, per kind of side work: a level
+/// like `"low"`, or `null` to send none and leave the model's default.
+/// Summaries and one-shot side tasks default to `"low"`, which costs a
+/// fraction of the thinking tokens; subagents keep the session's default,
+/// since a lane's reasoning is the work.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReasoningEfforts {
+    /// Compaction summaries that re-read the elided history from scratch.
+    #[serde(default = "low_effort")]
+    pub summaries: Option<String>,
+    /// One-shot side tasks: study questions, theme generation.
+    #[serde(default = "low_effort")]
+    pub side_tasks: Option<String>,
+    /// Fleet lanes, review passes and side agents.
+    #[serde(default)]
+    pub subagents: Option<String>,
+}
+
+fn low_effort() -> Option<String> {
+    Some("low".to_string())
+}
+
+impl Default for ReasoningEfforts {
+    fn default() -> Self {
+        Self {
+            summaries: low_effort(),
+            side_tasks: low_effort(),
+            subagents: None,
+        }
+    }
 }
 
 impl Limits {
@@ -100,6 +136,11 @@ mod tests {
                 max_tree_tokens: Some(500_000),
                 max_tree_parallel: Some(2),
                 workspace_checkpoints: Some(false),
+                reasoning_effort: ReasoningEfforts {
+                    summaries: None,
+                    side_tasks: Some("minimal".into()),
+                    subagents: Some("medium".into()),
+                },
             })
             .unwrap();
             let loaded = load();
@@ -110,6 +151,34 @@ mod tests {
             assert_eq!(loaded.smol_model.as_deref(), Some("claude-haiku-4-5"));
             assert_eq!(loaded.study_model.as_deref(), Some("deepseek-v4-1-flash"));
             assert_eq!(loaded.fallback_models, vec!["claude-sonnet-5".to_string()]);
+            assert_eq!(loaded.reasoning_effort.summaries, None, "null sends none");
+            assert_eq!(
+                loaded.reasoning_effort.side_tasks.as_deref(),
+                Some("minimal")
+            );
+            assert_eq!(loaded.reasoning_effort.subagents.as_deref(), Some("medium"));
         });
+    }
+
+    #[test]
+    fn side_work_thinks_lightly_unless_told_otherwise() {
+        // A fresh install, and a file from before the setting existed.
+        assert_eq!(
+            Limits::default().reasoning_effort,
+            ReasoningEfforts::default()
+        );
+        let old: Limits = serde_json::from_str(r#"{"summary_model":"m"}"#).unwrap();
+        assert_eq!(old.reasoning_effort.summaries.as_deref(), Some("low"));
+        assert_eq!(old.reasoning_effort.side_tasks.as_deref(), Some("low"));
+        assert_eq!(old.reasoning_effort.subagents, None);
+        // Naming one role leaves the others at their defaults.
+        let partial: Limits =
+            serde_json::from_str(r#"{"reasoning_effort":{"subagents":"low"}}"#).unwrap();
+        assert_eq!(partial.reasoning_effort.summaries.as_deref(), Some("low"));
+        assert_eq!(partial.reasoning_effort.subagents.as_deref(), Some("low"));
+        // `null` opts a role out.
+        let off: Limits =
+            serde_json::from_str(r#"{"reasoning_effort":{"summaries":null}}"#).unwrap();
+        assert_eq!(off.reasoning_effort.summaries, None);
     }
 }

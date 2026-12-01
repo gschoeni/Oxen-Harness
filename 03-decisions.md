@@ -1785,3 +1785,26 @@ steering across turns.
 **Limits:** the channel carries text, so a desktop prompt with attachments
 (and anything queued behind it, to keep the typed order) still waits for the
 turn's end. The TUI's Ctrl+Q queue is unchanged: it means "after this turn".
+
+## Side work asks for low reasoning effort; the bill follows the hub (2026-11-30)
+
+The hub now forwards `reasoning_effort`, reports cache writes, and names the
+tier it billed. Three harness changes follow:
+
+- **Reasoning effort per role** (`limits.json` → `reasoning_effort`):
+  `summaries` and `side_tasks` default to `"low"`; `subagents` defaults to
+  none, since a lane's reasoning is the work. `null` sends nothing. The turn
+  loop sends no effort. The *live* compaction summary resends the turn's own
+  effort, because a different thinking setting invalidates Anthropic's
+  message cache, which is the call's whole point; only the from-scratch
+  fallback summary asks for the summary effort. A model may refuse a level
+  without naming the field (gpt-5.5-pro takes no `low`), so
+  `OxenClient::stream_chat` resends a 400 once without the effort. A sweep
+  of every chat model on the hub found that the only refusal.
+- **Cache writes bill at 1.25× input** (`ModelPricing::cost_of_call`), with
+  the hub's clamp to the uncached tokens. One-hour writes (2×) aren't priced,
+  because the harness never asks for that lifetime.
+- **The served tier is the billed tier** (`harness_core::billed_tier`): the
+  hub falls back to the default tier when a model lacks the one asked for,
+  so a reported tier wins over the requested one, and `default` maps to the
+  base rates.
