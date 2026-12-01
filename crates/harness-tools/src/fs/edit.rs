@@ -801,6 +801,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn windowed_reads_of_an_unchanged_file_add_up() {
+        // Reading a long file a window at a time is the normal way to see the
+        // parts an edit will touch. Each window must add to what was seen,
+        // not replace it, or an edit spanning two windows is refused as blind
+        // and the model loops re-reading. (Seen live: an HTML doc read in
+        // windows by Gemini, refused edit after edit.)
+        let (_dir, ws) = workspace();
+        let text: String = (1..=30).map(|n| format!("line{n}\n")).collect();
+        write(&ws, "f.txt", &text).await;
+        let state = FileState::gated();
+        let read = crate::fs::ReadFileTool::with_state(ws.clone(), state.clone());
+        for (offset, limit) in [(1, 5), (20, 5)] {
+            read.invoke(serde_json::json!({"path": "f.txt", "offset": offset, "limit": limit}))
+                .await
+                .unwrap();
+        }
+        let edit = EditFileTool::with_state(ws.clone(), state.clone());
+        edit.invoke(serde_json::json!({"path": "f.txt", "edits": [
+            {"old_string": "line2\n", "new_string": "LINE2\n"},
+            {"old_string": "line22\n", "new_string": "LINE22\n"}
+        ]}))
+        .await
+        .unwrap();
+        // The gap between the windows is still unseen.
+        let err = edit
+            .invoke(
+                serde_json::json!({"path": "f.txt", "old_string": "line10\n", "new_string": "X\n"}),
+            )
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("lines 10-10"), "{err}");
+    }
+
+    #[tokio::test]
     async fn appending_after_a_fully_read_file_needs_no_sight_past_its_end() {
         // The insertion goes after line 5 of a 5-line file that was read in
         // full. The model has seen everything there is; asking it to read a

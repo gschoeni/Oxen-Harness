@@ -187,20 +187,30 @@ impl FileState {
     /// to count its lines anyway, so it hashes as it goes rather than reading
     /// the whole thing a second time. `seen` is the part of the file that
     /// actually reached the model.
+    ///
+    /// Windows of an unchanged file accumulate: a model reads a long file a
+    /// window at a time, and every earlier window is still on screen in its
+    /// context. Once the content changes, the old windows describe text that
+    /// no longer exists, so `seen` starts over.
     pub fn record_parts(
         &self,
         path: &Path,
         fingerprint: u64,
         lines: usize,
-        seen: Vec<(usize, usize)>,
+        mut seen: Vec<(usize, usize)>,
     ) {
+        let key = canonical(path);
+        let mut snapshots = self.snapshots.lock().expect("snapshot lock");
+        if let Some((_, prior)) = snapshots.iter().find(|(p, _)| p == &key) {
+            if prior.fingerprint == fingerprint {
+                seen.extend_from_slice(&prior.seen);
+            }
+        }
         let snapshot = Snapshot {
             fingerprint,
             lines,
-            seen,
+            seen: coalesce(seen),
         };
-        let key = canonical(path);
-        let mut snapshots = self.snapshots.lock().expect("snapshot lock");
         snapshots.retain(|(p, _)| p != &key);
         snapshots.push_back((key, snapshot));
         while snapshots.len() > MAX_TRACKED_PATHS {
@@ -390,11 +400,17 @@ pub fn remap_seen(seen: &[(usize, usize)], edits: &[AppliedEdit]) -> Vec<(usize,
         (start, start + edit.new_lines.saturating_sub(1))
     }));
 
-    // Overlaps are possible once ranges stretch; merging keeps the invariant
-    // `unseen_around` relies on (disjoint, sorted, non-adjacent).
-    out.sort();
-    let mut merged: Vec<(usize, usize)> = Vec::with_capacity(out.len());
-    for (start, end) in out {
+    // Overlaps are possible once ranges stretch.
+    coalesce(out)
+}
+
+/// Sort and merge line ranges into the shape `unseen_around` relies on:
+/// disjoint, sorted, and never adjacent (adjacent windows are one span, so
+/// an edit across their seam counts as seen).
+fn coalesce(mut ranges: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
+    ranges.sort();
+    let mut merged: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
+    for (start, end) in ranges {
         match merged.last_mut() {
             Some((_, prev_end)) if start <= *prev_end + 1 => *prev_end = (*prev_end).max(end),
             _ => merged.push((start, end)),
@@ -462,6 +478,20 @@ mod tests {
                 now_lines: 3
             }
         );
+    }
+
+    #[test]
+    fn windows_add_up_until_the_content_changes() {
+        let state = FileState::gated();
+        let path = Path::new("/tmp/oxen-state-windows.rs");
+        state.record_parts(path, 1, 100, vec![(1, 10)]);
+        state.record_parts(path, 1, 100, vec![(50, 60)]);
+        // Adjacent windows join, so an edit across the seam counts as seen.
+        state.record_parts(path, 1, 100, vec![(11, 20)]);
+        assert_eq!(state.seen_ranges(path), vec![(1, 20), (50, 60)]);
+        // New content: the old windows showed text that's gone.
+        state.record_parts(path, 2, 100, vec![(70, 80)]);
+        assert_eq!(state.seen_ranges(path), vec![(70, 80)]);
     }
 
     #[test]
