@@ -70,4 +70,76 @@ describe("Canvas", () => {
     expect((screen.getByTitle("canvas document") as HTMLIFrameElement).getAttribute("srcdoc")).toContain("inline");
     expect(fetchMock).not.toHaveBeenCalled();
   });
+
+  it("copies a markdown doc's raw text, but offers no copy for rendered html", async () => {
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    act(() =>
+      useStore.getState().ingestCanvas({
+        session: "s1",
+        id: "prompt",
+        title: "Prompt",
+        format: "markdown",
+        language: null,
+        content: "# Title\n\n- **raw** markdown",
+      }),
+    );
+    render(<Canvas />);
+    await act(async () => screen.getByRole("button", { name: "Copy text" }).click());
+    expect(writeText).toHaveBeenCalledWith("# Title\n\n- **raw** markdown");
+    await waitFor(() => expect(screen.getByRole("button", { name: "Copied" })).toBeTruthy());
+
+    act(() =>
+      useStore.getState().ingestCanvas({
+        session: "s1",
+        id: "page",
+        title: "Page",
+        format: "html",
+        language: null,
+        content: "<h1>hi</h1>",
+      }),
+    );
+    expect(screen.queryByRole("button", { name: /Copy/ })).toBeNull();
+  });
+
+  it("copies a mirrored file's current text, not the text the call carried", async () => {
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    disk.text = "# from disk";
+    act(() =>
+      useStore.getState().ingestCanvas({
+        session: "s1",
+        id: "notes-md",
+        title: "notes.md",
+        format: "markdown",
+        language: null,
+        content: "# as sent",
+        path: "notes.md",
+      }),
+    );
+    render(<Canvas />);
+    await waitFor(() => expect(screen.getByText(/from disk/)).toBeTruthy());
+    await act(async () => screen.getByRole("button", { name: "Copy text" }).click());
+    expect(writeText).toHaveBeenCalledWith(expect.stringContaining("# from disk"));
+  });
+
+  it("says so when the clipboard refuses the copy", async () => {
+    const writeText = vi.fn(async () => {
+      throw new Error("denied");
+    });
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    act(() =>
+      useStore.getState().ingestCanvas({
+        session: "s1",
+        id: "snippet",
+        title: "Snippet",
+        format: "code",
+        language: "rust",
+        content: "fn main() {}",
+      }),
+    );
+    render(<Canvas />);
+    await act(async () => screen.getByRole("button", { name: "Copy text" }).click());
+    expect(screen.getByRole("button", { name: "Couldn't copy" })).toBeTruthy();
+  });
 });

@@ -4,7 +4,8 @@
 // the content is model-authored, so it never gets same-origin access).
 
 import { useEffect, useState, type PointerEvent } from "react";
-import { X } from "lucide-react";
+import { Check, CircleAlert, Copy, X } from "lucide-react";
+import { IconButton } from "../../components/ui";
 import { useStore } from "../../lib/store";
 import { useThrottled } from "../../lib/useThrottled";
 import { Markdown } from "../../components/ui/Markdown";
@@ -26,6 +27,9 @@ export function Canvas({ onResizeStart }: { onResizeStart?: (e: PointerEvent) =>
   );
   const setActiveCanvas = useStore((s) => s.setActiveCanvas);
   const workspace = useStore((s) => s.session?.workspace ?? "");
+  // A mirrored doc's on-disk text, reported up by its view so Copy hands over
+  // what's on screen rather than what the call originally carried.
+  const [mirrored, setMirrored] = useState<{ id: string; text: string } | null>(null);
 
   const committed = docs?.find((d) => d.id === activeId) ?? null;
   // Prefer the committed doc; while a new one is still being written, show the
@@ -62,14 +66,22 @@ export function Canvas({ onResizeStart }: { onResizeStart?: (e: PointerEvent) =>
           )}
           {writing && <span className="canvas-writing">writing…</span>}
         </div>
-        <button className="icon-btn" aria-label="Close canvas" onClick={() => setActiveCanvas(null)}>
+        {committed && isTextFormat(committed.format) && (
+          <CopyTextButton text={mirrored?.id === committed.id ? mirrored.text : committed.content} />
+        )}
+        <IconButton aria-label="Close canvas" onClick={() => setActiveCanvas(null)}>
           <X size={15} />
-        </button>
+        </IconButton>
       </header>
       <div className="canvas-body">
         {committed ? (
           committed.path && workspace ? (
-            <MirroredCanvasView key={committed.id} doc={committed} workspace={workspace} />
+            <MirroredCanvasView
+              key={committed.id}
+              doc={committed}
+              workspace={workspace}
+              onText={(text) => setMirrored({ id: committed.id, text })}
+            />
           ) : (
             // Key on id+content so a switch or update fully remounts the view.
             <CanvasView key={`${committed.id}:${committed.content.length}`} doc={committed} />
@@ -93,7 +105,15 @@ export function Canvas({ onResizeStart }: { onResizeStart?: (e: PointerEvent) =>
  *  agent's later edits land without another canvas call. Until the first
  *  read arrives (or when the file is out of reach), the content the call
  *  carried is shown. */
-function MirroredCanvasView({ doc, workspace }: { doc: CanvasDoc; workspace: string }) {
+function MirroredCanvasView({
+  doc,
+  workspace,
+  onText,
+}: {
+  doc: CanvasDoc;
+  workspace: string;
+  onText: (text: string) => void;
+}) {
   const path = doc.path ?? "";
   const [bust, setBust] = useState(0);
   useFsChanged(workspace, [path], () => setBust((b) => b + 1));
@@ -105,7 +125,9 @@ function MirroredCanvasView({ doc, workspace }: { doc: CanvasDoc; workspace: str
     fetch(src)
       .then((r) => (r.ok ? r.text() : Promise.reject(new Error(r.statusText))))
       .then((t) => {
-        if (!stale) setText(t);
+        if (stale) return;
+        setText(t);
+        onText(t);
       })
       .catch(() => {
         /* unreadable right now: keep what we have */
@@ -113,9 +135,38 @@ function MirroredCanvasView({ doc, workspace }: { doc: CanvasDoc; workspace: str
     return () => {
       stale = true;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- onText is a fresh closure each render
   }, [src]);
   const content = text ?? doc.content;
   return <CanvasView key={`${doc.id}:${content.length}:${bust}`} doc={{ ...doc, content }} />;
+}
+
+/** Formats whose raw text is what the reader wants to take away (a prompt, a
+ *  snippet). Rendered html/svg are pages, not text to paste. */
+function isTextFormat(format: CanvasDoc["format"]): boolean {
+  return format === "markdown" || format === "code";
+}
+
+function CopyTextButton({ text }: { text: string }) {
+  const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
+  useEffect(() => {
+    if (state === "idle") return;
+    const t = setTimeout(() => setState("idle"), 1500);
+    return () => clearTimeout(t);
+  }, [state]);
+  const copy = () => {
+    if (!navigator.clipboard) return setState("failed");
+    navigator.clipboard.writeText(text).then(
+      () => setState("copied"),
+      () => setState("failed"),
+    );
+  };
+  const label = { idle: "Copy text", copied: "Copied", failed: "Couldn't copy" }[state];
+  return (
+    <IconButton aria-label={label} title={state === "idle" ? "Copy the raw text" : label} onClick={copy}>
+      {state === "copied" ? <Check size={15} /> : state === "failed" ? <CircleAlert size={15} /> : <Copy size={15} />}
+    </IconButton>
+  );
 }
 
 export function CanvasView({ doc }: { doc: CanvasDoc }) {
