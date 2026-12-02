@@ -2077,6 +2077,22 @@ mod tests {
             tool_message.contains("over the 30000-char cap"),
             "{tool_message}"
         );
+        // The head stops on a whole row and names the line to resume at, so
+        // the model's next slice picks up exactly there instead of guessing.
+        let resume: usize = tool_message
+            .split("continue with lines:\"")
+            .nth(1)
+            .and_then(|rest| rest.split('-').next())
+            .and_then(|n| n.parse().ok())
+            .expect("a resume line");
+        let last_shown = tool_message
+            .lines()
+            .nth(resume - 2)
+            .expect("the last shown line");
+        assert!(
+            last_shown.ends_with("of a very long listing"),
+            "{last_shown}"
+        );
         let hash = tool_message
             .split("<<ccr:")
             .nth(1)

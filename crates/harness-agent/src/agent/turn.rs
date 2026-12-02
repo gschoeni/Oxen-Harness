@@ -531,13 +531,14 @@ impl Agent {
             return result;
         }
         let hash = store.put(&result);
-        let head: String = result.chars().take(PARKED_HEAD_CHARS).collect();
+        let head = harness_core::text::line_head(&result, PARKED_HEAD_CHARS);
         format!(
-            "{head}\n… [this result is {} — over the {cap}-char cap, so only its first \
-             {PARKED_HEAD_CHARS} chars are shown. retrieve_original with lines:\"a-b\" or \
-             grep:\"pattern\" reads a slice; chunks:n splits it into pieces agents can take \
-             (spawn_agents / ask_model inputs).]",
-            harness_compress::ccr::describe(&hash, "full_output", &result)
+            "{}\n… [this result is {} — over the {cap}-char cap; {}. retrieve_original with \
+             lines:\"a-b\" or grep:\"pattern\" reads a slice; chunks:n splits it into pieces \
+             agents can take (spawn_agents / ask_model inputs).]",
+            head.text,
+            harness_compress::ccr::describe(&hash, "full_output", &result),
+            head.resume_hint(),
         )
     }
 

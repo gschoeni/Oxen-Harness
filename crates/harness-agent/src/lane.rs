@@ -91,6 +91,11 @@ pub struct SubagentResult {
     /// Overflow-store hash of the whole reply when the cap cut it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output: Option<String>,
+    /// How many whole lines of the reply `summary` holds when it was cut
+    /// (0: part of one long line), so the notice can say where to resume.
+    /// Absent on records written before it was tracked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary_lines: Option<usize>,
     /// The parsed JSON reply, when the lane was asked for one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub structured: Option<serde_json::Value>,
@@ -128,11 +133,12 @@ impl SubagentResult {
         budget: usize,
         spill: Option<&CcrStore>,
     ) -> Self {
-        let (status, failure, summary, output) = match &outcome.result {
+        let (status, failure, summary, output, summary_lines) = match &outcome.result {
             Err(e) => (
                 LaneStatus::Failed,
                 Some(FailureKind::of(e)),
                 e.to_string(),
+                None,
                 None,
             ),
             Ok(text) => {
@@ -142,13 +148,14 @@ impl SubagentResult {
                 } else {
                     LaneStatus::Done
                 };
-                let (summary, output) = if text.chars().count() > budget {
-                    let head: String = text.chars().take(budget).collect();
-                    (head, spill.map(|store| store.put(text)))
+                let (summary, output, summary_lines) = if text.chars().count() > budget {
+                    let head = harness_core::text::line_head(text, budget);
+                    let parked = spill.map(|store| store.put(text));
+                    (head.text, parked, Some(head.lines_shown))
                 } else {
-                    (text.to_string(), None)
+                    (text.to_string(), None, None)
                 };
-                (status, None, summary, output)
+                (status, None, summary, output, summary_lines)
             }
         };
         Self {
@@ -160,6 +167,7 @@ impl SubagentResult {
             stop: outcome.stopped.map(|stop: LaneStop| stop.to_string()),
             summary,
             output,
+            summary_lines,
             structured: outcome.structured.clone(),
             patch: None,
             tokens: outcome.tokens_used,
@@ -183,6 +191,7 @@ impl SubagentResult {
             stop: None,
             summary: text.trim().to_string(),
             output: None,
+            summary_lines: None,
             structured: None,
             patch: None,
             tokens: 0,
@@ -205,6 +214,7 @@ impl SubagentResult {
             stop: None,
             summary: error,
             output: None,
+            summary_lines: None,
             structured: None,
             patch: None,
             tokens: 0,
@@ -257,9 +267,13 @@ impl SubagentResult {
             _ => out.push_str(&self.summary),
         }
         if let Some(hash) = &self.output {
+            let resume = self
+                .summary_lines
+                .map(|n| format!("; {}", harness_core::text::resume_hint(n, None)))
+                .unwrap_or_default();
             out.push_str(&format!(
-                "\n… [reply cut at {} chars; the whole reply is {} — call retrieve_original \
-                 with that hash, or read_agent with this agent id, for the rest]",
+                "\n… [reply cut at {} chars{resume}. The whole reply is {} — call \
+                 retrieve_original with that hash, or read_agent with this agent id, for the rest]",
                 self.summary.chars().count(),
                 harness_compress::ccr::marker(hash, Some("full_reply"))
             ));
@@ -517,6 +531,20 @@ mod tests {
         let rendered = done.render();
         assert!(rendered.starts_with("### scan — done · 12.3k tok · 3 rounds\nagent id: lane-1"));
         assert!(rendered.contains(&format!("<<ccr:{hash} full_reply>>")));
+
+        // A multi-line reply is cut on a line, and the notice says where to resume.
+        let lines: String = (1..=40).map(|n| format!("finding {n}\n")).collect();
+        let cut = SubagentResult::from_outcome(&outcome(Ok(&lines)), "fleet-1", 100, Some(&store));
+        assert!(cut
+            .summary
+            .ends_with(&format!("finding {}", cut.summary_lines.unwrap())));
+        let next = cut.summary_lines.unwrap() + 1;
+        assert!(
+            cut.render()
+                .contains(&format!("continue with lines:\"{next}-\"")),
+            "{}",
+            cut.render()
+        );
 
         let mut stopped = outcome(Ok("half"));
         stopped.stopped = Some(LaneStop::Cancelled);

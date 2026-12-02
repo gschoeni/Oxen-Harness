@@ -175,14 +175,14 @@ impl TypedTool for ReadAgentTool {
             })?;
             return Ok(harness_core::text::slice_lines(&text, from, to));
         }
-        let total = text.lines().count();
-        Ok(harness_core::text::truncate_with_marker(
-            &text,
-            LANE_RESULT_CHARS,
-            &format!(
-                "\n… [reply cut at {LANE_RESULT_CHARS} chars of {total} lines; use lines or grep \
-                 for the rest]"
-            ),
+        if text.chars().count() <= LANE_RESULT_CHARS {
+            return Ok(text);
+        }
+        let head = harness_core::text::line_head(&text, LANE_RESULT_CHARS);
+        Ok(format!(
+            "{}\n… [reply cut at {LANE_RESULT_CHARS} chars; {}. Use lines or grep for the rest]",
+            head.text,
+            head.resume_hint()
         ))
     }
 }

@@ -329,17 +329,19 @@ fn bounded(text: &str, budget: usize, spill: Option<&CcrStore>) -> String {
     if len <= budget {
         return text.to_string();
     }
-    let head: String = text.chars().take(budget).collect();
+    let head = harness_core::text::line_head(text, budget);
     match spill {
         Some(store) => {
             let hash = store.put(text);
             format!(
-                "{head}\n… [reply cut at {budget} of {len} chars; the whole reply is {} — \
+                "{}\n… [reply cut at {budget} of {len} chars; {}. The whole reply is {} — \
                  call retrieve_original with that hash if you need the rest]",
+                head.text,
+                head.resume_hint(),
                 harness_compress::ccr::marker(&hash, Some("full_reply"))
             )
         }
-        None => format!("{head}\n… [reply cut at {budget} of {len} chars]"),
+        None => format!("{}\n… [reply cut at {budget} of {len} chars]", head.text),
     }
 }
 

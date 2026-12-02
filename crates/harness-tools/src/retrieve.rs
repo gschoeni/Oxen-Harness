@@ -116,14 +116,15 @@ impl TypedTool for RetrieveOriginalTool {
         if let Some(count) = args.chunks {
             return Ok(self.chunk(&original, count));
         }
-        let total = original.lines().count();
-        Ok(harness_core::text::truncate_with_marker(
-            &original,
-            MAX_RETRIEVE_CHARS,
-            &format!(
-                "\n… [cut at {MAX_RETRIEVE_CHARS} chars of {total} lines; use lines, grep, or \
-                 chunks for the rest]"
-            ),
+        if original.chars().count() <= MAX_RETRIEVE_CHARS {
+            return Ok(original);
+        }
+        let head = harness_core::text::line_head(&original, MAX_RETRIEVE_CHARS);
+        Ok(format!(
+            "{}\n… [cut at {MAX_RETRIEVE_CHARS} chars; {}. Use lines, grep, or chunks for the \
+             rest]",
+            head.text,
+            head.resume_hint()
         ))
     }
 }

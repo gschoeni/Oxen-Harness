@@ -226,6 +226,66 @@ pub fn slice_lines(text: &str, from: usize, to: Option<usize>) -> String {
         .join("\n")
 }
 
+/// The head of an over-long `text` that fits in `max` characters, cut on a
+/// line boundary so the reader knows exactly where to resume. A cut that
+/// doesn't say where it fell makes a model guess its next range and re-read
+/// overlaps; see [`LineHead::resume_hint`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LineHead {
+    /// The whole lines that fit (or, when line 1 alone is over `max`, its
+    /// first `max` characters).
+    pub text: String,
+    /// Whole lines in `text`; 0 when even line 1 didn't fit.
+    pub lines_shown: usize,
+    pub total_lines: usize,
+}
+
+impl LineHead {
+    /// Where the shown part stops and how to read on, numbered like
+    /// [`slice_lines`] (what `lines:"a-b"` ranges return).
+    pub fn resume_hint(&self) -> String {
+        resume_hint(self.lines_shown, Some(self.total_lines))
+    }
+}
+
+/// [`LineHead::resume_hint`] for a head whose total isn't at hand (a
+/// persisted summary that kept only its own lines).
+pub fn resume_hint(lines_shown: usize, total_lines: Option<usize>) -> String {
+    let of = total_lines.map(|t| format!(" of {t}")).unwrap_or_default();
+    match lines_shown {
+        0 => format!("only part of line 1{of} is shown (one very long line), so page it with grep, not lines"),
+        n => format!("lines 1-{n}{of} are shown; continue with lines:\"{}-\"", n + 1),
+    }
+}
+
+/// Cut `text` to a [`LineHead`] of at most `max` characters.
+pub fn line_head(text: &str, max: usize) -> LineHead {
+    let total_lines = text.lines().count();
+    let mut used = 0;
+    let mut lines_shown = 0;
+    for line in text.lines() {
+        let cost = line.chars().count() + usize::from(lines_shown > 0);
+        if used + cost > max {
+            break;
+        }
+        used += cost;
+        lines_shown += 1;
+    }
+    let text = if lines_shown == 0 {
+        text.chars().take(max).collect()
+    } else {
+        text.lines()
+            .take(lines_shown)
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    LineHead {
+        text,
+        lines_shown,
+        total_lines,
+    }
+}
+
 /// Every line of `text` containing `needle` (case-insensitive), numbered like
 /// [`slice_lines`], with `context` lines either side; runs are separated by
 /// `--`. Capped at `max_hits` matching lines.
@@ -293,6 +353,29 @@ mod line_tests {
         assert_eq!(
             grep_lines("x\nx\nx", "x", 0, 2),
             "1: x\n2: x\n… [more than 2 matching lines; narrow the pattern]"
+        );
+    }
+
+    #[test]
+    fn a_line_head_ends_on_a_line_and_says_where_to_resume() {
+        let head = line_head("aaaa\nbbbb\ncccc\n", 10);
+        assert_eq!(head.text, "aaaa\nbbbb");
+        assert_eq!((head.lines_shown, head.total_lines), (2, 3));
+        assert_eq!(
+            head.resume_hint(),
+            "lines 1-2 of 3 are shown; continue with lines:\"3-\""
+        );
+        // The hint's range picks up exactly where the head stopped.
+        assert_eq!(slice_lines("aaaa\nbbbb\ncccc\n", 3, None), "3: cccc");
+
+        // One giant line (minified JSON, a one-line HTML dump) can't be paged
+        // by lines, so the head is a plain char cut and the hint says grep.
+        let head = line_head(&"x".repeat(50), 10);
+        assert_eq!((head.text.len(), head.lines_shown), (10, 0));
+        assert!(
+            head.resume_hint().contains("grep, not lines"),
+            "{}",
+            head.resume_hint()
         );
     }
 }
