@@ -1156,6 +1156,16 @@ wrong, and each is now a rule:
   every `spawn_agents` result ends with what the turn's agents have spent and
   what remains to fund more from here.
 
+*Amended 2026-12-01 — a lane answers to its own wallet.* The tree's token
+ceiling also used to stop lanes, so siblings that each ran a call past
+their allowance (the check precedes a call; the write-up is never refused)
+crossed it together and stopped a slow lane at 77k of its own 250k (aether-av
+fleet, 1.67M spent of 1.5M). A lane holding an allowance is now bounded by
+that allowance alone; the ceiling still binds admission and wallet-less
+callers. The trade: a turn can overrun the ceiling by at most one call plus
+one write-up per lane, in exchange for every lane getting the share it was
+promised.
+
 Lanes also compress stale tool output (unless compression is explicitly off)
 and compact past `LANE_RESIDENT_CHARS`, and a persisted lane records usage
 under its own session (`HistoryStore::usage_for_tree` rolls a chat up), so

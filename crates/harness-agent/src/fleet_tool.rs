@@ -2382,25 +2382,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_lane_stops_with_what_it_has_when_the_tree_wallet_is_spent() {
+    async fn a_sibling_overshooting_the_pool_does_not_cost_a_lane_its_share() {
         let mut server = mockito::Server::new_async().await;
-        // The first lane's single call bills more than the whole pool.
+        // Each lane's single call bills more than the whole pool.
         server
             .mock("POST", "/chat/completions")
             .with_status(200)
             .with_header("content-type", "text/event-stream")
             .with_body(crate::test_support::sse_prose_with_usage(
-                "first lane's answer",
+                "a lane's answer",
                 25_000,
                 50,
                 0,
             ))
-            .expect(1)
+            .expect(2)
             .create_async()
             .await;
-        // A 20k pool admits two lanes (10k each), but the first spends the
-        // tree, so the second (one slot, so it runs after) is stopped before
-        // its first call — and, having done nothing, buys no call to say so.
+        // A 20k pool admits two lanes (10k each). The first overshoots the
+        // whole tree, but the second (one slot, so it runs after) still gets
+        // its own 10k: a sibling's overshoot is not its problem. A lane can
+        // only exceed its allowance by one call, so the overrun is bounded.
         let sp = Arc::new(FleetSpawner::new(
             OxenClient::new(server.url(), "k", "claude-opus-4-8"),
             ToolRegistry::new(),
@@ -2426,13 +2427,10 @@ mod tests {
             .await
             .unwrap();
         assert!(out.contains("### first — done"), "{out}");
-        assert!(out.contains("first lane's answer"), "{out}");
-        assert!(
-            out.contains("### second — partial — stopped early (its token budget is spent)"),
-            "{out}"
-        );
-        assert!(out.contains("Stopped before starting"), "{out}");
-        assert!(sp.tree_budget().usage().tokens > 0);
+        assert!(out.contains("### second — done"), "{out}");
+        assert!(!out.contains("Stopped before starting"), "{out}");
+        // But the spent tree funds nothing new.
+        assert!(sp.tree_budget().admit_spawn(None, 1).is_err());
     }
 
     /// One lane's appetite is its own problem: the tree's pool is carved

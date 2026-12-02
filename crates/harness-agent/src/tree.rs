@@ -358,8 +358,17 @@ impl TreeBudget {
 
     /// Why `lane` may not call the model again, if it may not: the tree's
     /// ceilings first, then the lane's own allowance.
+    ///
+    /// A lane holding its own wallet answers to that wallet, not to the
+    /// tree's token ceiling. The allowances already partition the pool, and
+    /// each lane can only overshoot its own by one call plus its write-up;
+    /// letting the tree ceiling bind too meant siblings' overshoot stopped
+    /// a lane that was well inside its share — the starvation the wallets
+    /// exist to prevent. The ceiling still binds wallet-less callers and
+    /// admission, so a spent tree funds nothing new.
     fn reason(&self, state: &BudgetState, lane: &str) -> Option<String> {
-        if state.tokens >= self.limits.max_tokens {
+        let wallet = state.wallets.get(lane).filter(|_| lane != ROOT);
+        if wallet.is_none() && state.tokens >= self.limits.max_tokens {
             return Some(format!(
                 "the agents of this turn have spent their shared budget of {} tokens",
                 self.limits.max_tokens
@@ -371,7 +380,7 @@ impl TreeBudget {
                 self.limits.max_requests
             ));
         }
-        let wallet = state.wallets.get(lane)?;
+        let wallet = wallet?;
         (wallet.spent >= wallet.cap).then(|| {
             format!(
                 "this agent has spent its allowance of {} tokens ({} of the {} tokens this \
@@ -458,6 +467,40 @@ mod tests {
                 spawns: 0
             }
         );
+    }
+
+    #[test]
+    fn siblings_overshooting_their_allowances_cannot_stop_a_frugal_lane() {
+        // Seen live: six research lanes with 250k each. The fast ones each
+        // ran one call past their cap (the check comes before a call, and the
+        // write-up after a stop is never refused), the tree crossed its
+        // ceiling, and the slow lane, waiting on call slots, was stopped at
+        // 77k of its own 250k.
+        let budget = TreeBudget::new(TreeLimits {
+            max_tokens: 100_000,
+            ..Default::default()
+        });
+        budget.expect_lanes(None, 2);
+        budget.open_lane(None, "greedy");
+        budget.open_lane(None, "frugal");
+        budget.charge_tokens("greedy", 95_000);
+        budget.charge_tokens("frugal", 10_000);
+        assert!(
+            budget.usage().tokens >= 100_000,
+            "the tree is past its ceiling"
+        );
+        assert!(budget
+            .exhausted("greedy")
+            .unwrap()
+            .contains("allowance of 50000"));
+        assert!(
+            budget.exhausted("frugal").is_none(),
+            "a lane inside its own allowance keeps going"
+        );
+        // The ceiling still binds anything without a wallet of its own, and
+        // no new lanes are admitted on a spent tree.
+        assert!(budget.exhausted("side-agent").is_some());
+        assert!(budget.admit_spawn(None, 1).is_err());
     }
 
     #[test]
