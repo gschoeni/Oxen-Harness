@@ -223,6 +223,22 @@ impl BackgroundTasks {
         max_tail: usize,
         env: &std::collections::BTreeMap<String, String>,
     ) -> Result<u64, ToolError> {
+        self.spawn_labeled(command, command, root, max_tail, env)
+            .await
+    }
+
+    /// [`Self::spawn`], with the task named by `label` rather than the
+    /// command actually run: a foreground shell call runs its command
+    /// wrapped in session-state plumbing, and every later status line,
+    /// kill notice and delivery should show what the model wrote.
+    pub async fn spawn_labeled(
+        &self,
+        command: &str,
+        label: &str,
+        root: &Path,
+        max_tail: usize,
+        env: &std::collections::BTreeMap<String, String>,
+    ) -> Result<u64, ToolError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
         tokio::fs::create_dir_all(&self.log_dir)
             .await
@@ -301,7 +317,7 @@ impl BackgroundTasks {
         self.tasks.lock().await.insert(
             id,
             TaskEntry {
-                command: command.to_string(),
+                command: label.to_string(),
                 log_path,
                 pid,
                 cursor: 0,

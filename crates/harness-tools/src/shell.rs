@@ -254,7 +254,9 @@ impl TypedTool for ShellTool {
         };
 
         if let Some(tasks) = &self.tasks {
-            let id = tasks.spawn(&to_run, &cwd, MAX_STREAM_CHARS, &env).await?;
+            let id = tasks
+                .spawn_labeled(&to_run, command, &cwd, MAX_STREAM_CHARS, &env)
+                .await?;
             if let Some(delay) = check_in {
                 return Ok(scheduled(id, delay, command));
             }
@@ -751,6 +753,14 @@ mod tests {
         assert!(out.contains("do not poll"), "{out}");
         let report = tasks.output(1).await.unwrap();
         assert!(report.contains("running"), "{report}");
+        // The task is named by the command the model wrote, not the wrapper
+        // that captures the session's cwd/env: that plumbing (and its temp
+        // path) is noise on every later task_output, kill_task and delivery.
+        assert!(
+            report.starts_with("task 1 (sleep 5; echo finally): running"),
+            "{report}"
+        );
+        assert!(!report.contains("__oxen_rc"), "{report}");
         // Clean up so the sleep doesn't outlive the test.
         tasks.kill(1).await.unwrap();
     }
