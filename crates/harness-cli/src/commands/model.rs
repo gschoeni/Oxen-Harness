@@ -15,17 +15,21 @@ use harness_local::source::ModelPricing;
 use crate::picker::{self, Choice};
 use crate::theme::Ui;
 
-/// One model the user can pick: a cloud-catalog entry or an installed local
-/// model, described the same way everywhere it's shown.
+/// One model the user can pick: a saved cloud model, a tool-capable model the
+/// endpoint hosts, or an installed local model, described the same way
+/// everywhere it's shown.
 pub(crate) struct ModelRow {
     /// The id to switch to (what `/model <id>` takes).
     pub(crate) id: String,
     /// Human-friendly display name (may be empty for bare cloud ids).
     pub(crate) title: String,
-    /// Where it runs: `cloud` or `local · 8B · Q4`.
+    /// Where it runs: `cloud`, `oxen · 2026-11-09`, or `local · 8B · Q4`.
     pub(crate) source: String,
     /// Whether this is an installed local (llama.cpp) model.
     pub(crate) local: bool,
+    /// Whether this is an agent model the endpoint hosts that the user hasn't
+    /// saved yet — picking it saves it.
+    pub(crate) hosted: bool,
 }
 
 impl ModelRow {
@@ -40,41 +44,76 @@ impl ModelRow {
     }
 }
 
-/// Every model the user can pick — the cloud catalog plus installed local
-/// models — sorted by id and deduplicated. The single source of the rows
-/// behind the interactive `/model` picker and the live composer's
-/// `/model <arg>` completion.
+/// Every model the user can pick: their saved cloud models and installed
+/// local models (by id), then the endpoint's tool-capable models they haven't
+/// saved, newest release first — so a model the hub just started hosting is
+/// on the list without anyone knowing its id. The hosted list is whatever the
+/// last catalog fetch cached (see [`harness_local::agent_models`]); callers
+/// that can await refresh it first. The single source of the rows behind the
+/// interactive `/model` picker and the live composer's `/model <arg>`
+/// completion.
 pub(crate) fn model_rows() -> Vec<ModelRow> {
-    let mut rows: Vec<ModelRow> = harness_runtime::models::catalog()
+    let local = harness_local::ModelStore::open()
+        .map(|store| store.installed())
+        .unwrap_or_default();
+    merge_rows(
+        harness_runtime::models::catalog(),
+        harness_local::agent_models::load(),
+        local,
+    )
+}
+
+fn merge_rows(
+    saved: Vec<harness_runtime::models::CloudModel>,
+    hosted: Vec<harness_local::agent_models::AgentModel>,
+    local: Vec<harness_local::ModelRef>,
+) -> Vec<ModelRow> {
+    let mut rows: Vec<ModelRow> = saved
         .into_iter()
         .map(|m| ModelRow {
             title: m.name,
             source: "cloud".to_string(),
             local: false,
+            hosted: false,
             id: m.id,
         })
         .collect();
-    if let Ok(store) = harness_local::ModelStore::open() {
-        rows.extend(store.installed().into_iter().map(|m| {
-            let meta = [m.params.as_str(), m.quant.as_str()]
-                .into_iter()
-                .filter(|s| !s.is_empty())
-                .collect::<Vec<_>>()
-                .join(" · ");
-            ModelRow {
-                title: m.display,
-                source: if meta.is_empty() {
-                    "local".to_string()
-                } else {
-                    format!("local · {meta}")
-                },
-                local: true,
-                id: m.id,
-            }
-        }));
-    }
+    rows.extend(local.into_iter().map(|m| {
+        let meta = [m.params.as_str(), m.quant.as_str()]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ");
+        ModelRow {
+            title: m.display,
+            source: if meta.is_empty() {
+                "local".to_string()
+            } else {
+                format!("local · {meta}")
+            },
+            local: true,
+            hosted: false,
+            id: m.id,
+        }
+    }));
     rows.sort_by_key(|r| r.id.to_lowercase());
     rows.dedup_by(|a, b| a.id == b.id);
+    let mut seen: std::collections::HashSet<String> = rows.iter().map(|r| r.id.clone()).collect();
+    rows.extend(
+        hosted
+            .into_iter()
+            .filter(|m| seen.insert(m.id.clone()))
+            .map(|m| ModelRow {
+                source: match &m.released_at {
+                    Some(date) => format!("oxen · {date}"),
+                    None => "oxen".to_string(),
+                },
+                title: m.name,
+                local: false,
+                hosted: true,
+                id: m.id,
+            }),
+    );
     rows
 }
 
@@ -109,6 +148,33 @@ async fn pricing_catalog() -> Option<std::collections::HashMap<String, ModelPric
     .ok()
 }
 
+/// Refresh the endpoint catalog in the background, at most once a minute, so
+/// the hosted agent models the next `/model` completion lists are current.
+/// Called when that completion opens: it renders synchronously from the cache,
+/// so a model the hub started hosting mid-session shows on the next open
+/// rather than this one. Needs a tokio runtime; without one it's a no-op.
+pub(crate) fn refresh_catalog_in_background() {
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    {
+        let Ok(mut last) = LAST.lock() else {
+            return;
+        };
+        if last.is_some_and(|t| t.elapsed() < Duration::from_secs(60)) {
+            return;
+        }
+        *last = Some(Instant::now());
+    }
+    handle.spawn(async {
+        // Best-effort: a failed fetch leaves the last list cached.
+        let _ = pricing_catalog().await;
+    });
+}
+
 /// `/model [id]` — switch models. With no argument, opens the interactive
 /// picker over the cloud catalog + installed local models (current one
 /// marked, each with its price — free for local, per-million-token rates for
@@ -138,14 +204,18 @@ pub(crate) async fn handle_repl(rest: Option<String>, agent: &mut Agent, ui: &Ui
             ui.dim(&rate)
         );
     };
+    // Opening the picker fetches the catalog first: one request prices every
+    // row and refreshes the endpoint's hosted agent models the rows list.
+    let pricing = match rest {
+        Some(_) => None,
+        None => pricing_catalog().await,
+    };
     let rows = model_rows();
     let chosen = match rest {
         Some(id) => id,
         None => {
             let current = agent.model().to_string();
             let mark = |id: &str| if id == current { " ← current" } else { "" };
-            // One catalog request feeds every row's price tag.
-            let pricing = pricing_catalog().await;
             let options: Vec<Choice> = rows
                 .iter()
                 .map(|r| {
@@ -210,13 +280,17 @@ pub(crate) async fn handle_repl(rest: Option<String>, agent: &mut Agent, ui: &Ui
     // from now on — here and in the desktop. Only a *cataloged* id is
     // persisted as the default: if the save fails, the live session still
     // switches, but the config never points at a model the catalog can't show.
-    let known = rows.iter().any(|r| r.id == id);
+    // A hosted agent model the user hasn't saved is saved now, under its
+    // catalog name, the same as adding it from the desktop picker.
+    let row = rows.iter().find(|r| r.id == id);
+    let known = row.is_some_and(|r| !r.hosted);
+    let name = row.filter(|r| r.hosted).map_or("", |r| r.title.as_str());
     let cataloged = known
-        || match harness_runtime::models::add(id, "") {
+        || match harness_runtime::models::add(id, name) {
             Ok(_) => {
                 println!(
                     "  {} {}",
-                    ui.dim("new model saved to the catalog:"),
+                    ui.dim("new model saved to your models:"),
                     ui.cream(id)
                 );
                 true
@@ -729,7 +803,37 @@ mod tests {
                 "cloud".into()
             },
             local,
+            hosted: false,
         }
+    }
+
+    #[test]
+    fn hosted_agent_models_follow_the_saved_ones_newest_first() {
+        let saved = |id: &str| harness_runtime::models::CloudModel {
+            id: id.into(),
+            name: id.into(),
+            selected: false,
+        };
+        let hosted = |id: &str, date: Option<&str>| harness_local::agent_models::AgentModel {
+            id: id.into(),
+            name: format!("{id} name"),
+            released_at: date.map(str::to_string),
+        };
+        let rows = merge_rows(
+            vec![saved("zeta-saved"), saved("alpha-saved")],
+            vec![
+                hosted("newest", Some("2026-11-09")),
+                hosted("alpha-saved", Some("2026-10-01")),
+                hosted("older", None),
+            ],
+            Vec::new(),
+        );
+        let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, ["alpha-saved", "zeta-saved", "newest", "older"]);
+        assert!(!rows[0].hosted, "a saved model stays a saved row");
+        assert!(rows[2].hosted);
+        assert_eq!(rows[2].describe(), "newest name · oxen · 2026-11-09");
+        assert_eq!(rows[3].source, "oxen");
     }
 
     #[test]

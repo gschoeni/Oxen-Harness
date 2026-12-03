@@ -138,6 +138,13 @@ pub fn model_rates_file() -> Result<PathBuf, ConfigError> {
     under("model-rates.json")
 }
 
+/// `~/.oxen-harness/agent-models.json` — the tool-capable chat models the
+/// last hosted-catalog fetch listed, newest first, so a synchronous model
+/// picker can offer what the endpoint hosts now without a request.
+pub fn agent_models_file() -> Result<PathBuf, ConfigError> {
+    under("agent-models.json")
+}
+
 /// `~/.oxen-harness/last-crash` — the marker a fatal-signal handler leaves
 /// behind when a run dies on SIGSEGV/SIGBUS/etc., read (and consumed) by the
 /// next launch so the crash gets reported instead of vanishing (see the

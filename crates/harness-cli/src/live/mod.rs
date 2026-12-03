@@ -248,6 +248,9 @@ struct Live {
     /// Lazily-loaded model candidates (cloud catalog + installed local) for
     /// `/model` argument completion, cached so we don't rescan on every keystroke.
     model_items: Option<Vec<CompletionItem>>,
+    /// Whether the last completion pass was a `/model <arg>` picker; leaving
+    /// it drops `model_items` so the next one reads fresh rows.
+    was_picking_models: bool,
     /// The shared fleet hub: while a `spawn_agents` fleet runs mid-turn, its
     /// lanes paint as a pinned block above the meters, and ↑/↓ (empty
     /// composer) or alt+digits switch which lane's output is being watched.
@@ -346,6 +349,7 @@ impl Live {
             spend_epoch: fleet.spend_epoch(),
             completion: None,
             model_items: None,
+            was_picking_models: false,
             composer_target,
             fleet,
             fleet_frame: 0,

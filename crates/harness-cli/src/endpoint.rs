@@ -625,6 +625,8 @@ mod tests {
             max_output_tokens: None,
             released_at: None,
             service_tiers: Vec::new(),
+            tools: None,
+            can_run_inference: None,
         }
     }
 

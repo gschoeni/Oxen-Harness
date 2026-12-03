@@ -207,6 +207,17 @@ impl Live {
     /// completion. Empty when the text isn't a completable `/command`.
     fn compute_candidates(&mut self) -> (Vec<CompletionItem>, bool) {
         let text = self.composer.text();
+        // The model rows are cached while the `/model` picker is open, and
+        // rebuilt each time it reopens — by then a catalog fetch may have
+        // listed new hosted models, or a switch moved "← current".
+        let picking = self.picking_models(&text);
+        if self.was_picking_models && !picking {
+            self.model_items = None;
+        }
+        if picking && !self.was_picking_models && !cfg!(test) {
+            crate::commands::model::refresh_catalog_in_background();
+        }
+        self.was_picking_models = picking;
         if let Some((start, end, needle)) = at_token(self.composer.chars(), self.composer.cursor())
         {
             let paths = self.path_candidates();
@@ -343,8 +354,22 @@ impl Live {
         }
     }
 
+    /// Whether `text` is a `/model <arg>` line, the one place the model rows
+    /// are shown.
+    fn picking_models(&self, text: &str) -> bool {
+        let mut parts = text.splitn(2, char::is_whitespace);
+        let cmd = parts.next().unwrap_or("");
+        text.starts_with('/')
+            && parts.next().is_some()
+            && SLASH_COMMANDS
+                .iter()
+                .find(|spec| spec.matches(cmd))
+                .is_some_and(|spec| matches!(spec.completer, ArgCompleter::Models))
+    }
+
     /// Model rows for `/model` completion: the shared catalog + installed-local
-    /// rows (see [`crate::commands::model::model_rows`]), loaded once and cached, with
+    /// rows (see [`crate::commands::model::model_rows`]), cached while the
+    /// picker stays open, with
     /// the *persisted* selection marked — the composer's completion list isn't
     /// session-scoped, so it marks what the next launch would ride. That is
     /// always the selected cloud model: a local model only runs on an explicit

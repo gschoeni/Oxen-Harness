@@ -3,15 +3,15 @@ import { Button } from "../../components/ui";
 import { ChevronDown, Cloud, Cpu, Download, Loader, Plus } from "lucide-react";
 import { Menu, MenuHead, MenuItem, MenuSep, useMenuState } from "../../components/ui/Menu";
 import { addCloudModel, installedLocalModels, searchOxenModels } from "../../lib/ipc";
-import { newestFirst, searchChatModels } from "../../lib/modelSearch";
+import { newestFirst, searchAgentModels } from "../../lib/modelSearch";
 import { catalogById, rateParts } from "../../lib/rates";
 import type { RateParts } from "../../lib/rates";
 import { useStore } from "../../lib/store";
 import type { ModelRef, OxenModelHit, StartupModelChoice } from "../../lib/types";
 
-/** How many unsaved hub models the menu offers: a glance at what's new when
+/** How many unsaved hub agent models the menu offers: the latest dozen when
  *  idle, a fuller list once a search narrows it. */
-const NEWEST_ADDABLE = 6;
+const NEWEST_ADDABLE = 12;
 const SEARCH_ADDABLE = 20;
 
 /** A compact model dropdown. In the chat composer it switches the active
@@ -177,12 +177,13 @@ export function ModelPicker({
     (m) => m.id,
     (m) => m.display,
   );
-  // Models the endpoint hosts that aren't saved yet, newest release first:
-  // the latest few when idle, so a new model shows up without knowing to
-  // search for it, and every match while searching.
+  // Agent models the endpoint hosts (tool-capable chat models — the catalog
+  // is fetched fresh on every open) that aren't saved yet, newest release
+  // first: the latest dozen when idle, so a new model shows up without
+  // knowing to search for it, and every match while searching.
   const addable = useMemo(() => {
     const saved = new Set(cloudModels.map((m) => m.id));
-    return newestFirst(searchChatModels(hits, needle))
+    return newestFirst(searchAgentModels(hits, needle))
       .filter((h) => !saved.has(h.id))
       .slice(0, needle ? SEARCH_ADDABLE : NEWEST_ADDABLE);
   }, [hits, needle, cloudModels]);
@@ -311,7 +312,7 @@ export function ModelPicker({
             {addable.length > 0 && (
               <>
                 <MenuHead aside={priced && !cloudHead && "$ per 1M tokens"}>
-                  {needle ? "Available on Oxen" : "Newest on Oxen"}
+                  {needle ? "Agent models on Oxen" : "Newest agent models on Oxen"}
                 </MenuHead>
                 {addable.map((h) => {
                   const rate = rateParts(h.pricing);

@@ -12,6 +12,18 @@ export function searchChatModels(catalog: OxenModelHit[], query: string): OxenMo
   );
 }
 
+/** The models in a catalog search that can run as an agent: chat models the
+ *  endpoint can serve that the catalog flags as tool-capable. A harness turn
+ *  is a tool loop, so a model without tools can't drive one. A catalog that
+ *  flags no model at all (a self-hosted endpoint) doesn't carry the flag, so
+ *  every chat model stays. Mirrors `harness_local::agent_models`. */
+export function searchAgentModels(catalog: OxenModelHit[], query: string): OxenModelHit[] {
+  const flagged = catalog.some((h) => h.tools === true);
+  return searchChatModels(catalog, query).filter(
+    (h) => h.can_run_inference !== false && (!flagged || h.tools === true),
+  );
+}
+
 /** A listing ordered newest release first, so a model the endpoint just
  *  started hosting leads instead of hiding in the alphabet. Undated models
  *  (fine-tunes, older entries) follow, by name. */

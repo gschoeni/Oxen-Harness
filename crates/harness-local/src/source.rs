@@ -449,6 +449,12 @@ pub struct OxenModelHit {
     /// The non-default service tiers the model can run on (e.g. `ultrafast`),
     /// each with its own per-token rates. Empty for most models.
     pub service_tiers: Vec<ServiceTierHit>,
+    /// Whether the catalog says the model can drive tools (`None` when it
+    /// doesn't say) — the harness needs that to run it as an agent.
+    pub tools: Option<bool>,
+    /// Whether the endpoint can serve the model right now (`None` when the
+    /// catalog doesn't say).
+    pub can_run_inference: Option<bool>,
 }
 
 /// A service tier a cloud model offers beyond the provider's default — sent
@@ -490,6 +496,8 @@ struct OxenModelEntry {
     max_output_tokens: Option<u64>,
     #[serde(default)]
     released_at: Option<String>,
+    #[serde(default)]
+    can_run_inference: Option<bool>,
 }
 
 /// Per-token pricing for a token-billed model, as reported by the Oxen models
@@ -563,6 +571,9 @@ struct OxenCapabilities {
     input: Vec<String>,
     #[serde(default)]
     output: Vec<String>,
+    /// Whether the model can drive tools — what makes it usable as an agent.
+    #[serde(default)]
+    tools: Option<bool>,
 }
 
 /// GET `{base_url}/models` from an Oxen-compatible inference endpoint and parse
@@ -612,6 +623,16 @@ async fn fetch_oxen_models(
             },
         )
     }));
+    crate::agent_models::record(crate::agent_models::select(body.data.iter().map(|e| {
+        crate::agent_models::CatalogRow {
+            id: &e.id,
+            name: e.display_name.as_deref().unwrap_or_default(),
+            endpoint: e.endpoint.as_deref().unwrap_or_default(),
+            tools: e.capabilities.as_ref().and_then(|c| c.tools),
+            runnable: e.can_run_inference,
+            released_at: e.released_at.as_deref(),
+        }
+    })));
     Ok(body.data)
 }
 
@@ -634,6 +655,7 @@ pub async fn oxen_search_models(
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| e.id.clone());
             let developer = e.developer.and_then(|d| d.name).unwrap_or_default();
+            let tools = e.capabilities.as_ref().and_then(|c| c.tools);
             let (inputs, outputs) = e
                 .capabilities
                 .map(|c| (c.input, c.output))
@@ -656,6 +678,8 @@ pub async fn oxen_search_models(
                 context_length: e.context_length,
                 max_output_tokens: e.max_output_tokens,
                 released_at: e.released_at.filter(|d| !d.is_empty()),
+                tools,
+                can_run_inference: e.can_run_inference,
             }
         })
         .filter(|h| {
@@ -1007,6 +1031,42 @@ mod tests {
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].id, "muse-spark-1-1");
         mock.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn catalog_fetch_caches_the_tool_capable_chat_models() {
+        let _home = crate::temp_harness_dir();
+        let mut server = mockito::Server::new_async().await;
+        server
+            .mock("GET", "/api/ai/models")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(
+                r#"{"data":[
+                    {"id":"agent-old","display_name":"Agent Old","endpoint":"/chat/completions",
+                     "released_at":"2026-01-02","can_run_inference":true,
+                     "capabilities":{"input":["text"],"output":["text"],"tools":true}},
+                    {"id":"chatty","endpoint":"/chat/completions","released_at":"2026-12-01",
+                     "capabilities":{"input":["text"],"output":["text"],"tools":false}},
+                    {"id":"agent-new","display_name":"Agent New","endpoint":"/chat/completions",
+                     "released_at":"2026-11-09","can_run_inference":true,
+                     "capabilities":{"input":["text"],"output":["text"],"tools":true}}
+                ]}"#,
+            )
+            .create_async()
+            .await;
+
+        let hits = oxen_search_models(&format!("{}/api/ai", server.url()), "", None)
+            .await
+            .unwrap();
+        let chatty = hits.iter().find(|h| h.id == "chatty").unwrap();
+        assert_eq!(chatty.tools, Some(false));
+
+        let cached: Vec<String> = crate::agent_models::load()
+            .into_iter()
+            .map(|m| m.id)
+            .collect();
+        assert_eq!(cached, ["agent-new", "agent-old"]);
     }
 
     #[tokio::test]

@@ -280,6 +280,10 @@ export interface OxenModelHit {
   released_at: string | null;
   /** Non-default service tiers (e.g. `ultrafast`), each with its own rates. */
   service_tiers?: ServiceTierHit[];
+  /** Whether the catalog says the model can drive tools (null: it doesn't say). */
+  tools?: boolean | null;
+  /** Whether the endpoint can serve the model now (null: it doesn't say). */
+  can_run_inference?: boolean | null;
 }
 
 /** A service tier a cloud model offers beyond the provider's default. */

@@ -3,7 +3,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 vi.mock("../../lib/ipc", () => import("../../test/ipcMock"));
 
-import { addCloudModel, setLocalModel, setModel, useLocalModel } from "../../test/ipcMock";
+import { addCloudModel, sampleOxenHits, searchOxenModels, setLocalModel, setModel, useLocalModel } from "../../test/ipcMock";
 import { ModelPicker } from "./ModelPicker";
 import { useStore } from "../../lib/store";
 import { resetAll } from "../../test/utils";
@@ -279,10 +279,27 @@ describe("ModelPicker", () => {
       // Muse Spark is in the hub's catalog but not in the saved list: it is
       // one click away the moment the menu opens.
       expect(await screen.findByTitle("Add muse-spark-1-1 to your models")).toBeInTheDocument();
-      expect(screen.getByText("Newest on Oxen")).toBeInTheDocument();
+      expect(screen.getByText("Newest agent models on Oxen")).toBeInTheDocument();
       // Still chat models only, and never one that's already saved.
       expect(screen.queryByText("Pix Gen")).toBeNull();
       expect(screen.queryByTitle("Add claude-sonnet-4-6 to your models")).toBeNull();
+    });
+
+    it("offers only tool-capable models once the catalog flags them", async () => {
+      searchOxenModels.mockResolvedValue([
+        { ...sampleOxenHits[1], tools: true, can_run_inference: true },
+        {
+          ...sampleOxenHits[1],
+          id: "chatty-1",
+          name: "Chatty 1",
+          released_at: "2026-11-30",
+          tools: false,
+          can_run_inference: true,
+        },
+      ]);
+      setup();
+      expect(await screen.findByTitle("Add muse-spark-1-1 to your models")).toBeInTheDocument();
+      expect(screen.queryByText("Chatty 1")).toBeNull();
     });
 
     it("never offers non-chat models", async () => {

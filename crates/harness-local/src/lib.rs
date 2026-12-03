@@ -20,6 +20,7 @@
 //! the CLI and desktop app can show a real download indicator and report the
 //! disk space each model occupies.
 
+pub mod agent_models;
 pub mod catalog;
 mod download;
 pub mod fit;
