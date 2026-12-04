@@ -192,10 +192,10 @@ brew install llama.cpp                       # macOS
 ```
 
 Use a current build for newer formats. The desktop setup manages a pinned
-Apple Silicon build (`b12600`); if Homebrew is already installed, run
-`brew upgrade llama.cpp` before using Bonsai 27B, Muse Glimmer 30B, Flint, or
-Inkling 2 Mini (Muse Glimmer needs `b10353` or newer, Flint `b11803`, Inkling 2
-Mini `b12600`).
+Apple Silicon build (`b12977`, llama.cpp v1.1.1); if Homebrew is already
+installed, run `brew upgrade llama.cpp` before using Bonsai 27B, Muse Glimmer
+30B, Flint, Inkling 2 Mini, or Qwen4 (Muse Glimmer needs `b10353` or newer,
+Flint `b11803`, Inkling 2 Mini `b12600`, Qwen4 `b12969`).
 
 **2. Browse and download a model.** The catalog lives in configuration files,
 not code: Qwen3 at `Q4_K_M` (0.6B through 32B and 30B-A3B),

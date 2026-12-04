@@ -75,7 +75,7 @@ function ProjectRepository({ root }: { root: string }) {
               type="button"
               size="sm"
               variant="ghost"
-              title="Go back to the project remote, the Settings → Media default, or your playground"
+              title="Go back to the Settings → Media default or your playground"
               onClick={() => {
                 setError(null);
                 choose(root, null).catch((e) => setError(String(e)));

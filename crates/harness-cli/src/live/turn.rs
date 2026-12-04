@@ -11,7 +11,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
@@ -28,6 +28,7 @@ use crate::interrupt::{arm_notice, interrupted_lines, CtrlC, ExitGuard};
 use super::composer::{expand_pastes, Composer, History};
 use super::dispatch::{apply_action, Residual};
 use super::keys::KeyAction;
+use super::task_board::TaskBoard;
 use super::terminal::{spawn_input, LiveTerminal, TitleState};
 use super::text::composer_prompt;
 use super::Live;
@@ -228,7 +229,7 @@ pub(crate) async fn read_idle(
     let _live = fleet_hub.mark_live();
     let tasks = crate::endpoint::background_tasks();
     let mut changes = tasks.as_ref().map(|t| t.changes());
-    let mut task_lines = background_lines(ui, tasks.as_deref(), cols).await;
+    let mut board = TaskBoard::read(tasks.as_deref()).await;
     // Something may have finished while a command ran: wake straight away.
     let mut wake_now = wake && settled(tasks.as_deref()).await;
 
@@ -238,7 +239,7 @@ pub(crate) async fn read_idle(
         if !seed.is_empty() {
             s.composer = Composer::seeded(seed);
         }
-        s.status_extra = task_lines.lines.clone();
+        s.status_extra = board.lines(ui, cols as usize, Instant::now(), true);
         s.set_meters(meters);
         s.sync_queue(queue.items());
         s.set_title(TitleState::Idle);
@@ -268,7 +269,7 @@ pub(crate) async fn read_idle(
                 s.fleet_tick_due(),
                 s.media_tick_due(),
                 s.memory_tick_due(),
-                task_lines.refresh_due,
+                board.due(ui, Instant::now()),
             ]
             .into_iter()
             .flatten()
@@ -279,23 +280,26 @@ pub(crate) async fn read_idle(
                 // A task started, finished or was killed: refresh the readout,
                 // and wake the agent for anything it hasn't been handed.
                 () = next_change(&mut changes) => {
-                    task_lines = background_lines(ui, tasks.as_deref(), cols).await;
+                    board = TaskBoard::read(tasks.as_deref()).await;
                     {
                         let mut s = state.borrow_mut();
-                        s.status_extra = task_lines.lines.clone();
-                        s.request_paint();
+                        if s.set_task_lines(board.lines(ui, cols as usize, Instant::now(), true)) {
+                            s.request_paint();
+                        }
                         s.flush_paint();
                     }
                     wake_now = wake && settled(tasks.as_deref()).await;
                     continue;
                 }
                 () = sleep_until_due(due) => {
-                    if task_lines.refresh_due.is_some_and(|at| at <= std::time::Instant::now()) {
-                        task_lines = background_lines(ui, tasks.as_deref(), cols).await;
-                        state.borrow_mut().status_extra = task_lines.lines.clone();
-                        state.borrow_mut().request_paint();
+                    let now = Instant::now();
+                    if board.stale(now) {
+                        board = TaskBoard::read(tasks.as_deref()).await;
                     }
                     let mut s = state.borrow_mut();
+                    if s.set_task_lines(board.lines(ui, cols as usize, now, true)) {
+                        s.request_paint();
+                    }
                     if s.tick_media_check() {
                         s.request_paint();
                     }
@@ -476,119 +480,6 @@ async fn settled(tasks: Option<&harness_tools::tasks::BackgroundTasks>) -> bool 
     }
 }
 
-/// The pinned readout of background work at the idle prompt.
-struct TaskLines {
-    lines: Vec<String>,
-    /// When the countdowns in `lines` next need redrawing; `None` when
-    /// nothing is running.
-    refresh_due: Option<std::time::Instant>,
-}
-
-/// How often running tasks' clocks are redrawn at idle.
-const TASK_REFRESH: Duration = Duration::from_secs(15);
-
-async fn background_lines(
-    ui: &Ui,
-    tasks: Option<&harness_tools::tasks::BackgroundTasks>,
-    cols: u16,
-) -> TaskLines {
-    let Some(tasks) = tasks else {
-        return TaskLines {
-            lines: Vec::new(),
-            refresh_due: None,
-        };
-    };
-    let snapshot = tasks.snapshot().await;
-    let lines = task_status_lines(ui, &snapshot, cols as usize);
-    let running = snapshot.iter().any(|t| t.running);
-    TaskLines {
-        lines,
-        refresh_due: running.then(|| std::time::Instant::now() + TASK_REFRESH),
-    }
-}
-
-/// The most running tasks listed one per line; the rest are counted.
-const TASK_LINES_SHOWN: usize = 3;
-
-/// One line per running background task, check-ins first with how long until
-/// they fire, then other commands with how long they've run and what they
-/// last printed.
-pub(crate) fn task_status_lines(
-    ui: &Ui,
-    tasks: &[harness_tools::tasks::TaskSummary],
-    cols: usize,
-) -> Vec<String> {
-    let running: Vec<_> = tasks.iter().filter(|t| t.running).collect();
-    if running.is_empty() {
-        return Vec::new();
-    }
-    let mut rows: Vec<(u64, String)> = running
-        .iter()
-        .enumerate()
-        .map(|(n, task)| {
-            let text = match harness_tools::shell::check_in_delay(&task.command) {
-                Some(delay) => {
-                    let left = delay.as_secs().saturating_sub(task.elapsed_secs);
-                    let what = task
-                        .command
-                        .split_once("&&")
-                        .or_else(|| task.command.split_once(';'))
-                        .map_or("timer", |(_, rest)| rest.trim());
-                    let when = if left == 0 {
-                        "now".to_string()
-                    } else {
-                        format!("in {}", short_duration(left))
-                    };
-                    format!("⏰ check-in {when} · {what}")
-                }
-                None => {
-                    let mut line = format!(
-                        "⚙ running {} · {}",
-                        short_duration(task.elapsed_secs),
-                        task.command
-                    );
-                    if !task.last_line.is_empty() {
-                        line.push_str(&format!(" · {}", task.last_line.trim()));
-                    }
-                    line
-                }
-            };
-            // Check-ins first, soonest first; then the rest in start order.
-            let key = match harness_tools::shell::check_in_delay(&task.command) {
-                Some(delay) => delay.as_secs().saturating_sub(task.elapsed_secs),
-                None => u64::MAX / 2 + n as u64,
-            };
-            (key, text)
-        })
-        .collect();
-    rows.sort_by_key(|(key, _)| *key);
-    let width = cols.saturating_sub(4).max(20);
-    let mut lines: Vec<String> = rows
-        .iter()
-        .take(TASK_LINES_SHOWN)
-        .map(|(_, text)| format!("  {}", ui.dim(&truncate(text, width))))
-        .collect();
-    let more = rows.len().saturating_sub(TASK_LINES_SHOWN);
-    let tail = if more > 0 {
-        format!("+{more} more · /tasks to list, /tasks watch <n> to follow one")
-    } else {
-        "/tasks watch <n> follows one · /tasks kill <n> stops it".to_string()
-    };
-    lines.push(format!("  {}", ui.dim(&tail)));
-    lines
-}
-
-/// `90` → `1m30s`, `3600` → `1h`, `45` → `45s`.
-fn short_duration(secs: u64) -> String {
-    match (secs / 3600, (secs % 3600) / 60, secs % 60) {
-        (0, 0, s) => format!("{s}s"),
-        (0, m, 0) => format!("{m}m"),
-        (0, m, s) => format!("{m}m{s}s"),
-        (h, 0, _) => format!("{h}h"),
-        (h, m, _) => format!("{h}h{m}m"),
-    }
-}
-
 /// Extract a short "target" from a tool's JSON `arguments` to show beside the
 /// spinner verb — the file being read/written, the shell command, the search
 /// query, etc. — so the activity line says *what* it's working on. Returns
@@ -758,6 +649,10 @@ async fn run_one_turn(
 
     let mut ticker = tokio::time::interval(Duration::from_millis(110));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    // Background tasks stay pinned through the turn, animating on the tick:
+    // a monitoring job mustn't vanish just because the user asked something.
+    let tasks = crate::endpoint::background_tasks();
+    let mut board = TaskBoard::read(tasks.as_deref()).await;
 
     loop {
         tokio::select! {
@@ -888,7 +783,15 @@ async fn run_one_turn(
                 }
             }
             _ = ticker.tick() => {
+                let now = Instant::now();
+                if board.stale(now) {
+                    board = TaskBoard::read(tasks.as_deref()).await;
+                }
                 let mut s = state.borrow_mut();
+                let (ui, cols) = (s.ui.clone(), s.cols as usize);
+                if s.set_task_lines(board.lines(&ui, cols, now, false)) {
+                    s.request_paint();
+                }
                 s.tick_spinner();
                 // The meter line's spinner + whole-second timer (and the
                 // matching terminal title) ride this same tick.
@@ -919,67 +822,7 @@ async fn run_one_turn(
 #[cfg(test)]
 mod tests {
 
-    fn task(
-        id: u64,
-        command: &str,
-        elapsed_secs: u64,
-        last_line: &str,
-    ) -> harness_tools::tasks::TaskSummary {
-        harness_tools::tasks::TaskSummary {
-            id,
-            command: command.into(),
-            running: true,
-            exit_code: None,
-            killed: false,
-            elapsed_secs,
-            last_line: last_line.into(),
-        }
-    }
-
-    #[test]
-    fn the_idle_readout_puts_check_ins_first_with_their_countdown() {
-        let ui = crate::theme::Ui::plain();
-        let lines = task_status_lines(
-            &ui,
-            &[
-                task(1, "npm run dev", 330, "Listening on :3000"),
-                task(2, "sleep 1200 && python sweep.py status", 344, ""),
-                task(3, "sleep 90; curl localhost:3000/health", 30, ""),
-            ],
-            120,
-        );
-        assert_eq!(lines.len(), 4, "{lines:#?}");
-        assert!(
-            lines[0].contains("⏰ check-in in 1m · curl localhost:3000/health"),
-            "{lines:#?}"
-        );
-        assert!(lines[1].contains("⏰ check-in in 14m16s · python sweep.py status"));
-        assert!(lines[2].contains("⚙ running 5m30s · npm run dev · Listening on :3000"));
-        assert!(lines[3].contains("/tasks watch <n>"));
-    }
-
-    #[test]
-    fn finished_tasks_leave_no_readout_and_extras_are_counted() {
-        let ui = crate::theme::Ui::plain();
-        let mut done = task(1, "cargo build", 9, "");
-        done.running = false;
-        assert!(task_status_lines(&ui, &[done], 80).is_empty());
-        let many: Vec<_> = (0..5).map(|i| task(i, "make", i, "")).collect();
-        let lines = task_status_lines(&ui, &many, 80);
-        assert_eq!(lines.len(), 4);
-        assert!(lines[3].contains("+2 more"));
-    }
-
-    #[test]
-    fn durations_read_short() {
-        assert_eq!(short_duration(45), "45s");
-        assert_eq!(short_duration(90), "1m30s");
-        assert_eq!(short_duration(600), "10m");
-        assert_eq!(short_duration(3600), "1h");
-        assert_eq!(short_duration(5400), "1h30m");
-    }
-
-    use super::{short_duration, stackable, task_status_lines};
+    use super::stackable;
 
     #[test]
     fn only_plain_prompts_stack_onto_the_queue() {

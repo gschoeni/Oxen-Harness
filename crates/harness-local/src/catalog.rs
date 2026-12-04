@@ -31,6 +31,10 @@
 //! `derive_quants` is opt-in: use it only when the repository publishes the
 //! standard Q8-to-Q3 filename ladder. This keeps one-off/native formats such as
 //! Bonsai's Q1/Q2 packs from advertising files that do not exist.
+//!
+//! A model published as a split GGUF names its first file in `file` and the
+//! rest, in order, in `shards` (repo paths, folders included); `approx_bytes`
+//! then covers every file. Such an entry never derives sibling quants.
 
 use std::sync::OnceLock;
 
@@ -52,8 +56,15 @@ pub struct ModelSpec {
     pub params: String,
     /// Hugging Face repository hosting the GGUF.
     pub repo: String,
-    /// GGUF filename within the repo.
+    /// GGUF filename within the repo (the first file of a split GGUF).
     pub file: String,
+    /// The further files of a split GGUF, in split order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shards: Vec<String>,
+    /// Bytes of `approx_bytes` that llama.cpp streams from disk rather than
+    /// loading (see [`crate::source::ModelRef::streamed_bytes`]).
+    #[serde(default)]
+    pub streamed_bytes: u64,
     /// Quantization preset (parsed from the filename if omitted).
     #[serde(default)]
     pub quant: String,
@@ -162,6 +173,12 @@ pub fn kv_bytes_per_token(origin: &crate::source::Origin) -> Option<u64> {
         .filter(|&kv| kv > 0)
 }
 
+/// The catalog's [`ModelRef`](crate::source::ModelRef) for an installed store
+/// id, so weights placed by hand (no sidecar) still get their catalog facts.
+pub fn ref_for_store_id(id: &str) -> Option<crate::source::ModelRef> {
+    catalog().iter().flat_map(quant_refs).find(|r| r.id == id)
+}
+
 /// Standard sibling quants for entries that opt into filename derivation,
 /// largest (best quality) first. The built-in bartowski Qwen3 repos publish all
 /// of these; native and one-off formats leave `derive_quants` disabled.
@@ -195,11 +212,18 @@ pub fn quant_refs(spec: &ModelSpec) -> Vec<crate::source::ModelRef> {
             file,
             revision: "main".to_string(),
         },
+        shards: spec.shards.clone(),
+        streamed_bytes: spec.streamed_bytes,
     };
 
     // Offer only the published file unless sibling derivation is explicitly
-    // enabled and the filename has a safely replaceable quant token.
-    if !spec.derive_quants || spec.quant.is_empty() || !spec.file.contains(&spec.quant) {
+    // enabled and the filename has a safely replaceable quant token. A split
+    // model's shard names don't follow a derivable ladder.
+    if !spec.derive_quants
+        || !spec.shards.is_empty()
+        || spec.quant.is_empty()
+        || !spec.file.contains(&spec.quant)
+    {
         return vec![make_ref(&spec.quant, spec.file.clone(), spec.approx_bytes)];
     }
 
@@ -560,6 +584,77 @@ mod tests {
     }
 
     #[test]
+    fn qwen4_entries_match_the_published_split_ggufs() {
+        // (id, quant folder, weights bytes); every quant's second file is the
+        // same 11.5 GB IQ4_NL n-gram table.
+        const TABLE: u64 = 11_520_258_240;
+        let expected = [
+            ("qwen4-35b-a3b", "UD-Q4_K_M", "Q4_K_M", 23_664_328_800),
+            ("qwen4-35b-a3b-iq2", "UD-IQ2_XXS", "IQ2_XXS", 11_876_524_128),
+        ];
+        with_temp_harness_dir(|| {
+            let mut ids = Vec::new();
+            for (id, folder, quant, weights) in expected {
+                let spec = find(id).unwrap_or_else(|| panic!("{id} should be built in"));
+                assert_eq!(spec.repo, "unsloth/Qwen4-35B-A3B-GGUF", "{id}");
+                let stem = format!("{folder}/Qwen4-35B-A3B-{folder}");
+                assert_eq!(spec.file, format!("{stem}-00001-of-00002.gguf"), "{id}");
+                assert_eq!(
+                    spec.shards,
+                    vec![format!("{stem}-00002-of-00002.gguf")],
+                    "{id}"
+                );
+                assert_eq!(spec.quant, quant, "{id}");
+                assert_eq!(spec.approx_bytes, weights + TABLE, "{id}");
+                assert_eq!(spec.context, 1_048_576, "{id}");
+                assert!(
+                    spec.kv_bytes_per_token > 0,
+                    "{id}: 1M context needs its real KV cost"
+                );
+
+                let refs = quant_refs(&spec);
+                assert_eq!(refs.len(), 1, "{id}: a split model derives no siblings");
+                assert_eq!(refs[0].shards, spec.shards, "{id}");
+                assert_eq!(refs[0].size_bytes, spec.approx_bytes, "{id}");
+                assert_eq!(
+                    spec.streamed_bytes, TABLE,
+                    "{id}: the table is read from disk"
+                );
+                assert_eq!(refs[0].resident_bytes(), weights, "{id}");
+                assert!(refs[0].shard_urls()[0].contains(&format!("/resolve/main/{folder}/")));
+                ids.push(refs[0].id.clone());
+            }
+            assert_ne!(ids[0], ids[1], "the two builds must not share store files");
+            // Hand-placed weights (no sidecar) still find their catalog entry.
+            let found = ref_for_store_id(&ids[0]).expect("store id maps back");
+            assert_eq!(found.streamed_bytes, 11_520_258_240);
+            assert!(ref_for_store_id("not-a-catalog-model").is_none());
+        });
+    }
+
+    #[test]
+    fn a_split_spec_never_derives_sibling_quants() {
+        let spec = normalize(ModelSpec {
+            id: "split".into(),
+            display: String::new(),
+            params: String::new(),
+            repo: "bartowski/split-GGUF".into(),
+            file: "split-Q4_K_M-00001-of-00002.gguf".into(),
+            shards: vec!["split-Q4_K_M-00002-of-00002.gguf".into()],
+            streamed_bytes: 0,
+            quant: "Q4_K_M".into(),
+            approx_bytes: 42,
+            context: 0,
+            derive_quants: true,
+            kv_bytes_per_token: 0,
+            note: String::new(),
+        });
+        let refs = quant_refs(&spec);
+        assert_eq!(refs.len(), 1);
+        assert_eq!(refs[0].shards, spec.shards);
+    }
+
+    #[test]
     fn quant_refs_fall_back_to_a_single_file_without_a_quant_token() {
         let spec = normalize(ModelSpec {
             id: "custom".into(),
@@ -572,6 +667,8 @@ mod tests {
             context: 0,
             derive_quants: false,
             kv_bytes_per_token: 0,
+            shards: Vec::new(),
+            streamed_bytes: 0,
             note: String::new(),
         });
         let refs = quant_refs(&spec);
@@ -598,6 +695,8 @@ mod tests {
             context: 0,
             derive_quants: true,
             kv_bytes_per_token: 0,
+            shards: Vec::new(),
+            streamed_bytes: 0,
             note: String::new(),
         };
 

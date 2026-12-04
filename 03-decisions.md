@@ -439,8 +439,9 @@ chat template (and thus tool calling) works.
   feature the user asked for. Weights live in `~/.oxen-harness/models/`.
 - **`llama-server` resolution** prefers `LLAMA_SERVER`, then the desktop-managed
   runtime, then `PATH`/Homebrew. The managed Apple Silicon build is deliberately
-  pinned (now llama.cpp `b12600`, the first release with Inkling 2 Mini's
-  looped `inkling2_loop` architecture; Flint needs `b11803`+, Muse Glimmer
+  pinned (now llama.cpp `b12977`, the v1.1.1 release and the first tagged
+  release with Qwen4's `qwen4exp` architecture; Inkling 2 Mini needs
+  `b12600`+, Flint `b11803`+, Muse Glimmer
   `b10353`+, Bonsai Q1 and mainline Q2
   CPU/Metal have worked since `b10002`); other platforms get an actionable
   install hint rather than a cryptic spawn error.
@@ -1821,3 +1822,47 @@ tier it billed. Three harness changes follow:
   so the requested tier is ledgered only when the endpoint reports serving
   it (or reports nothing). Any other reported tier ledgers at the base
   rates, since pricing catalogs list only tiers a chat can ask for.
+
+## Split GGUFs and streamed tables (2026-12-04)
+
+- **A split model stays one store entry.** The first file is `{id}.gguf`
+  and each further file `{id}.shard{n}.gguf_file` beside it, so every
+  existing "is it installed / what is it called" path keeps keying on one
+  id. The odd extension keeps a shard, which is not a model, out of the
+  `.gguf` listings. `llama-server` gets the shards through `--shard`
+  (alias `--ple`) because the store names don't follow llama.cpp's
+  `-0000N-of-0000M` pattern, which it would otherwise find on its own.
+- **Shards download first, the weights last.** `{id}.gguf` is what marks a
+  model installed, so it appears only once everything it needs is on disk,
+  and a download stopped between files resumes with the missing ones.
+- **Streamed bytes are not resident bytes.** Qwen4's 11.5 GB n-gram table
+  is read from disk on demand (`--lazy-mode auto`, llama.cpp's default), so
+  the catalog records it as `streamed_bytes`. Memory fit and load planning
+  leave it out, and disk accounting counts it. Never pass
+  `-ot per_layer_token_embd=CPU` (Unsloth's README suggests it): it pins the
+  whole table in RAM and swapped a 36 GB laptop in 15 s. Weights placed by
+  hand without a sidecar get these facts from the catalog entry that owns
+  their store id.
+
+## One project repository setting (2026-12-04)
+
+**Decision:** the two project repository settings — the project page's
+"Repository" card (`remote_repo`) and Settings → Connection's "Project
+repository" (`media_repo`, which used to win) — are one setting: `project.json`
+`remote_repo`, the field name the CLI (`project set-repo`) and the agent's
+system prompt already used. `media_repo` is dropped from the struct; old
+project files that carry it are read as a fallback (the merged value), and it
+is never written again. Resolution collapses to project `remote_repo` →
+global `media.json` `hub_repo` → the hub's default; `DestinationSource` loses
+its `ProjectRemote` variant, and the picker's "Saving to" names which of the
+remaining two decided.
+
+**Why one field, not two:** both were `namespace/name` on the hub, both meant
+"where this project's assets live", and the old precedence made the
+media-specific one silently win over the one the user set on the project
+page — the exact confusion the release review flagged. The merged setting
+keeps the richer write path: every editor (project page, Settings section,
+Gallery, `/repository`, `project set-repo`) goes through
+`media::choose_destination`, so a picked repository is hub-checked (or
+created on first use) before it lands, and the project page's card now uses
+the same checked path instead of writing the field raw.

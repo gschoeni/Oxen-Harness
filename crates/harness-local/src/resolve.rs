@@ -104,6 +104,8 @@ mod tests {
                     file: "Qwythos-9B-Q4_K_M.gguf".into(),
                     revision: "main".into(),
                 },
+                shards: Vec::new(),
+                streamed_bytes: 0,
             };
             install(&store, &model);
 

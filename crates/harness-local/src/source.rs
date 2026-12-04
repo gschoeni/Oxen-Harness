@@ -117,27 +117,54 @@ pub struct ModelRef {
     pub quant: String,
     /// Native context window in tokens; 0 if unknown (the server caps it anyway).
     pub context: u32,
-    /// Download size in bytes (0 if unknown).
+    /// Download size in bytes, every shard included (0 if unknown).
     pub size_bytes: u64,
     pub origin: Origin,
+    /// Further files of a split GGUF, as paths in the same repo and revision
+    /// as `origin`'s file (which is the first). They download beside the
+    /// weights and are handed to `llama-server --shard`; see
+    /// [`crate::store::ModelStore::shard_path`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shards: Vec<String>,
+    /// Bytes of the download that `llama-server` reads from disk on demand
+    /// instead of holding in memory, such as Qwen4's n-gram table, which
+    /// `--lazy-mode auto` streams. Memory fit leaves them out.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub streamed_bytes: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 impl ModelRef {
     /// The direct HTTP URL to download the weights.
     pub fn download_url(&self) -> String {
+        let (Origin::HuggingFace { file, .. } | Origin::Oxen { file, .. }) = &self.origin;
+        self.url_for(file)
+    }
+
+    /// The bytes that load into memory: the download minus what is streamed.
+    pub fn resident_bytes(&self) -> u64 {
+        self.size_bytes.saturating_sub(self.streamed_bytes)
+    }
+
+    /// The direct HTTP URLs of the extra shards, in [`Self::shards`] order.
+    pub fn shard_urls(&self) -> Vec<String> {
+        self.shards.iter().map(|file| self.url_for(file)).collect()
+    }
+
+    /// The URL of `file` in this model's repo at its revision.
+    fn url_for(&self, file: &str) -> String {
         match &self.origin {
-            Origin::HuggingFace {
-                repo,
-                file,
-                revision,
-            } => format!("https://huggingface.co/{repo}/resolve/{revision}/{file}?download=true"),
+            Origin::HuggingFace { repo, revision, .. } => {
+                format!("https://huggingface.co/{repo}/resolve/{revision}/{file}?download=true")
+            }
             // Oxen Hub serves files over HTTP at this path. Stub: adjust if the
             // hosted-weights repos land under a different route.
-            Origin::Oxen {
-                repo,
-                file,
-                revision,
-            } => format!("https://hub.oxen.ai/api/repos/{repo}/file/{revision}/{file}"),
+            Origin::Oxen { repo, revision, .. } => {
+                format!("https://hub.oxen.ai/api/repos/{repo}/file/{revision}/{file}")
+            }
         }
     }
 
@@ -306,6 +333,8 @@ pub async fn hf_list_quants(
                     file: e.path,
                     revision: revision.to_string(),
                 },
+                shards: Vec::new(),
+                streamed_bytes: 0,
             }
         });
 
@@ -1231,14 +1260,29 @@ mod tests {
             size_bytes: 0,
             origin: Origin::HuggingFace {
                 repo: "o/n".into(),
-                file: "f.gguf".into(),
+                file: "q/f-00001-of-00002.gguf".into(),
                 revision: "main".into(),
             },
+            shards: vec!["q/f-00002-of-00002.gguf".into()],
+            streamed_bytes: 0,
         };
         assert_eq!(
             hf.download_url(),
-            "https://huggingface.co/o/n/resolve/main/f.gguf?download=true"
+            "https://huggingface.co/o/n/resolve/main/q/f-00001-of-00002.gguf?download=true"
+        );
+        assert_eq!(
+            hf.shard_urls(),
+            vec!["https://huggingface.co/o/n/resolve/main/q/f-00002-of-00002.gguf?download=true"]
         );
         assert!(!hf.needs_auth());
+    }
+
+    #[test]
+    fn a_single_file_sidecar_still_reads_and_writes_without_shards() {
+        let old = r#"{"id":"x","display":"x","params":"","quant":"","context":0,"size_bytes":0,
+            "origin":{"kind":"huggingface","repo":"o/n","file":"f.gguf","revision":"main"}}"#;
+        let m: ModelRef = serde_json::from_str(old).expect("pre-shard sidecars still parse");
+        assert!(m.shards.is_empty());
+        assert!(!serde_json::to_string(&m).unwrap().contains("shards"));
     }
 }

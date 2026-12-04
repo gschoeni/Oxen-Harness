@@ -450,8 +450,7 @@ pub struct MediaDestination {
     /// `<username>/playground` when the hub answered, else `None`.
     #[serde(default)]
     pub repo: Option<String>,
-    /// What decided it: `project` (picked for this project),
-    /// `project_remote` (the project's remote repository), `global`
+    /// What decided it: `project` (picked for this project), `global`
     /// (Settings → Media → Hub repo), or `hub_default`.
     pub source: String,
     /// The repository's page on the hub, when `repo` is known.

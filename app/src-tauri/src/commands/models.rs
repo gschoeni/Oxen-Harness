@@ -97,7 +97,7 @@ fn annotate_catalog_model(
         .iter()
         .map(|r| fit::QuantCandidate {
             quant: r.quant.clone(),
-            weight_bytes: r.size_bytes,
+            weight_bytes: r.resident_bytes(),
         })
         .collect();
     let recommended_quant =
@@ -109,7 +109,7 @@ fn annotate_catalog_model(
         .map(|r| QuantOption {
             quant: r.quant.clone(),
             size_bytes: r.size_bytes,
-            fit: fit::fit_on(profile, r.size_bytes),
+            fit: fit::fit_on(profile, r.resident_bytes()),
             installed: store.is_installed(&r.id),
             model: r,
         })
@@ -198,6 +198,8 @@ pub(crate) async fn resolve_hf_model(input: String) -> Result<CatalogModel, Stri
                     file: f,
                     revision,
                 },
+                shards: Vec::new(),
+                streamed_bytes: 0,
             }]
         }
         None => harness_local::source::hf_list_quants(&repo, &revision, token.as_deref())

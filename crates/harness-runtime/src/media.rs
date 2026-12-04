@@ -30,10 +30,8 @@ pub fn prefs_for(root: &std::path::Path) -> MediaPrefs {
 /// Which setting decided where a project's generations go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DestinationSource {
-    /// The project's own media repository (`project.json` `media_repo`).
+    /// The project's own repository (`project.json` `remote_repo`).
     Project,
-    /// The project's remote repository.
-    ProjectRemote,
     /// The global default (Settings → Media → Hub repo).
     Global,
     /// Nothing set: the hub's default, the account's `playground`.
@@ -44,7 +42,6 @@ impl DestinationSource {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Project => "project",
-            Self::ProjectRemote => "project_remote",
             Self::Global => "global",
             Self::HubDefault => "hub_default",
         }
@@ -57,36 +54,6 @@ pub struct Destination {
     /// `namespace/name`; `None` for the hub's default.
     pub repo: Option<String>,
     pub source: DestinationSource,
-}
-
-/// Resolve a project's media destination, most specific first: the
-/// project's media repository, its remote repository (a project that knows
-/// where it lives keeps its generations there), the global default, else
-/// the hub's own default.
-pub fn destination_for(root: &std::path::Path) -> Destination {
-    let project = crate::project::load(root);
-    let well_formed =
-        |repo: Option<String>| repo.filter(|r| harness_media::parse_destination(r).is_some());
-    let candidates = [
-        (well_formed(project.media_repo), DestinationSource::Project),
-        (
-            well_formed(project.remote_repo),
-            DestinationSource::ProjectRemote,
-        ),
-        (well_formed(load().hub_repo), DestinationSource::Global),
-    ];
-    candidates
-        .into_iter()
-        .find_map(|(repo, source)| {
-            repo.map(|repo| Destination {
-                repo: Some(repo),
-                source,
-            })
-        })
-        .unwrap_or(Destination {
-            repo: None,
-            source: DestinationSource::HubDefault,
-        })
 }
 
 /// Send the project's generations to `repo` (`namespace/name`) once the
@@ -112,8 +79,32 @@ pub async fn choose_destination(
         }
         None => None,
     };
-    crate::project::set_media_repo(root, checked.as_deref())?;
+    crate::project::set_remote_repo(root, checked.as_deref())?;
     Ok(destination_for(root))
+}
+
+/// Resolve a project's media destination: the project's own repository,
+/// else the global default, else the hub's own default.
+pub fn destination_for(root: &std::path::Path) -> Destination {
+    let project = crate::project::load(root);
+    let well_formed =
+        |repo: Option<String>| repo.filter(|r| harness_media::parse_destination(r).is_some());
+    let candidates = [
+        (well_formed(project.remote_repo), DestinationSource::Project),
+        (well_formed(load().hub_repo), DestinationSource::Global),
+    ];
+    candidates
+        .into_iter()
+        .find_map(|(repo, source)| {
+            repo.map(|repo| Destination {
+                repo: Some(repo),
+                source,
+            })
+        })
+        .unwrap_or(Destination {
+            repo: None,
+            source: DestinationSource::HubDefault,
+        })
 }
 
 /// The repository the hub falls back to when nothing is set: the key's
@@ -254,7 +245,7 @@ mod tests {
     }
 
     #[test]
-    fn the_projects_media_repo_wins_then_its_remote_then_the_global_default() {
+    fn the_projects_repository_wins_then_the_global_default() {
         with_temp_home(|| {
             let tmp = tempfile::tempdir().unwrap();
             let root = tmp.path();
@@ -271,36 +262,43 @@ mod tests {
             save(&prefs).unwrap();
             assert_eq!(destination_for(root).source, DestinationSource::Global);
 
+            let resolve = destination_resolver(root.to_path_buf());
             crate::project::set_remote_repo(root, Some("ox/my-app")).unwrap();
             assert_eq!(
                 destination_for(root),
                 Destination {
                     repo: Some("ox/my-app".into()),
-                    source: DestinationSource::ProjectRemote
-                }
-            );
-
-            let resolve = destination_resolver(root.to_path_buf());
-            crate::project::set_media_repo(root, Some(" studio/shots/ ")).unwrap();
-            assert_eq!(
-                destination_for(root),
-                Destination {
-                    repo: Some("studio/shots".into()),
                     source: DestinationSource::Project
                 }
             );
             // A resolver made earlier sees the switch.
-            assert_eq!(resolve(), Some(("studio".into(), "shots".into())));
+            assert_eq!(resolve(), Some(("ox".into(), "my-app".into())));
 
-            crate::project::set_media_repo(root, None).unwrap();
-            assert_eq!(
-                destination_for(root).source,
-                DestinationSource::ProjectRemote
-            );
-            assert!(crate::project::set_media_repo(root, Some("no-slash")).is_err());
+            crate::project::set_remote_repo(root, None).unwrap();
+            assert_eq!(destination_for(root).source, DestinationSource::Global);
+            assert!(crate::project::set_remote_repo(root, Some("no-slash")).is_err());
         });
     }
 
+    #[test]
+    fn an_old_media_repo_setting_is_read_as_the_projects_repository() {
+        with_temp_home(|| {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path();
+            std::fs::create_dir_all(crate::project::config_path(root).parent().unwrap()).unwrap();
+            std::fs::write(
+                crate::project::config_path(root),
+                r#"{"schema_version": 1, "data": {"name": "Legacy", "media_repo": "studio/shots"}}"#,
+            )
+            .unwrap();
+            let config = crate::project::load(root);
+            assert_eq!(config.remote_repo.as_deref(), Some("studio/shots"));
+            // The fallback is read-only: saving writes the merged field.
+            crate::project::set_remote_repo(root, Some("studio/shots")).unwrap();
+            let text = std::fs::read_to_string(crate::project::config_path(root)).unwrap();
+            assert!(!text.contains("media_repo"));
+        });
+    }
     #[test]
     fn tree_spend_reads_every_workspace_for_every_session_in_the_tree() {
         with_temp_home(|| {

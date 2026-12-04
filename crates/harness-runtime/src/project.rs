@@ -23,19 +23,13 @@ pub struct ProjectConfig {
     pub instructions: String,
     #[serde(default)]
     pub context: Vec<ProjectContext>,
-    /// The project's remote Oxen repository on the hub, as `namespace/name`
-    /// (e.g. `ox/my-app`). Optional: set on the project's settings page or
-    /// with `oxen-harness project set-repo`. It is where generated media
-    /// keeps its copies and where traces are shared;
-    /// the agent is told about it in the system prompt.
+    /// The project's Oxen repository on the hub, as `namespace/name`
+    /// (e.g. `ox/my-app`): where its generated media keeps copies and where
+    /// traces are shared. Switched from the project page, Settings →
+    /// Connection, the gallery, `/repository`, or `oxen-harness project
+    /// set-repo`; see `media::destination_for`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote_repo: Option<String>,
-    /// Where this project's generated media goes on the hub, as
-    /// `namespace/name`, when it isn't the remote repository. Switched from
-    /// Settings → Connection, the gallery, or `/repository`; see
-    /// `media::destination_for`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub media_repo: Option<String>,
 }
 
 impl ProjectConfig {
@@ -71,8 +65,31 @@ pub fn config_path(root: &Path) -> PathBuf {
     root.join(PROJECT_FILE)
 }
 
+/// The repository on disk. Older project files kept a second, media-specific
+/// setting (`media_repo`); it is read as a fallback for the one setting now,
+/// and never written.
+fn stored_remote_repo(root: &Path) -> Option<Option<String>> {
+    #[derive(Deserialize)]
+    struct Versioned {
+        data: OnDisk,
+    }
+    #[derive(Deserialize)]
+    struct OnDisk {
+        #[serde(default)]
+        remote_repo: Option<String>,
+        #[serde(default)]
+        media_repo: Option<String>,
+    }
+    let text = std::fs::read_to_string(config_path(root)).ok()?;
+    let versioned: Versioned = serde_json::from_str(&text).ok()?;
+    Some(versioned.data.remote_repo.or(versioned.data.media_repo))
+}
+
 pub fn load(root: &Path) -> ProjectConfig {
     let (_, mut config) = harness_config::read_versioned::<ProjectConfig>(&config_path(root));
+    if config.remote_repo.is_none() {
+        config.remote_repo = stored_remote_repo(root).flatten();
+    }
     if config.name.trim().is_empty() {
         config.name = folder_name(root);
     }
@@ -93,30 +110,20 @@ pub fn save(root: &Path, config: &ProjectConfig) -> Result<ProjectConfig, Runtim
     if saved.name.is_empty() {
         saved.name = folder_name(root);
     }
-    saved.remote_repo = normalize_repo("remote repository", saved.remote_repo.as_deref())?;
-    saved.media_repo = normalize_repo("media repository", saved.media_repo.as_deref())?;
+    saved.remote_repo = normalize_repo("repository", saved.remote_repo.as_deref())?;
     harness_config::write_versioned(&config_path(root), SCHEMA_VERSION, &saved)?;
     Ok(saved)
 }
 
-/// Set (or, with `None`/empty, clear) the project's remote repository,
-/// keeping every other field. The one write path the tool, the desktop
-/// settings page, and the CLI subcommand share.
+/// Set (or, with `None`/empty, clear) the project's repository, keeping every
+/// other field. The one plain write path; hub-checked switches go through
+/// `media::choose_destination` instead.
 pub fn set_remote_repo(root: &Path, remote: Option<&str>) -> Result<ProjectConfig, RuntimeError> {
     let mut config = load(root);
     config.remote_repo = remote
         .map(str::trim)
         .filter(|r| !r.is_empty())
         .map(str::to_string);
-    save(root, &config)
-}
-
-/// Set (or, with `None`/empty, clear) where the project's generated media
-/// goes, keeping every other field. Callers check the hub first; this only
-/// checks the shape.
-pub fn set_media_repo(root: &Path, repo: Option<&str>) -> Result<ProjectConfig, RuntimeError> {
-    let mut config = load(root);
-    config.media_repo = repo.map(str::to_string);
     save(root, &config)
 }
 
@@ -355,13 +362,11 @@ mod tests {
         save(root, &config).unwrap();
         set_remote_repo(root, Some("ox/other")).unwrap();
         assert_eq!(load(root).description, "ship it");
-
         // Clearing: None or blank both drop it, and the prompt says so.
         set_remote_repo(root, Some("  ")).unwrap();
         assert_eq!(load(root).remote_repo, None);
         assert!(prompt_section(root).contains("none configured"));
     }
-
     #[test]
     fn a_malformed_remote_is_refused_not_stored() {
         let tmp = tempfile::tempdir().unwrap();

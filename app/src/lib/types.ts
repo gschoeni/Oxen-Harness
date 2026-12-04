@@ -338,6 +338,10 @@ export interface ModelRef {
   context: number;
   size_bytes: number;
   origin: Origin;
+  /** Further files of a split GGUF, fetched beside the first. */
+  shards?: string[];
+  /** Bytes llama.cpp reads from disk on demand rather than loading. */
+  streamed_bytes?: number;
 }
 
 /** A quant of a catalog model, annotated with fit + the exact ref to download. */
@@ -1115,9 +1119,9 @@ export interface MediaDestination {
   /** `namespace/name`; for `hub_default`, the account's playground when the
    *  hub answered, else null. */
   repo: string | null;
-  /** What decided it: picked for the project, the project's remote repo,
-   *  the global default (Settings → Media), or the hub's own default. */
-  source: "project" | "project_remote" | "global" | "hub_default";
+  /** What decided it: picked for the project, the global default
+   *  (Settings → Media), or the hub's own default. */
+  source: "project" | "global" | "hub_default";
   web_url: string | null;
 }
 

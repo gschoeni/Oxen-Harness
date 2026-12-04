@@ -1,9 +1,19 @@
 # Project Status & Roadmap
 
 **Purpose:** Where we are, what's next, what's done. Pull this in for any working session.
-**Updated:** 2026-07-24
+**Updated:** 2026-12-04
 
 ---
+
+## One project repository setting — 2026-12-04
+
+The two project repository settings — the project page's "Repository" card
+and Settings → Connection's "Project repository" — are one setting:
+`project.json` `remote_repo`. Old `media_repo` values are read as a fallback
+and never written; resolution is project repository → global default → the
+hub's own, and every editor (project page, Settings, Gallery, `/repository`,
+`project set-repo`) saves through the hub-checked path. See
+`03-decisions.md`.
 
 ## Hub billing parity — 2026-11-30
 
@@ -397,6 +407,21 @@ and closed the obvious gaps (no MCP, no orchestration/network tools):
       incomplete: with ~18 GB free it found, reproduced, and fixed the bug,
       then the memory watchdog stopped it before the turn ended. It needs
       ~19 GB free, so on a 36 GB Mac close the browser first.
+- [x] Qwen4 35B A3B (Alibaba, open weights 2026-12-04): `qwen4exp`, a hybrid
+      linear/sparse-attention MoE (~3B active) with a 20B-parameter n-gram
+      "engram" table. llama.cpp support is PR #33626 (first in `b12969`); the
+      runtime pin moved to `b12977`, the v1.1.1 release. Unsloth ships every
+      quant as a split GGUF (weights + an 11.5 GB table), so the store gained
+      split models: `shards` in the catalog, `{id}.shard{n}.gguf_file` on disk,
+      `--shard` at launch, and `streamed_bytes` so memory fit ignores the
+      table that llama.cpp reads lazily from disk (see decisions). Two
+      entries: `qwen4-35b-a3b` (UD-Q4_K_M, 23.7 GB weights) and
+      `qwen4-35b-a3b-iq2` (UD-IQ2_XXS, 11.9 GB). KV cost measured at 25,600
+      bytes/token (10 attention layers + indexer keys). Eval on the 36 GB
+      M4 Max with Chrome, Slack and Notion open: IQ2 fixed 2/2 bug-fix `-p`
+      turns (24 s, 21 s), free memory bottomed at 15%, no watchdog stops.
+      Q4 planned correctly (23.4 GiB) but the watchdog stopped it at +2.5 GB
+      swap with ~14 GB free; it needs the browser closed on a 36 GB Mac.
 
 ---
 

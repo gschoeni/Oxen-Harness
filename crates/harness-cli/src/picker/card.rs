@@ -54,8 +54,10 @@ fn prompt_one(ui: &Ui, out: &mut io::Stdout, q: &Question) -> io::Result<Option<
     let mut prev_lines = 0usize;
 
     loop {
-        let width = terminal::size().map(|(w, _)| w as usize).unwrap_or(80);
-        let lines = render(ui, q, &state, width);
+        let (width, height) = terminal::size()
+            .map(|(w, h)| (w as usize, h as usize))
+            .unwrap_or((80, 24));
+        let lines = render(ui, q, &state, width, height);
         prev_lines = draw_block(out, &lines, prev_lines)?;
 
         let Some(key) = read_key()? else { continue };
@@ -74,66 +76,28 @@ fn prompt_one(ui: &Ui, out: &mut io::Stdout, q: &Question) -> io::Result<Option<
 /// conversation: an accent top rule labelled with the question's header, an
 /// accent bar down the left of every line, and a matching bottom rule.
 ///
-/// Every returned line must fit in `width` terminal columns: the redraw
-/// ([`draw_block`]) moves the cursor up by the *line count*, so a line the
-/// terminal soft-wraps would throw the count off and smear stale rows into the
-/// scrollback on every repaint. The question is word-wrapped, long option
-/// labels truncated, and a long typed draft shows its tail.
-fn render(ui: &Ui, q: &Question, s: &State, width: usize) -> Vec<String> {
+/// Text wraps within the card's rules (at most [`CARD_MAX`] columns wide, so a
+/// wide terminal still reads as a card, not a ribbon), and nothing the model
+/// wrote is cut short when there's room: the question and each option's
+/// description wrap onto as many rows as they need.
+///
+/// Every returned line must fit in `width` columns and the whole card in
+/// `height` rows: the redraw ([`draw_block`]) moves the cursor up by the
+/// *line count*, so a line the terminal soft-wraps — or a card taller than
+/// the screen — would smear stale rows into the scrollback on every repaint.
+/// When fully wrapped options don't fit, only the highlighted one wraps (the
+/// rest show one truncated row each), and a list still too long scrolls
+/// around the highlight.
+fn render(ui: &Ui, q: &Question, s: &State, width: usize, height: usize) -> Vec<String> {
     let (top, bottom) = card_rules(ui, q.header, width);
     let bar = ui.accent("│");
-    let mut lines = vec![top, format!("  {bar}")];
+    let text_width = card_text_width(width);
 
-    // "  │  " prefix is 5 columns; leave a right margin so the last glyph
-    // never touches the edge (some terminals wrap on the final column).
-    let text_width = width.saturating_sub(7);
+    let mut head = vec![top, format!("  {bar}")];
     for segment in wrap(q.question, text_width) {
-        lines.push(format!("  {bar}  {}", ui.strong(&segment)));
+        head.push(format!("  {bar}  {}", ui.strong(&segment)));
     }
-    lines.push(format!("  {bar}"));
-
-    for (i, opt) in q.options.iter().enumerate() {
-        let active = i == s.cursor;
-        let pointer = if active { ui.accent("❯") } else { " ".into() };
-        let marker_text = if q.multi {
-            // A checked row carries its position in the answer, so an ordered
-            // multi-select (a fallback chain) shows the order being built.
-            match s.order.iter().position(|&j| j == i) {
-                Some(n) => format!("◉{}", n + 1),
-                None => "◯".to_string(),
-            }
-        } else {
-            format!("{}.", i + 1)
-        };
-        let marker = if q.multi && s.checked[i] {
-            ui.green(&marker_text)
-        } else {
-            ui.dim(&marker_text)
-        };
-        // Rendered as `  │  ❯ 1. label  — desc`: 8 fixed columns + the marker,
-        // a 2-column gap, the `— ` desc lead, and a 1-column right margin.
-        // label + desc share what's left; the label wins but never all of it.
-        let content_budget = width.saturating_sub(13 + crate::width::str_width(&marker_text));
-        let has_desc = !opt.description.trim().is_empty();
-        let label_cap = if has_desc {
-            content_budget.saturating_sub(12).max(6).min(content_budget)
-        } else {
-            content_budget
-        };
-        let label_text = truncate(&opt.label, label_cap.max(1));
-        let label = if active {
-            ui.strong(&label_text)
-        } else {
-            ui.cream(&label_text)
-        };
-        let desc_cap = content_budget.saturating_sub(crate::width::str_width(&label_text));
-        let desc = if has_desc && desc_cap >= 4 {
-            ui.dim(&format!("— {}", truncate(&opt.description, desc_cap)))
-        } else {
-            String::new()
-        };
-        lines.push(format!("  {bar}  {pointer} {marker} {label}  {desc}"));
-    }
+    head.push(format!("  {bar}"));
 
     let custom_active = s.cursor == q.options.len();
     let pointer = if custom_active {
@@ -141,22 +105,179 @@ fn render(ui: &Ui, q: &Question, s: &State, width: usize) -> Vec<String> {
     } else {
         " ".into()
     };
-    lines.push(format!(
+    let mut tail = vec![format!(
         "  {bar}  {pointer}   {}",
         custom_row_text(ui, &s.input, custom_active, text_width.saturating_sub(6)),
-    ));
-
-    lines.push(format!("  {bar}"));
+    )];
+    tail.push(format!("  {bar}"));
     let hint = if q.multi {
         "type your own answer · ↑/↓ move · space toggle · enter submit · esc cancel"
     } else {
         "type your own answer · ↑/↓ move · 1-9 jump · enter select · esc cancel"
     };
     for segment in wrap(hint, text_width) {
-        lines.push(format!("  {bar}  {}", ui.dim(&segment)));
+        tail.push(format!("  {bar}  {}", ui.dim(&segment)));
     }
-    lines.push(bottom);
-    lines
+    tail.push(bottom);
+
+    // One row short of the screen, so the cursor's final newline never
+    // scrolls the card's first row off the top.
+    let budget = height.saturating_sub(1 + head.len() + tail.len());
+    let option_rows = |wrap_all: bool| -> Vec<Vec<String>> {
+        q.options
+            .iter()
+            .enumerate()
+            .map(|(i, opt)| {
+                let wrapped = wrap_all || i == s.cursor;
+                option_lines(ui, q, s, i, opt, text_width, wrapped)
+            })
+            .collect()
+    };
+    let mut rows = option_rows(true);
+    if rows.iter().map(Vec::len).sum::<usize>() > budget {
+        rows = option_rows(false);
+    }
+    let total: usize = rows.iter().map(Vec::len).sum();
+    let mut body = Vec::new();
+    if total <= budget || rows.is_empty() {
+        body.extend(rows.into_iter().flatten());
+    } else {
+        // Scroll: the highlighted option's rows, plus as many one-row
+        // neighbours as fit beside two "n more" markers.
+        let active = s.cursor.min(rows.len() - 1);
+        let room = budget.saturating_sub(2 + rows[active].len());
+        let window = crate::picker::centered_window(active, rows.len(), room + 1);
+        let more =
+            |n: usize, arrow: &str| format!("  {bar}    {}", ui.dim(&format!("{arrow} {n} more")));
+        if window.start > 0 {
+            body.push(more(window.start, "↑"));
+        }
+        let end = window.end;
+        for row in rows.drain(window) {
+            body.extend(row);
+        }
+        if end < q.options.len() {
+            body.push(more(q.options.len() - end, "↓"));
+        }
+    }
+
+    head.extend(body);
+    head.extend(tail);
+    head
+}
+
+/// The widest a card gets, rules included: past this, lines get too long to
+/// read comfortably and the frame stops looking like one.
+const CARD_MAX: usize = 100;
+
+/// The columns a card's text gets: inside the `  │  ` gutter, within the
+/// rule, with a one-column right margin (some terminals wrap on the last
+/// column).
+fn card_text_width(width: usize) -> usize {
+    card_span(width).saturating_sub(4)
+}
+
+/// How wide the card's rules run, from the corner glyph on.
+fn card_span(width: usize) -> usize {
+    width.saturating_sub(4).clamp(24, CARD_MAX)
+}
+
+/// One option's rows: `❯ 1. label  — description` when it fits on a line.
+/// When it doesn't and `wrapped` is set, the label and the description each
+/// wrap in full, the description indented beneath the label; otherwise the
+/// option keeps to one row and truncates.
+fn option_lines(
+    ui: &Ui,
+    q: &Question,
+    s: &State,
+    i: usize,
+    opt: &Choice,
+    text_width: usize,
+    wrapped: bool,
+) -> Vec<String> {
+    let bar = ui.accent("│");
+    let active = i == s.cursor;
+    let pointer = if active { ui.accent("❯") } else { " ".into() };
+    let marker_text = if q.multi {
+        // A checked row carries its position in the answer, so an ordered
+        // multi-select (a fallback chain) shows the order being built.
+        match s.order.iter().position(|&j| j == i) {
+            Some(n) => format!("◉{}", n + 1),
+            None => "◯".to_string(),
+        }
+    } else {
+        format!("{}.", i + 1)
+    };
+    let marker = if q.multi && s.checked[i] {
+        ui.green(&marker_text)
+    } else {
+        ui.dim(&marker_text)
+    };
+    let style_label = |t: &str| if active { ui.strong(t) } else { ui.cream(t) };
+    // `❯ 1. ` before the label: pointer, space, marker, space.
+    let lead = 3 + crate::width::str_width(&marker_text);
+    let room = text_width.saturating_sub(lead).max(8);
+    let label_w = crate::width::str_width(&opt.label);
+    let desc = opt.description.trim();
+    let has_desc = !desc.is_empty();
+
+    // `label  — desc` on one row.
+    if !has_desc && label_w <= room
+        || has_desc && label_w + 4 + crate::width::str_width(desc) <= room
+    {
+        let desc = if has_desc {
+            ui.dim(&format!("— {desc}"))
+        } else {
+            String::new()
+        };
+        return vec![format!(
+            "  {bar}  {pointer} {marker} {}  {desc}",
+            style_label(&opt.label)
+        )];
+    }
+
+    if wrapped {
+        let indent = " ".repeat(lead);
+        let mut lines: Vec<String> = wrap(&opt.label, room)
+            .into_iter()
+            .enumerate()
+            .map(|(n, seg)| {
+                if n == 0 {
+                    format!("  {bar}  {pointer} {marker} {}", style_label(&seg))
+                } else {
+                    format!("  {bar}  {indent}{}", style_label(&seg))
+                }
+            })
+            .collect();
+        if has_desc {
+            lines.extend(
+                wrap(desc, room)
+                    .into_iter()
+                    .map(|seg| format!("  {bar}  {indent}{}", ui.dim(&seg))),
+            );
+        }
+        return lines;
+    }
+
+    // One truncated row: label + desc share the room; the label wins but
+    // never all of it.
+    let budget = room.saturating_sub(2);
+    let label_cap = if has_desc {
+        budget.saturating_sub(12).max(6).min(budget)
+    } else {
+        budget
+    };
+    let label_text = truncate(&opt.label, label_cap.max(1));
+    let desc_cap = budget.saturating_sub(crate::width::str_width(&label_text) + 2);
+    let desc = if has_desc && desc_cap >= 4 {
+        ui.dim(&format!("— {}", truncate(desc, desc_cap)))
+    } else {
+        String::new()
+    };
+    vec![format!(
+        "  {bar}  {pointer} {marker} {}  {desc}",
+        style_label(&label_text)
+    )]
 }
 
 /// The "✎" row: a placeholder until typing starts, then the draft with a
@@ -185,7 +306,7 @@ pub(crate) fn card_rules(ui: &Ui, header: &str, width: usize) -> (String, String
     } else {
         format!("[{header}]")
     };
-    let span = width.saturating_sub(4).clamp(24, 76);
+    let span = card_span(width);
     let head = format!("╭─ {label} ");
     let top = format!(
         "{head}{}",
@@ -217,36 +338,57 @@ fn print_question_line(
     question: &str,
 ) -> io::Result<()> {
     let width = terminal::size().map(|(w, _)| w as usize).unwrap_or(80);
-    write!(out, "{}\r\n", question_echo(ui, header, question, width))?;
+    for line in question_echo(ui, header, question, width) {
+        write!(out, "{line}\r\n")?;
+    }
     out.flush()
 }
 
-/// The single collapsed row left behind once a choice is made: the accent bar
-/// (so it still reads as the same card), the header chip, and the question
-/// flattened onto one line and fitted to the terminal. A multi-line question
-/// (an approval's command block) must never be written raw here: in raw mode
-/// each bare `\n` staircases the rows that follow, and a row wider than the
-/// terminal soft-wraps under the next prompt's redraw math.
-fn question_echo(ui: &Ui, header: &str, question: &str, width: usize) -> String {
+/// How many rows the collapsed question may keep in the scrollback: enough
+/// for any question a person wrote, while an approval's long command block
+/// still collapses to a glance.
+const ECHO_MAX_LINES: usize = 4;
+
+/// The collapsed rows left behind once a choice is made: the accent bar (so
+/// it still reads as the same card), the header chip, and the question
+/// flattened and wrapped within the card's width — whole, up to
+/// [`ECHO_MAX_LINES`] rows, so the scrollback records what was answered. A
+/// multi-line question (an approval's command block) must never be written
+/// raw here: in raw mode each bare `\n` staircases the rows that follow, and
+/// a row wider than the terminal soft-wraps under the next prompt's redraw
+/// math.
+fn question_echo(ui: &Ui, header: &str, question: &str, width: usize) -> Vec<String> {
     let chip_text = if header.trim().is_empty() {
         String::new()
     } else {
         format!("[{header}] ")
     };
-    // "  │ " is 4 columns; leave a 1-column right margin.
-    let cap = width
-        .saturating_sub(5 + crate::width::str_width(&chip_text))
+    // "  │ " is 4 columns; the text keeps to the card's width.
+    let cap = card_span(width)
+        .min(width.saturating_sub(1))
+        .saturating_sub(2)
         .max(8);
-    let chip = if chip_text.is_empty() {
-        String::new()
-    } else {
-        ui.accent(chip_text.trim_end()) + " "
-    };
-    format!(
-        "  {} {chip}{}",
-        ui.accent("│"),
-        ui.cream(&crate::width::fit(&one_line(question), cap))
-    )
+    let flat = format!("{chip_text}{}", one_line(question));
+    let mut segments = wrap(&flat, cap);
+    if segments.len() > ECHO_MAX_LINES {
+        segments.truncate(ECHO_MAX_LINES);
+        if let Some(last) = segments.last_mut() {
+            *last = crate::width::fit(&format!("{last} …"), cap);
+        }
+    }
+    segments
+        .into_iter()
+        .enumerate()
+        .map(|(n, seg)| {
+            let text = match seg.strip_prefix(chip_text.as_str()) {
+                Some(rest) if n == 0 && !chip_text.is_empty() => {
+                    format!("{} {}", ui.accent(chip_text.trim_end()), ui.cream(rest))
+                }
+                _ => ui.cream(&seg),
+            };
+            format!("  {} {text}", ui.accent("│"))
+        })
+        .collect()
 }
 
 fn print_chosen(ui: &Ui, out: &mut io::Stdout, selected: &[String]) -> io::Result<()> {
@@ -348,7 +490,7 @@ mod tests {
         let ui = Ui::plain();
         let opts = options();
         let q = question("Storage", "Which backend?", &opts, false);
-        let lines = render(&ui, &q, &State::new(opts.len()), 80);
+        let lines = render(&ui, &q, &State::new(opts.len()), 80, 40);
         let joined = lines.join("\n");
         assert!(joined.contains("[Storage]"));
         assert!(joined.contains("Which backend?"));
@@ -366,7 +508,7 @@ mod tests {
         let q = question("Location", "Where?", &opts, false);
         let mut s = State::new(opts.len());
         type_str(&q, &mut s, "fort laramie");
-        let lines = render(&ui, &q, &s, 80);
+        let lines = render(&ui, &q, &s, 80, 40);
         let pen_row = lines
             .iter()
             .find(|l| l.contains("fort laramie"))
@@ -380,7 +522,7 @@ mod tests {
         let ui = Ui::plain();
         let opts = options();
         let q = question("Storage", "Which backend?", &opts, false);
-        let lines = render(&ui, &q, &State::new(opts.len()), 80);
+        let lines = render(&ui, &q, &State::new(opts.len()), 80, 40);
         // Top + bottom rules and a left bar on the content make it a distinct card.
         assert!(lines.first().unwrap().contains("╭─"));
         assert!(lines.last().unwrap().contains('╰'));
@@ -397,7 +539,7 @@ mod tests {
         let mut s = State::new(opts.len());
         s.cursor = 1;
         s.toggle(0);
-        let lines = render(&ui, &q, &s, 80);
+        let lines = render(&ui, &q, &s, 80, 40);
         let joined = lines.join("\n");
         // A checked row shows its position in the answer, so an ordered
         // multi-select reads back the chain being built.
@@ -431,7 +573,7 @@ mod tests {
                 &mut s,
                 "an extremely long hand-typed answer that would never fit on one row of a narrow terminal",
             );
-            let lines = render(&ui, &q, &s, width);
+            let lines = render(&ui, &q, &s, width, 40);
             for line in &lines {
                 assert!(
                     line.chars().count() <= width,
@@ -447,22 +589,112 @@ mod tests {
     }
 
     #[test]
-    fn collapsed_echo_is_one_fitted_row_even_for_multi_line_questions() {
+    fn a_long_option_description_wraps_whole_inside_the_card() {
+        // The screenshot case: a wide terminal, a description far longer
+        // than one row. Every word must be on screen, and no row may run
+        // past the card's rules.
+        let ui = Ui::plain();
+        let desc = "Use the published full video as ground truth, apply a documented \
+             inner-crop mask, and keep the source's supplied example separately. This \
+             gives a valid score for the one task that needs it.";
+        let opts = vec![
+            Choice::new("Allow derived inner crop", desc),
+            Choice::new("Supplied pairs only", "Do not add a pair."),
+        ];
+        let q = question(
+            "Outpainting",
+            "May I create an inner-crop pair?",
+            &opts,
+            false,
+        );
+        for width in [60usize, 120, 250] {
+            let lines = render(&ui, &q, &State::new(opts.len()), width, 50);
+            let rule = lines[0].chars().count();
+            for line in &lines {
+                let w = line.chars().count();
+                assert!(
+                    w <= width.min(rule + 1),
+                    "{w} cols past the card at {width}: {line:?}"
+                );
+            }
+            let text = lines.join(" ");
+            let words: Vec<&str> = text.split_whitespace().collect();
+            for word in desc.split_whitespace() {
+                assert!(words.contains(&word), "`{word}` missing at {width}");
+            }
+            assert!(
+                !text.replace("answer…", "").contains('…'),
+                "nothing truncated at {width}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_card_taller_than_the_screen_scrolls_around_the_highlight() {
+        let ui = Ui::plain();
+        let opts: Vec<Choice> = (0..40)
+            .map(|i| {
+                Choice::new(
+                    format!("model-{i}"),
+                    "a description long enough to wrap onto a second row at this width, surely",
+                )
+            })
+            .collect();
+        let q = question("Model", "Which one?", &opts, false);
+        let mut s = State::new(opts.len());
+        s.cursor = 20;
+        let lines = render(&ui, &q, &s, 60, 20);
+        assert!(lines.len() < 20, "{} rows on a 20-row screen", lines.len());
+        let text = lines.join("\n");
+        assert!(text.contains("model-20"), "the highlight stays in view");
+        assert!(text.contains("↑") && text.contains("more"));
+        assert!(text.contains("↓"));
+        assert!(
+            text.contains("Type your own answer"),
+            "the ✎ row is never scrolled away"
+        );
+        assert!(lines.last().unwrap().contains('╰'));
+    }
+
+    #[test]
+    fn collapsed_echo_keeps_the_whole_question_wrapped_in_the_card() {
+        let ui = Ui::plain();
+        let question = "The published outpainting example expands beyond the available \
+             ground-truth video, so it cannot support a valid full-canvas score. May I \
+             create a clearly labeled inner-crop pair?";
+        let rows = question_echo(&ui, "Outpainting", question, 80);
+        assert!(rows.len() > 1);
+        assert!(rows[0].contains("[Outpainting] The published"));
+        assert!(rows.last().unwrap().ends_with("inner-crop pair?"));
+        assert!(rows.iter().all(|r| r.chars().count() <= 80));
+    }
+
+    #[test]
+    fn collapsed_echo_is_fitted_and_capped_even_for_multi_line_questions() {
         let ui = Ui::plain();
         let question = "The agent wants to run:\n\n    cd /tmp && python3 - <<'PY'\n    import json\n    PY\n\nAllow it?";
         for width in [40usize, 80, 200] {
-            let row = question_echo(&ui, "approval", question, width);
-            assert!(!row.contains('\n'), "bare newline in echo: {row:?}");
-            assert!(
-                row.chars().count() <= width,
-                "echo overflows {width}: {row:?}"
-            );
-            assert!(row.contains("[approval] The agent wants"), "{row:?}");
-            if width >= 80 {
-                assert!(row.contains("The agent wants to run: cd /tmp && python3"));
+            let rows = question_echo(&ui, "approval", question, width);
+            assert!(rows.len() <= ECHO_MAX_LINES);
+            for row in &rows {
+                assert!(!row.contains('\n'), "bare newline in echo: {row:?}");
+                assert!(
+                    row.chars().count() <= width,
+                    "echo overflows {width}: {row:?}"
+                );
             }
+            assert!(rows[0].contains("[approval] The agent wants"), "{rows:?}");
         }
         let wide = question_echo(&ui, "approval", question, 200);
-        assert!(wide.ends_with("Allow it?"), "{wide:?}");
+        assert!(wide.last().unwrap().ends_with("Allow it?"), "{wide:?}");
+    }
+
+    #[test]
+    fn a_huge_question_echo_is_capped_with_an_ellipsis() {
+        let ui = Ui::plain();
+        let question = "word ".repeat(400);
+        let rows = question_echo(&ui, "", &question, 80);
+        assert_eq!(rows.len(), ECHO_MAX_LINES);
+        assert!(rows.last().unwrap().ends_with('…'));
     }
 }

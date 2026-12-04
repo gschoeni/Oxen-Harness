@@ -58,6 +58,7 @@ mod paint;
 mod pinned;
 mod region;
 mod sink;
+mod task_board;
 mod terminal;
 mod text;
 mod turn;
@@ -230,9 +231,12 @@ struct Live {
     /// the root's counters, and lane spend landing in the ledger re-prices
     /// the total. `None` until a turn (or the idle prompt) arms the meters.
     meters: Option<crate::turn::MeterFacts>,
-    /// Lines pinned beneath the meters that aren't the meters' own (the idle
-    /// prompt's background-commands hint), kept across meter refreshes.
+    /// Lines pinned beneath the meters that aren't the meters' own (the
+    /// background-task readout), kept across meter refreshes.
     status_extra: Vec<String>,
+    /// The meters' own lines as last built, so an animation frame of
+    /// `status_extra` re-joins them without re-pricing the session.
+    meter_lines: Vec<String>,
     /// The `⚡ tok/s` readout's state; outlives a turn's meter snapshot.
     speed: crate::speed::SpeedGauge,
     /// The fleet hub's spend epoch as of the last meter refresh; a lane's
@@ -345,6 +349,7 @@ impl Live {
             status_lines: Vec::new(),
             meters: None,
             status_extra: Vec::new(),
+            meter_lines: Vec::new(),
             speed: crate::speed::SpeedGauge::default(),
             spend_epoch: fleet.spend_epoch(),
             completion: None,
@@ -545,6 +550,37 @@ impl Live {
         self.refresh_meters();
     }
 
+    /// Pin the background-task readout under the meters; reports whether the
+    /// pinned lines changed (so an unchanged frame skips the repaint).
+    pub(super) fn set_task_lines(&mut self, lines: Vec<String>) -> bool {
+        if lines == self.status_extra {
+            return false;
+        }
+        self.status_extra = lines;
+        self.compose_status()
+    }
+
+    /// Join the cached meter lines and the extras into the pinned trailer;
+    /// reports whether it changed. Nothing pins until the meters are armed.
+    fn compose_status(&mut self) -> bool {
+        if self.meters.is_none() {
+            return false;
+        }
+        let mut lines = self.meter_lines.clone();
+        // A blank row sets the task readout apart from the meters. It belongs
+        // to the readout, so it comes and goes with it and never strands an
+        // empty row under the meters when nothing is running.
+        if !self.status_extra.is_empty() {
+            lines.push(String::new());
+            lines.extend(self.status_extra.iter().cloned());
+        }
+        if lines == self.status_lines {
+            return false;
+        }
+        self.status_lines = lines;
+        true
+    }
+
     /// Rebuild [`Live::status_lines`] from the armed meters, and report
     /// whether the lines actually changed (a lane's budget update before its
     /// call lands re-reads an unchanged ledger).
@@ -553,13 +589,8 @@ impl Live {
         let Some(facts) = &self.meters else {
             return false;
         };
-        let mut lines = facts.lines_with(&self.ui, &self.speed);
-        lines.extend(self.status_extra.iter().cloned());
-        if lines == self.status_lines {
-            return false;
-        }
-        self.status_lines = lines;
-        true
+        self.meter_lines = facts.lines_with(&self.ui, &self.speed);
+        self.compose_status()
     }
 
     /// A mid-turn usage update: move the armed meters to the live figures
@@ -1083,6 +1114,49 @@ impl Drop for Live {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn the_task_readout_stays_pinned_through_meter_refreshes() {
+        let mut l = super::test_support::plain_live(120, 24);
+        let facts = || crate::turn::MeterFacts {
+            model: "pinned-task-model".to_string(),
+            window: 200_000,
+            context_tokens: 1_000,
+            prompt_tokens: 1_000,
+            completion_tokens: 0,
+            ledger: None,
+            prior: crate::spend::Tokens::default(),
+            last_speed: None,
+            savings: None,
+        };
+        // Nothing pins before the meters are armed.
+        assert!(!l.set_task_lines(vec!["  ⚙ sweep".into()]));
+        l.set_meters(facts());
+        assert_eq!(l.status_lines.last().map(String::as_str), Some("  ⚙ sweep"));
+        // One blank row sets the readout apart from the meters.
+        let n = l.status_lines.len();
+        assert_eq!(l.status_lines[n - 2], "", "{:?}", l.status_lines);
+        assert!(!l.status_lines[n - 3].is_empty(), "{:?}", l.status_lines);
+        // An animation frame re-joins without re-pricing, and an unchanged
+        // frame asks for no repaint.
+        assert!(l.set_task_lines(vec!["  ⚙ sweep · 2s".into()]));
+        assert!(!l.set_task_lines(vec!["  ⚙ sweep · 2s".into()]));
+        // A mid-turn usage update rebuilds the meters; the readout survives.
+        l.update_meters(5_000, 5_000, 10);
+        assert_eq!(
+            l.status_lines.last().map(String::as_str),
+            Some("  ⚙ sweep · 2s")
+        );
+        assert!(l.status_lines[0].contains("5.0k"), "{:?}", l.status_lines);
+        assert_eq!(l.status_lines[l.status_lines.len() - 2], "");
+        // When the tasks finish, the spacer goes with them.
+        assert!(l.set_task_lines(Vec::new()));
+        assert!(
+            l.status_lines.iter().all(|line| !line.is_empty()),
+            "{:?}",
+            l.status_lines
+        );
+    }
     use crossterm::event::KeyCode;
 
     use super::test_support::{alt, ctrl, key, live};
