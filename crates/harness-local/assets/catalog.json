@@ -180,6 +180,34 @@
       "note": "Thinking Machines' looped coding-agent MoE (~3.4B active, middle layers run three times per token), reasoning + native tool calls, 1M context. Official 4-bit build, ~17.6 GB: wants a 32 GB Mac with little else running."
     },
     {
+      "id": "qwen4-35b-a3b",
+      "display": "Qwen4 35B A3B",
+      "params": "35B-A3B (MoE)",
+      "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+      "file": "UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf",
+      "shards": ["UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf"],
+      "streamed_bytes": 11520258240,
+      "quant": "Q4_K_M",
+      "approx_bytes": 35184587040,
+      "context": 1048576,
+      "kv_bytes_per_token": 25600,
+      "note": "Alibaba's first open Qwen4: MoE (~3B active) with hybrid linear/sparse attention, reasoning + native tool calls, 1M context. ~35 GB download: 23.7 GB of weights plus an 11.5 GB n-gram table that is read from disk, not RAM. Wants 32 GB with little else running."
+    },
+    {
+      "id": "qwen4-35b-a3b-iq2",
+      "display": "Qwen4 35B A3B (IQ2_XXS)",
+      "params": "35B-A3B (MoE)",
+      "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+      "file": "UD-IQ2_XXS/Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf",
+      "shards": ["UD-IQ2_XXS/Qwen4-35B-A3B-UD-IQ2_XXS-00002-of-00002.gguf"],
+      "streamed_bytes": 11520258240,
+      "quant": "IQ2_XXS",
+      "approx_bytes": 23396782368,
+      "context": 1048576,
+      "kv_bytes_per_token": 25600,
+      "note": "24-36 GB build of Qwen4 35B A3B: ~63 tok/s on an M4 Max and it passed its agent runs. 11.9 GB of weights plus the 11.5 GB n-gram table read from disk."
+    },
+    {
       "id": "lfm2.5-24b-a2b",
       "display": "LFM2.5 24B A2B",
       "params": "24B-A2B (MoE)",

@@ -338,6 +338,10 @@ export interface ModelRef {
   context: number;
   size_bytes: number;
   origin: Origin;
+  /** Further files of a split GGUF, fetched beside the first. */
+  shards?: string[];
+  /** Bytes llama.cpp reads from disk on demand rather than loading. */
+  streamed_bytes?: number;
 }
 
 /** A quant of a catalog model, annotated with fit + the exact ref to download. */

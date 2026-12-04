@@ -4,6 +4,11 @@
 //! each as `{id}.gguf` with a `{id}.json` sidecar holding its [`ModelRef`]
 //! metadata. The sidecar lets arbitrary Hugging Face / Oxen models keep their
 //! display name, quant, and origin across restarts — not just the curated few.
+//!
+//! A split GGUF keeps its first file as `{id}.gguf` and each further file as
+//! `{id}.shard{n}.gguf_file` beside it (`n` = the file's number in the split,
+//! from 2). The odd extension keeps a shard, which is not a model on its own,
+//! out of every `.gguf` listing; `llama-server` gets them through `--shard`.
 
 use std::path::{Path, PathBuf};
 
@@ -60,6 +65,11 @@ impl ModelStore {
         self.dir.join(format!("{id}.gguf"))
     }
 
+    /// Local path of file `n` (2 and up) of a split model.
+    pub fn shard_path(&self, id: &str, n: usize) -> PathBuf {
+        self.dir.join(format!("{id}.shard{n}{SHARD_SUFFIX}"))
+    }
+
     /// Local path a model's metadata sidecar occupies.
     fn meta_path(&self, id: &str) -> PathBuf {
         self.dir.join(format!("{id}.json"))
@@ -78,7 +88,19 @@ impl ModelStore {
             .map(|m| m.len())
     }
 
-    /// Total bytes used by all `.gguf` files in the store directory.
+    /// Bytes a model occupies on disk: its weights plus any shards. Unlike
+    /// [`Self::installed_size`], which is what loads into memory, this is what
+    /// deleting the model gives back.
+    pub fn disk_bytes(&self, id: &str) -> Option<u64> {
+        let shards: u64 = shards_beside(&self.path_for(id))
+            .iter()
+            .filter_map(|p| std::fs::metadata(p).ok())
+            .map(|m| m.len())
+            .sum();
+        Some(self.installed_size(id)? + shards)
+    }
+
+    /// Total bytes used by all model files (weights and shards) in the store.
     pub fn total_disk_used(&self) -> u64 {
         let Ok(entries) = std::fs::read_dir(&self.dir) else {
             return 0;
@@ -87,8 +109,9 @@ impl ModelStore {
             .flatten()
             .filter_map(|e| {
                 let path = e.path();
-                let is_gguf = path.extension().is_some_and(|x| x == "gguf");
-                is_gguf
+                let name = path.file_name()?.to_str()?;
+                let is_model_file = name.ends_with(".gguf") || name.ends_with(SHARD_SUFFIX);
+                is_model_file
                     .then(|| e.metadata().ok().map(|m| m.len()))
                     .flatten()
             })
@@ -126,9 +149,9 @@ impl ModelStore {
 
     /// The [`ModelRef`] for one *installed* model: the sidecar when present,
     /// else a minimal entry for a `.gguf` placed by hand — `None` if the
-    /// weights aren't on disk. The size always reflects the real file.
+    /// weights aren't on disk. The size always reflects the real files.
     pub fn installed_ref(&self, id: &str) -> Option<ModelRef> {
-        let size = self.installed_size(id)?;
+        let size = self.disk_bytes(id)?;
         Some(match self.read_meta(id) {
             Some(mut m) => {
                 m.size_bytes = size;
@@ -149,10 +172,16 @@ impl ModelStore {
             .filter_map(|e| {
                 let path = e.path();
                 let name = path.file_name()?.to_str()?;
-                let id = name.strip_suffix(".gguf.part")?;
+                let id = partial_owner(name)?;
                 Some((id.to_string(), e.metadata().ok()?.len()))
             })
-            .collect();
+            .fold(Vec::new(), |mut acc: Vec<(String, u64)>, (id, bytes)| {
+                match acc.iter_mut().find(|(seen, _)| *seen == id) {
+                    Some((_, total)) => *total += bytes,
+                    None => acc.push((id, bytes)),
+                }
+                acc
+            });
         out.sort();
         out
     }
@@ -172,19 +201,23 @@ impl ModelStore {
     /// context window and footprint, using the model's own KV cost when the
     /// catalog records one.
     pub fn load_plan(&self, id: &str, budget: u64) -> crate::fit::LoadPlan {
-        let kv = self
+        let meta = self
             .read_meta(id)
+            .or_else(|| crate::catalog::ref_for_store_id(id));
+        let kv = meta
+            .as_ref()
             .and_then(|meta| crate::catalog::kv_bytes_per_token(&meta.origin));
+        let streamed = meta.map_or(0, |meta| meta.streamed_bytes);
         crate::fit::plan_load(
             budget,
-            self.installed_size(id).unwrap_or(0),
+            self.disk_bytes(id).unwrap_or(0).saturating_sub(streamed),
             self.native_context(id),
             kv,
         )
     }
 
-    /// Remove a downloaded model (GGUF + sidecar + any stale `.part` from an
-    /// interrupted download), returning `true` if any of them existed.
+    /// Remove a downloaded model (GGUF, shards, sidecar, and any stale `.part`
+    /// from an interrupted download), returning `true` if any of them existed.
     pub fn remove(&self, id: &str) -> Result<bool, LocalError> {
         let gguf = self.path_for(id);
         let existed = gguf.is_file();
@@ -192,9 +225,20 @@ impl ModelStore {
             std::fs::remove_file(&gguf)?;
         }
         let _ = std::fs::remove_file(self.meta_path(id));
-        let part = gguf.with_extension("gguf.part");
-        let had_part = part.is_file();
-        let _ = std::fs::remove_file(&part);
+        let mut had_part = false;
+        if let Ok(entries) = std::fs::read_dir(&self.dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                    continue;
+                };
+                let is_shard = shard_number(id, name).is_some();
+                if is_shard || partial_owner(name) == Some(id) {
+                    had_part = true;
+                    std::fs::remove_file(&path)?;
+                }
+            }
+        }
         Ok(existed || had_part)
     }
 
@@ -216,22 +260,69 @@ impl ModelStore {
     where
         F: FnMut(DownloadProgress),
     {
-        let final_path = self.path_for(&model.id);
-        if final_path.is_file() {
-            // Ensure the sidecar exists even for a previously-downloaded file.
-            self.write_meta(model)?;
-            return Ok(final_path);
-        }
-        let client = harness_http::client();
-        stream_to_file(
-            &client,
+        let shard_urls = model.shard_urls();
+        self.download_from(
+            model,
             &model.download_url(),
+            &shard_urls,
             token,
-            &final_path,
             cancel,
             on_progress,
         )
-        .await?;
+        .await
+    }
+
+    /// [`Self::download`] with explicit URLs, so tests can point it at a mock.
+    ///
+    /// Shards come first and the weights last: `{id}.gguf` is what marks a
+    /// model installed, so it only appears once every file it needs is here.
+    /// A file already on disk is skipped, which also resumes a split download
+    /// that stopped between files. Progress counts bytes across every file.
+    async fn download_from<F>(
+        &self,
+        model: &ModelRef,
+        url: &str,
+        shard_urls: &[String],
+        token: Option<&str>,
+        cancel: Option<&tokio_util::sync::CancellationToken>,
+        mut on_progress: F,
+    ) -> Result<PathBuf, LocalError>
+    where
+        F: FnMut(DownloadProgress),
+    {
+        let final_path = self.path_for(&model.id);
+        let mut files: Vec<(&str, PathBuf)> = shard_urls
+            .iter()
+            .enumerate()
+            .map(|(i, u)| (u.as_str(), self.shard_path(&model.id, i + 2)))
+            .collect();
+        files.push((url, final_path.clone()));
+
+        let client = harness_http::client();
+        // Bytes of the files already finished (or already on disk).
+        let mut done: u64 = 0;
+        for (url, dest) in files {
+            if let Ok(meta) = std::fs::metadata(&dest) {
+                done += meta.len();
+                continue;
+            }
+            let base = done;
+            stream_to_file(&client, url, token, &dest, cancel, |p| {
+                // The catalog's size covers every file; a lone file's own
+                // length is the better total when that is all there is.
+                let total = if shard_urls.is_empty() {
+                    p.total
+                } else {
+                    Some(model.size_bytes).filter(|&t| t > 0)
+                };
+                on_progress(DownloadProgress {
+                    downloaded: base + p.downloaded,
+                    total: total.map(|t| t.max(base + p.downloaded)),
+                });
+            })
+            .await?;
+            done += std::fs::metadata(&dest)?.len();
+        }
         self.write_meta(model)?;
         Ok(final_path)
     }
@@ -275,6 +366,57 @@ pub fn disk_space(_path: &Path) -> Option<(u64, u64)> {
     None
 }
 
+/// What a shard file's name ends with (see the module docs).
+const SHARD_SUFFIX: &str = ".gguf_file";
+
+/// The shards stored beside the weights at `model`, ordered by their number in
+/// the split. Empty for a single-file model or when the directory can't be
+/// read, in which case `llama-server` reports any missing shard itself.
+pub fn shards_beside(model: &Path) -> Vec<PathBuf> {
+    let (Some(dir), Some(id)) = (model.parent(), model.file_stem().and_then(|s| s.to_str())) else {
+        return Vec::new();
+    };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut shards: Vec<(usize, PathBuf)> = entries
+        .flatten()
+        .filter_map(|e| {
+            let n = shard_number(id, e.file_name().to_str()?)?;
+            Some((n, e.path()))
+        })
+        .collect();
+    shards.sort();
+    shards.into_iter().map(|(_, path)| path).collect()
+}
+
+/// `n` when `name` is shard `n` of model `id` (`{id}.shard{n}.gguf_file`).
+fn shard_number(id: &str, name: &str) -> Option<usize> {
+    name.strip_prefix(id)?
+        .strip_prefix(".shard")?
+        .strip_suffix(SHARD_SUFFIX)?
+        .parse()
+        .ok()
+}
+
+/// Where a download of `dest` streams to before it is renamed into place.
+fn part_path(dest: &Path) -> PathBuf {
+    let mut name = dest.file_name().unwrap_or_default().to_os_string();
+    name.push(".part");
+    dest.with_file_name(name)
+}
+
+/// The model a leftover `.part` file belongs to: `{id}.gguf.part` for the
+/// weights, `{id}.shard{n}.gguf_file.part` for a shard.
+fn partial_owner(name: &str) -> Option<&str> {
+    if let Some(id) = name.strip_suffix(".gguf.part") {
+        return Some(id);
+    }
+    let shard = name.strip_suffix(".part")?.strip_suffix(SHARD_SUFFIX)?;
+    let (id, n) = shard.rsplit_once(".shard")?;
+    n.parse::<usize>().ok().map(|_| id)
+}
+
 /// A minimal [`ModelRef`] for a GGUF found on disk without a sidecar.
 fn orphan_ref(id: &str, size: u64) -> ModelRef {
     ModelRef {
@@ -289,6 +431,8 @@ fn orphan_ref(id: &str, size: u64) -> ModelRef {
             file: format!("{id}.gguf"),
             revision: "main".to_string(),
         },
+        shards: Vec::new(),
+        streamed_bytes: 0,
     }
 }
 
@@ -305,7 +449,7 @@ async fn stream_to_file<F>(
 where
     F: FnMut(DownloadProgress),
 {
-    let part_path = dest.with_extension("gguf.part");
+    let part_path = part_path(dest);
     let fetched = crate::download::fetch_to_file(
         client,
         url,
@@ -358,6 +502,8 @@ mod tests {
                 file: "model-Q4_K_M.gguf".to_string(),
                 revision: "main".to_string(),
             },
+            shards: Vec::new(),
+            streamed_bytes: 0,
         }
     }
 
@@ -448,6 +594,8 @@ mod tests {
                 file: "m.gguf".to_string(),
                 revision: "main".to_string(),
             },
+            shards: Vec::new(),
+            streamed_bytes: 0,
         };
         // Exercise the streaming helper directly against the mock.
         let dest = store.path_for(&m.id);
@@ -509,5 +657,188 @@ mod tests {
             store.partial_downloads().is_empty(),
             "a stopped download must reclaim its .part bytes"
         );
+    }
+
+    #[test]
+    fn shards_sit_beside_the_weights_in_split_order() {
+        let (_d, store) = store();
+        std::fs::write(store.path_for("split"), b"w").unwrap();
+        for n in [3, 2, 10] {
+            std::fs::write(store.shard_path("split", n), vec![0u8; n]).unwrap();
+        }
+        // Another model whose id merely starts the same way is not a shard.
+        std::fs::write(store.shard_path("split-b", 2), b"x").unwrap();
+        std::fs::write(store.dir().join("split.shardx.gguf_file"), b"x").unwrap();
+
+        let shards = shards_beside(&store.path_for("split"));
+        assert_eq!(
+            shards,
+            vec![
+                store.shard_path("split", 2),
+                store.shard_path("split", 3),
+                store.shard_path("split", 10)
+            ]
+        );
+        assert!(shards_beside(&store.path_for("missing")).is_empty());
+        // Memory planning sees only the weights; disk accounting sees it all.
+        assert_eq!(store.installed_size("split"), Some(1));
+        assert_eq!(store.disk_bytes("split"), Some(1 + 2 + 3 + 10));
+        // A shard is never listed as a model of its own.
+        let ids: Vec<_> = store.installed().into_iter().map(|m| m.id).collect();
+        assert_eq!(ids, vec!["split".to_string()]);
+        assert_eq!(store.installed_ref("split").unwrap().size_bytes, 16);
+    }
+
+    #[test]
+    fn load_plans_count_resident_shards_but_not_streamed_ones() {
+        let (_d, store) = store();
+        std::fs::write(store.path_for("split"), vec![0u8; 100]).unwrap();
+        std::fs::write(store.shard_path("split", 2), vec![0u8; 50]).unwrap();
+        let budget = 1 << 40;
+        let footprint = |weights| crate::fit::plan_load(budget, weights, 0, None).footprint_bytes;
+
+        // An ordinary split model loads every file.
+        let mut m = sample_ref("split");
+        store.write_meta(&m).unwrap();
+        assert_eq!(
+            store.load_plan("split", budget).footprint_bytes,
+            footprint(150)
+        );
+
+        // A streamed table stays on disk.
+        m.streamed_bytes = 50;
+        store.write_meta(&m).unwrap();
+        assert_eq!(
+            store.load_plan("split", budget).footprint_bytes,
+            footprint(100)
+        );
+    }
+
+    #[test]
+    fn remove_takes_the_shards_and_their_partials_too() {
+        let (_d, store) = store();
+        std::fs::write(store.path_for("split"), b"w").unwrap();
+        std::fs::write(store.shard_path("split", 2), b"t").unwrap();
+        std::fs::write(store.shard_path("split-b", 2), b"keep").unwrap();
+        assert!(store.remove("split").unwrap());
+        assert!(!store.shard_path("split", 2).exists());
+        assert!(store.shard_path("split-b", 2).exists());
+
+        // A split download stopped mid-shard is listed and reclaimed by id.
+        let shard_part = part_path(&store.shard_path("half", 2));
+        std::fs::write(&shard_part, vec![1u8; 8]).unwrap();
+        std::fs::write(store.dir().join("half.gguf.part"), vec![1u8; 4]).unwrap();
+        assert_eq!(store.partial_downloads(), vec![("half".to_string(), 12)]);
+        assert!(store.remove("half").unwrap());
+        assert!(store.partial_downloads().is_empty());
+        assert!(!shard_part.exists());
+    }
+
+    #[tokio::test]
+    async fn a_split_model_downloads_its_shards_before_its_weights() {
+        let mut server = mockito::Server::new_async().await;
+        let weights = server
+            .mock("GET", "/q/m-00001-of-00002.gguf")
+            .with_body(vec![1u8; 300])
+            .create_async()
+            .await;
+        let table = server
+            .mock("GET", "/q/m-00002-of-00002.gguf")
+            .with_body(vec![2u8; 700])
+            .create_async()
+            .await;
+
+        let (_d, store) = store();
+        let mut m = sample_ref("split");
+        m.size_bytes = 1000;
+        m.shards = vec!["q/m-00002-of-00002.gguf".into()];
+        let mut seen = Vec::new();
+        let path = store
+            .download_from(
+                &m,
+                &format!("{}/q/m-00001-of-00002.gguf", server.url()),
+                &[format!("{}/q/m-00002-of-00002.gguf", server.url())],
+                None,
+                None,
+                |p| seen.push((p.downloaded, p.total)),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(path, store.path_for("split"));
+        assert_eq!(
+            std::fs::read(store.shard_path("split", 2)).unwrap(),
+            vec![2u8; 700]
+        );
+        assert_eq!(store.installed_size("split"), Some(300));
+        assert_eq!(store.read_meta("split").unwrap().shards, m.shards);
+        // Progress runs across both files against the catalog's combined size.
+        assert_eq!(seen.last(), Some(&(1000, Some(1000))));
+        assert!(seen.iter().all(|(_, total)| *total == Some(1000)));
+        assert!(seen.windows(2).all(|w| w[0].0 <= w[1].0));
+        weights.assert_async().await;
+        table.assert_async().await;
+
+        // Done files are skipped: a second call fetches nothing.
+        store
+            .download_from(
+                &m,
+                "http://127.0.0.1:9/none",
+                &["http://127.0.0.1:9/none".into()],
+                None,
+                None,
+                |_| {},
+            )
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_split_download_interrupted_between_files_is_not_installed_and_resumes() {
+        let mut server = mockito::Server::new_async().await;
+        let _table = server
+            .mock("GET", "/t.gguf")
+            .with_body(vec![2u8; 70])
+            .create_async()
+            .await;
+        let failing = server
+            .mock("GET", "/w.gguf")
+            .with_status(404)
+            .create_async()
+            .await;
+
+        let (_d, store) = store();
+        let mut m = sample_ref("split");
+        m.shards = vec!["t.gguf".into()];
+        let url = format!("{}/w.gguf", server.url());
+        let shards = [format!("{}/t.gguf", server.url())];
+        let err = store
+            .download_from(&m, &url, &shards, None, None, |_| {})
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("404"), "{err}");
+        assert!(
+            !store.is_installed("split"),
+            "weights mark a model installed"
+        );
+        assert!(store.shard_path("split", 2).is_file());
+        failing.remove_async().await;
+
+        // The retry fetches only what is missing.
+        let weights = server
+            .mock("GET", "/w.gguf")
+            .with_body(vec![1u8; 30])
+            .create_async()
+            .await;
+        let mut first = None;
+        store
+            .download_from(&m, &url, &shards, None, None, |p| {
+                first.get_or_insert(p.downloaded);
+            })
+            .await
+            .unwrap();
+        assert!(store.is_installed("split"));
+        assert_eq!(first, Some(70), "progress starts past the finished shard");
+        weights.assert_async().await;
     }
 }

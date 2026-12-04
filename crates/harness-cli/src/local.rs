@@ -93,7 +93,7 @@ fn list(store: &ModelStore, ui: &Ui) -> Result<()> {
             let (size, installed) = match &on_disk {
                 Some(r) => {
                     covered.push(r.id.clone());
-                    (store.installed_size(&r.id).unwrap_or(r.size_bytes), true)
+                    (store.disk_bytes(&r.id).unwrap_or(r.size_bytes), true)
                 }
                 None => (spec.approx_bytes, false),
             };
@@ -167,7 +167,7 @@ fn remove(store: &ModelStore, id: &str, ui: &Ui) -> Result<()> {
     let mut freed: u64 = 0;
     let mut any = false;
     for candidate in ids {
-        let reclaimed = store.installed_size(&candidate).unwrap_or(0);
+        let reclaimed = store.disk_bytes(&candidate).unwrap_or(0);
         if store.remove(&candidate)? {
             any = true;
             freed += reclaimed;
@@ -200,7 +200,7 @@ async fn pull(store: &ModelStore, id: &str, ui: &Ui) -> Result<(ModelRef, std::p
                 ui.cream(&format!(
                     "{} ({})",
                     model.id,
-                    format_bytes(store.installed_size(&model.id).unwrap_or(0))
+                    format_bytes(store.disk_bytes(&model.id).unwrap_or(0))
                 )),
             );
             return Ok((model, path));
@@ -258,7 +258,7 @@ async fn pull(store: &ModelStore, id: &str, ui: &Ui) -> Result<(ModelRef, std::p
         ui.cream(&format!(
             "{id} ready at {} ({})",
             path.display(),
-            format_bytes(store.installed_size(&model.id).unwrap_or(0)),
+            format_bytes(store.disk_bytes(&model.id).unwrap_or(0)),
         )),
     );
     Ok((model, path))

@@ -262,7 +262,13 @@ impl LocalServer {
 
         on_status(LoadPhase::Starting);
         let mut child = Command::new(&binary)
-            .args(server_args(model_path, port, alias, context))
+            .args(server_args(
+                model_path,
+                &crate::store::shards_beside(model_path),
+                port,
+                alias,
+                context,
+            ))
             .stdout(std::process::Stdio::null())
             // Capture stderr so we can tell when the runtime finishes initializing
             // and the model itself starts loading (for accurate progress phases).
@@ -404,8 +410,24 @@ impl LocalServer {
 }
 
 /// The `llama-server` command line for one model on one port.
-fn server_args(model_path: &Path, port: u16, alias: &str, context: u32) -> Vec<OsString> {
+fn server_args(
+    model_path: &Path,
+    shards: &[PathBuf],
+    port: u16,
+    alias: &str,
+    context: u32,
+) -> Vec<OsString> {
     let mut args: Vec<OsString> = vec!["-m".into(), model_path.into()];
+    // The rest of a split GGUF, named explicitly because the store's file
+    // names aren't llama.cpp's `-0000N-of-0000M` pattern. A shard holding a
+    // per-layer embedding table (Qwen4's n-gram "engram") is then read from
+    // disk on demand (`--lazy-mode auto`, the default) instead of sitting in
+    // RAM. Never pin it with `-ot per_layer_token_embd=CPU`: that makes the
+    // whole table resident, and an 11.5 GB table on a 36 GB laptop swaps.
+    for shard in shards {
+        args.push("--shard".into());
+        args.push(shard.into());
+    }
     for arg in [
         "--host",
         "127.0.0.1",
@@ -728,13 +750,31 @@ mod tests {
 
     #[test]
     fn server_args_serve_the_model_without_a_host_prompt_cache() {
-        let args = server_args(Path::new("/m/flint.gguf"), 8080, "flint", 16_384);
+        let args = server_args(Path::new("/m/flint.gguf"), &[], 8080, "flint", 16_384);
         let joined: Vec<_> = args.iter().map(|a| a.to_string_lossy()).collect();
         let joined = joined.join(" ");
         assert_eq!(
             joined,
             "-m /m/flint.gguf --host 127.0.0.1 --port 8080 -a flint -c 16384 \
              -ngl 99 --jinja --cache-ram 0"
+        );
+    }
+
+    #[test]
+    fn server_args_hand_a_split_model_its_shards_in_order() {
+        let shards = [
+            PathBuf::from("/m/qwen4.shard2.gguf_file"),
+            PathBuf::from("/m/qwen4.shard3.gguf_file"),
+        ];
+        let args = server_args(Path::new("/m/qwen4.gguf"), &shards, 8080, "qwen4", 32_768);
+        let joined: Vec<_> = args.iter().map(|a| a.to_string_lossy()).collect();
+        assert_eq!(
+            joined[..6].join(" "),
+            "-m /m/qwen4.gguf --shard /m/qwen4.shard2.gguf_file --shard /m/qwen4.shard3.gguf_file"
+        );
+        assert!(
+            !joined.iter().any(|a| a.contains("per_layer_token_embd")),
+            "the n-gram table must stay on disk, not pinned in RAM"
         );
     }
 
