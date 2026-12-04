@@ -204,7 +204,7 @@ native 1-bit and ternary formats, plus Meta's
 [Muse Glimmer 30B](https://huggingface.co/collections/meta-models/muse-glimmer)
 (reasoning, native tool calling, 128K context) at `Q4_K_M` and `Q4_K_XL`, and
 the October 2026 agent models: gpt-oss 20B, Gemma 4 26B A4B, Qwen3.8 27B,
-Qwen3.6 35B A3B, and GLM-4.7 Flash (see
+Qwen3.6 35B A3B, and GLM-4.7 Flash, plus Qwen4 35B A3B (see
 [Picking a local model for your hardware](#picking-a-local-model-for-your-hardware)).
 Your own additions live in `~/.oxen-harness/local-models.json`:
 
@@ -213,6 +213,7 @@ oxen-harness models list            # catalog + everything downloaded, sizes, di
 oxen-harness models pull qwen3-8b   # download with a live progress bar
 oxen-harness models pull bonsai-27b # 27B reasoning/tool calling in ~3.8 GB
 oxen-harness models pull muse-glimmer-30b # Meta's agentic 30B, ~16.8 GB
+oxen-harness models pull qwen4-35b-a3b-iq2 # Qwen4 MoE, ~12 GB in memory
 oxen-harness models remove qwen3-8b # reclaim the disk (also clears stale .part files)
 ```
 
@@ -270,6 +271,7 @@ the download size at or below **total RAM minus what your apps use, minus
 |---|---|---|---|
 | 8–16 GB | `qwen3-4b` / `qwen3-8b`, or `bonsai-27b` | 2.5–5 GB / ~3.8 GB | Bonsai's 1-bit 27B does reasoning + tool calls in a small footprint |
 | 24 GB, or 32–36 GB with a dev stack open | **`lfm2.5-24b-a2b`** | ~13.6 GB | Fastest tested by far, passed every agent run |
+| ″ | **`qwen4-35b-a3b-iq2`** | ~23.4 GB (~11.9 GB in memory) | Newest pick: passed every agent run at ~63 tok/s. The 11.5 GB n-gram table is read from disk, not loaded into RAM |
 | ″ | `gemma-4-26b-a4b-q3` | ~12.7 GB | Passed every agent run; a third the speed of LFM2.5 |
 | ″ | `qwen3.6-35b-a3b-iq3` | ~13.2 GB | Close second: fast and consistent |
 | ″ | `glm-4.7-flash-iq3` | ~12.9 GB | Reliable, a bit slower |
@@ -288,6 +290,7 @@ edit the file, run the tests) plus `llama-bench`:
 | Model | Agent runs passed | Time per run | Generation | Prompt |
 |---|---|---|---|---|
 | `lfm2.5-24b-a2b` | 4/4 | 22–33 s | 139 tok/s | 1449 tok/s |
+| `qwen4-35b-a3b-iq2` | 4/4 | 21–45 s | 63 tok/s | — |
 | `gemma-4-26b-a4b-q3` | 3/3 | 35–40 s | 45 tok/s | 960 tok/s |
 | `qwen3.6-35b-a3b-iq3` | 3/3 | 39–42 s | 34 tok/s | 585 tok/s |
 | `glm-4.7-flash-iq3` | 3/3 | 66–116 s | 29 tok/s | 524 tok/s |
@@ -302,11 +305,11 @@ in the picker table assume the model has the machine mostly to itself.
 **Tips:**
 
 - **Prefer mixture-of-experts (MoE) models on a laptop.** LFM2.5 A2B, Flint A2.5B,
-  Gemma 4 A4B, Qwen3.6 A3B, GLM-4.7 Flash, and gpt-oss have only 2–4B parameters active per
+  Qwen4 A3B, Gemma 4 A4B, Qwen3.6 A3B, GLM-4.7 Flash, and gpt-oss have only 2–4B parameters active per
   token. That makes them 4–5× faster than a dense 27B like Qwen3.8 at the same
   file size, and kinder to the battery.
 - **Going offline?** Run `oxen-harness models pull <id>` while you still have
-  good Wi-Fi: the downloads are 12–18 GB and an interrupted one restarts from
+  good Wi-Fi: the downloads are 12–24 GB and an interrupted one restarts from
   zero. Anything already downloaded starts with no network at all.
 - **Seeing heavy swapping or a sluggish machine?** Drop to the `-q3` / `-iq3`
   build of the same model before switching to a smaller model.
