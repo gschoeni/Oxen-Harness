@@ -17,7 +17,6 @@ export { asRepo } from "./RepositoryBrowser";
 
 export const SOURCE_LABEL: Record<MediaDestination["source"], string> = {
   project: "Chosen for this project",
-  project_remote: "From the project's remote repository",
   global: "The default from Settings → Media",
   hub_default: "Oxen's default — your account's playground",
 };

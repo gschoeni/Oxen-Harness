@@ -71,17 +71,18 @@ describe("a project home with no API key", () => {
 });
 
 describe("the project's repository card", () => {
-  it("saves a well-formed namespace/name and keeps the other fields", async () => {
+  it("saves a well-formed namespace/name through the hub-checked path", async () => {
     const onProjectChanged = vi.fn(async () => {});
+    vi.mocked(ipc.listProjects).mockResolvedValue([
+      { ...project(), remote_repo: "ox/my-app" },
+    ]);
     render(<ProjectHome project={project({ description: "ship it" })} onBack={() => {}} onProjectChanged={onProjectChanged} />);
 
     const field = screen.getByLabelText("Remote Oxen repository");
     expect(screen.getByText(/None yet/)).toBeTruthy();
     await userEvent.type(field, "/ox/my-app/{Enter}");
 
-    await waitFor(() =>
-      expect(ipc.updateProject).toHaveBeenCalledWith("/work/app", "app", "ship it", "", "ox/my-app"),
-    );
+    await waitFor(() => expect(ipc.setMediaDestination).toHaveBeenCalledWith("/work/app", "ox/my-app"));
     expect(onProjectChanged).toHaveBeenCalledWith(expect.objectContaining({ remote_repo: "ox/my-app" }));
   });
 
@@ -90,7 +91,7 @@ describe("the project's repository card", () => {
 
     await userEvent.type(screen.getByLabelText("Remote Oxen repository"), "my-app{Enter}");
     expect(screen.getByText(/Use the form/)).toBeTruthy();
-    expect(ipc.updateProject).not.toHaveBeenCalled();
+    expect(ipc.setMediaDestination).not.toHaveBeenCalled();
     expect((screen.getByRole("button", { name: "Save repository" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
@@ -103,7 +104,7 @@ describe("the project's repository card", () => {
 
     await userEvent.clear(screen.getByLabelText("Remote Oxen repository"));
     await userEvent.click(screen.getByRole("button", { name: "Save repository" }));
-    await waitFor(() => expect(ipc.updateProject).toHaveBeenCalledWith("/work/app", "app", "", "", null));
+    await waitFor(() => expect(ipc.setMediaDestination).toHaveBeenCalledWith("/work/app", null));
   });
 
   it("threads the remote through the other project edits untouched", async () => {

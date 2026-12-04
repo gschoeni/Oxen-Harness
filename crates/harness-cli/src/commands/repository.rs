@@ -155,7 +155,6 @@ async fn show(destination: &Destination, api: Option<&harness_media::MediaApi>, 
 fn source_label(source: DestinationSource) -> &'static str {
     match source {
         DestinationSource::Project => "picked for this project",
-        DestinationSource::ProjectRemote => "the project's remote repository",
         DestinationSource::Global => "the global default in settings",
         DestinationSource::HubDefault => "the hub's default",
     }

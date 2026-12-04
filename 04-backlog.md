@@ -60,6 +60,8 @@ Found in the pre-release review, judged not release-blocking:
 - **Media:** fractional durations round silently (and range-check after
   rounding); a file given both as a chip and as a project path uploads
   twice (label paths aren't canonicalized).
-- **Repository naming:** the project page's "Repository" card (`remote_repo`)
-  and Settings → Connection's "Project repository" (`media_repo`, which wins)
-  are two settings with one name. Decide whether to merge them.
+- ~~**Repository naming:**~~ ✅ merged (2026-12-04): one project repository
+  setting (`project.json` `remote_repo`), edited from the project page, the
+  hub-checked Settings → Connection section, the gallery's "Saving to",
+  `/repository`, and `oxen-harness project set-repo`; old `media_repo` values
+  are read as a fallback and never written.

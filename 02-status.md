@@ -1,9 +1,19 @@
 # Project Status & Roadmap
 
 **Purpose:** Where we are, what's next, what's done. Pull this in for any working session.
-**Updated:** 2026-07-24
+**Updated:** 2026-12-04
 
 ---
+
+## One project repository setting — 2026-12-04
+
+The two project repository settings — the project page's "Repository" card
+and Settings → Connection's "Project repository" — are one setting:
+`project.json` `remote_repo`. Old `media_repo` values are read as a fallback
+and never written; resolution is project repository → global default → the
+hub's own, and every editor (project page, Settings, Gallery, `/repository`,
+`project set-repo`) saves through the hub-checked path. See
+`03-decisions.md`.
 
 ## Hub billing parity — 2026-11-30
 

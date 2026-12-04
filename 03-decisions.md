@@ -1843,3 +1843,26 @@ tier it billed. Three harness changes follow:
   whole table in RAM and swapped a 36 GB laptop in 15 s. Weights placed by
   hand without a sidecar get these facts from the catalog entry that owns
   their store id.
+
+## One project repository setting (2026-12-04)
+
+**Decision:** the two project repository settings — the project page's
+"Repository" card (`remote_repo`) and Settings → Connection's "Project
+repository" (`media_repo`, which used to win) — are one setting: `project.json`
+`remote_repo`, the field name the CLI (`project set-repo`) and the agent's
+system prompt already used. `media_repo` is dropped from the struct; old
+project files that carry it are read as a fallback (the merged value), and it
+is never written again. Resolution collapses to project `remote_repo` →
+global `media.json` `hub_repo` → the hub's default; `DestinationSource` loses
+its `ProjectRemote` variant, and the picker's "Saving to" names which of the
+remaining two decided.
+
+**Why one field, not two:** both were `namespace/name` on the hub, both meant
+"where this project's assets live", and the old precedence made the
+media-specific one silently win over the one the user set on the project
+page — the exact confusion the release review flagged. The merged setting
+keeps the richer write path: every editor (project page, Settings section,
+Gallery, `/repository`, `project set-repo`) goes through
+`media::choose_destination`, so a picked repository is hub-checked (or
+created on first use) before it lands, and the project page's card now uses
+the same checked path instead of writing the field raw.

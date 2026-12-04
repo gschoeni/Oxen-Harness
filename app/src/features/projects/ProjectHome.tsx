@@ -1,7 +1,7 @@
 import { FormEvent, useEffect, useState } from "react";
 import { ArrowLeft, Check, ExternalLink, FileImage, FileText, FolderOpen, GitBranch, KeyRound, MessageSquare, Paperclip, Pencil, Plus, Send, Trash2, X } from "lucide-react";
 import { Button, IconButton, Modal } from "../../components/ui";
-import { addProjectContext, getConnection, openExternal, pickProjectContext, removeProjectContext, updateProject } from "../../lib/ipc";
+import { addProjectContext, getConnection, listProjects, openExternal, pickProjectContext, removeProjectContext, setMediaDestination, updateProject } from "../../lib/ipc";
 import { useStore } from "../../lib/store";
 import { isComposingKey, PROMPT_INPUT_PROPS } from "../../lib/promptInput";
 import type { Project, ProjectContext, StartupModelChoice } from "../../lib/types";
@@ -216,8 +216,13 @@ export function ProjectHome({
           <RepositoryCard
             project={project}
             onSave={async (remoteRepo) => {
+              // The hub-checked path, the same one the gallery picker, the
+              // Settings section, and `/repository` use: a picked repository
+              // is verified (or created on first use) before it is saved.
+              await setMediaDestination(project.path, remoteRepo);
+              const refreshed = await listProjects();
               await onProjectChanged(
-                await updateProject(project.path, project.name, project.description, project.instructions, remoteRepo),
+                refreshed.find((p) => p.path === project.path) ?? project,
               );
             }}
           />
@@ -275,10 +280,11 @@ export function ProjectHome({
   );
 }
 
-/** The project's remote Oxen repository: `namespace/name` on the hub. The
- *  same setting the agent's `create_repository` tool fills in and
- *  `oxen-harness project set-repo` edits — one field, saved on Enter or
- *  the check, cleared by emptying it. */
+/** The project's repository on the hub: `namespace/name`. One setting, the
+ *  same one the gallery's "Saving to", Settings → Connection, and
+ *  `/repository` switch — saved here through the hub-checked path, so a
+ *  picked repository is verified (or created on first use) before it lands.
+ *  Saved on Enter or the check, cleared by emptying it. */
 function RepositoryCard({
   project,
   onSave,
