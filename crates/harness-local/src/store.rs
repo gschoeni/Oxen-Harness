@@ -167,23 +167,22 @@ impl ModelStore {
         let Ok(entries) = std::fs::read_dir(&self.dir) else {
             return Vec::new();
         };
-        let mut out: Vec<(String, u64)> = entries
-            .flatten()
-            .filter_map(|e| {
-                let path = e.path();
-                let name = path.file_name()?.to_str()?;
-                let id = partial_owner(name)?;
-                Some((id.to_string(), e.metadata().ok()?.len()))
-            })
-            .fold(Vec::new(), |mut acc: Vec<(String, u64)>, (id, bytes)| {
-                match acc.iter_mut().find(|(seen, _)| *seen == id) {
-                    Some((_, total)) => *total += bytes,
-                    None => acc.push((id, bytes)),
-                }
-                acc
-            });
-        out.sort();
-        out
+        // A split download can leave several partial files for one model.
+        let mut by_model = std::collections::BTreeMap::<String, u64>::new();
+        for e in entries.flatten() {
+            let path = e.path();
+            let Some(id) = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .and_then(partial_owner)
+            else {
+                continue;
+            };
+            if let Ok(meta) = e.metadata() {
+                *by_model.entry(id.to_string()).or_default() += meta.len();
+            }
+        }
+        by_model.into_iter().collect()
     }
 
     /// The model's native (training) context window in tokens, or 0 if unknown.
