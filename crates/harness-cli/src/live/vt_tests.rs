@@ -901,3 +901,66 @@ fn a_closed_tool_card_leaves_no_void_under_the_spinner() {
         "no void once anchored again:\n{screen_text}"
     );
 }
+
+/// The background-task readout sits one blank row below the meters, and the
+/// layout holds while the conversation streams, the readout animates, and
+/// the tasks start and finish: content is never painted over, the spacer
+/// never doubles, and it leaves with the readout.
+#[test]
+fn the_task_readout_breathes_below_the_meters_through_streaming_and_changes() {
+    let (mut live, handle) = capture_live(60, 16);
+    let paused = Arc::new(AtomicBool::new(false));
+    live.set_meters(crate::turn::MeterFacts {
+        model: "spacing-model".to_string(),
+        window: 200_000,
+        context_tokens: 1_000,
+        prompt_tokens: 1_000,
+        completion_tokens: 0,
+        ledger: None,
+        prior: crate::spend::Tokens::default(),
+        last_speed: None,
+        savings: None,
+    });
+    live.render();
+    let rows_of = |handle| rows_text(&screen(handle, 60, 16, ""));
+    let meters_only = rows_of(&handle);
+    let divider = |rows: &[String]| {
+        rows.iter()
+            .position(|r| r.starts_with("──"))
+            .unwrap_or_else(|| panic!("divider missing:\n{}", rows.join("\n")))
+    };
+    // No tasks: the meters sit right on the divider.
+    let d = divider(&meters_only);
+    assert!(!meters_only[d - 1].is_empty(), "{}", meters_only.join("\n"));
+
+    live.begin_turn(&[]);
+    for n in 0..12 {
+        live.set_task_lines(vec![format!("  ⚙ sweep · {n}s")]);
+        live.request_paint();
+        live.flush_paint();
+        live.tick_spinner();
+        live.on_event(&token(&format!("reply line {n}\n")), &paused);
+        let rows = rows_of(&handle);
+        let d = divider(&rows);
+        let all = rows.join("\n");
+        assert_eq!(rows[d - 1].trim(), format!("⚙ sweep · {n}s"), "{all}");
+        assert_eq!(rows[d - 2], "", "one blank row above the readout:\n{all}");
+        assert!(!rows[d - 3].is_empty(), "only one blank row:\n{all}");
+        assert!(
+            rows.iter().any(|r| r == &format!("reply line {n}")),
+            "the newest reply line stays visible above the chrome:\n{all}"
+        );
+    }
+
+    // The tasks finish: readout and spacer go together.
+    live.set_task_lines(Vec::new());
+    live.request_paint();
+    live.flush_paint();
+    live.on_event(&token("after\n"), &paused);
+    let rows = rows_of(&handle);
+    let d = divider(&rows);
+    let all = rows.join("\n");
+    assert!(!rows[d - 1].is_empty(), "no stranded blank row:\n{all}");
+    assert!(!all.contains("sweep"), "{all}");
+    assert!(rows.iter().any(|r| r == "after"), "{all}");
+}

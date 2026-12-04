@@ -567,7 +567,13 @@ impl Live {
             return false;
         }
         let mut lines = self.meter_lines.clone();
-        lines.extend(self.status_extra.iter().cloned());
+        // A blank row sets the task readout apart from the meters. It belongs
+        // to the readout, so it comes and goes with it and never strands an
+        // empty row under the meters when nothing is running.
+        if !self.status_extra.is_empty() {
+            lines.push(String::new());
+            lines.extend(self.status_extra.iter().cloned());
+        }
         if lines == self.status_lines {
             return false;
         }
@@ -1127,6 +1133,10 @@ mod tests {
         assert!(!l.set_task_lines(vec!["  ⚙ sweep".into()]));
         l.set_meters(facts());
         assert_eq!(l.status_lines.last().map(String::as_str), Some("  ⚙ sweep"));
+        // One blank row sets the readout apart from the meters.
+        let n = l.status_lines.len();
+        assert_eq!(l.status_lines[n - 2], "", "{:?}", l.status_lines);
+        assert!(!l.status_lines[n - 3].is_empty(), "{:?}", l.status_lines);
         // An animation frame re-joins without re-pricing, and an unchanged
         // frame asks for no repaint.
         assert!(l.set_task_lines(vec!["  ⚙ sweep · 2s".into()]));
@@ -1138,6 +1148,14 @@ mod tests {
             Some("  ⚙ sweep · 2s")
         );
         assert!(l.status_lines[0].contains("5.0k"), "{:?}", l.status_lines);
+        assert_eq!(l.status_lines[l.status_lines.len() - 2], "");
+        // When the tasks finish, the spacer goes with them.
+        assert!(l.set_task_lines(Vec::new()));
+        assert!(
+            l.status_lines.iter().all(|line| !line.is_empty()),
+            "{:?}",
+            l.status_lines
+        );
     }
     use crossterm::event::KeyCode;
 
