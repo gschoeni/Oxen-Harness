@@ -414,7 +414,6 @@ function sweepCached(s: AppState, threads: Record<string, Item[]>): Partial<AppS
     streamingTool: keep(s.streamingTool),
     streamingCanvas: keep(s.streamingCanvas),
     liveTokens: keep(s.liveTokens),
-    sessionUsage: keep(s.sessionUsage),
     treeUsage: keep(s.treeUsage),
     speed: keep(s.speed),
     compression: keep(s.compression),
@@ -552,11 +551,11 @@ interface AppState {
    *  the usage meter tick up live before the authoritative count lands at turn
    *  end. Reset to 0 when that turn's `agent://usage` arrives. */
   liveTokens: Record<string, number>;
-  /** Cumulative input/output tokens for pricing the active session. */
-  sessionUsage: Record<string, { prompt: number; completion: number }>;
   /** What a chat has spent so far with its subagents included, priced per
    *  model from the store — refreshed (debounced) as lanes spend, so the
-   *  meter tracks the real running bill while a fleet works. */
+   *  meter tracks the real running bill while a fleet works. The only source
+   *  of a chat's price: a call still in flight has none until its reply says
+   *  how much of the prompt was a cache hit. */
   treeUsage: Record<string, TreeUsage>;
   /** Re-read a chat's tree spend; coalesces bursts of lane activity. */
   refreshTreeUsage: (session: string) => void;
@@ -1529,7 +1528,6 @@ export const useStore = create<AppState>((rawSet, get) => {
     infos: {},
     threads: {},
     liveTokens: {},
-    sessionUsage: {},
     treeUsage: {},
     speed: {},
     compression: {},
@@ -1743,7 +1741,6 @@ export const useStore = create<AppState>((rawSet, get) => {
           streamingTool: drop(s.streamingTool),
           streamingCanvas: drop(s.streamingCanvas),
           liveTokens: drop(s.liveTokens),
-          sessionUsage: drop(s.sessionUsage),
           treeUsage: drop(s.treeUsage),
           speed: drop(s.speed),
           compression: drop(s.compression),
@@ -2593,10 +2590,6 @@ export const useStore = create<AppState>((rawSet, get) => {
           // This event carries the exact count up to the current model call, so
           // drop the live streaming estimate to avoid double-counting.
           liveTokens: { ...s.liveTokens, [e.session]: 0 },
-          sessionUsage: {
-            ...s.sessionUsage,
-            [e.session]: { prompt: e.prompt_tokens_used, completion: e.completion_tokens_used },
-          },
         };
       });
     },

@@ -31,7 +31,6 @@ export function resetAll() {
     threads: {},
     downloads: {},
     downloadsRev: 0,
-    sessionUsage: {},
     speed: {},
     compression: {},
     runStatus: {},

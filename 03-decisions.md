@@ -1866,3 +1866,22 @@ Gallery, `/repository`, `project set-repo`) goes through
 `media::choose_destination`, so a picked repository is hub-checked (or
 created on first use) before it lands, and the project page's card now uses
 the same checked path instead of writing the field raw.
+
+## The price meter counts settled calls only (2026-12-05)
+
+**Decision:** both chat meters (the CLI trailer and the desktop
+`TokenMeter`) take their dollar figure from the usage ledger alone, which
+holds settled calls with their cache-read and cache-write split. A call in
+flight still adds its prompt to the token count the moment it is sent, but
+not to the price. The desktop's `session_cost` fallback, which priced the
+chat's own counters before the ledger read landed, is gone. And the chat
+meter's ledger read (`session_tree_usage`) fails when the price catalog
+can't be fetched, so the store keeps the last figure instead of blanking it.
+
+**Why:** only the provider's reply says how much of a prompt was a cache
+hit. The CLI priced the in-flight prompt at the full input rate, which on a
+model with a cache discount overshoots badly: a 199k-token Gemini 4 Neon
+request (98.8% cached at 5% of the input rate) showed +$0.60 at send and
+settled at +$0.06, so the meter rose and fell on every call. A price that
+only ever counts billed calls never goes down. The token count can still
+move at send, because those tokens are certain.

@@ -173,6 +173,20 @@ describe("store: sessions", () => {
     );
   });
 
+  it("a failed bill read keeps the chat's last price instead of blanking it", async () => {
+    vi.useFakeTimers();
+    try {
+      useStore.setState({ treeUsage: { s1: { tokens: 1050, cost: 4.2, unpriced: false } } });
+      ipc.sessionTreeUsage.mockRejectedValueOnce("fetching model prices for chat s1: offline");
+      useStore.getState().refreshTreeUsage("s1");
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(ipc.sessionTreeUsage).toHaveBeenCalledWith("s1");
+      expect(useStore.getState().treeUsage.s1).toEqual({ tokens: 1050, cost: 4.2, unpriced: false });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("switching to a chat the backend reports mid-turn keeps its live thread and marks it running", async () => {
     // A background chat that streamed a thread, whose turn this client no
     // longer holds a promise for (it finished a delivery turn out of sight,

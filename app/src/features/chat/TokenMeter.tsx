@@ -4,10 +4,8 @@
 // surfacing, in the TUI meter's reading order, how full the context window is,
 // what the chat has cost, and how fast the model is going.
 
-import { useEffect, useState } from "react";
 import { advancedSettingsEnabled } from "../../lib/features";
 import { compactTokens, formatUsd } from "../../lib/format";
-import { sessionCost } from "../../lib/ipc";
 import { useStore } from "../../lib/store";
 import type { CompressionMode } from "../../lib/types";
 import { SpeedMeter } from "./SpeedMeter";
@@ -33,24 +31,13 @@ export function TokenMeter() {
   // `advanced_settings` flag with the composer's compression picker: without
   // that quick switch it is a number the user can't act on from the chat.
   const mode = useStore((s) => s.session?.compression_mode ?? "off");
-  const model = useStore((s) => s.session?.model ?? "");
   const sessionId = useStore((s) => s.session?.session_id ?? "");
-  const pricedUsage = useStore((s) => (sessionId ? s.sessionUsage[sessionId] : undefined));
-  // The chat's tree spend (subagents included) once the store has read it;
-  // until then the parent's own figures stand in.
+  // The chat's tree spend (subagents included), priced from settled calls in
+  // the ledger. No price shows until the store has read it: a call in flight
+  // can't be priced until its reply reports the cache hits, and a full-rate
+  // guess would read high, then fall once the call settled.
   const tree = useStore((s) => (sessionId ? s.treeUsage[sessionId] : undefined));
-  const [ownCost, setOwnCost] = useState<number | null>(null);
-
-  useEffect(() => {
-    let active = true;
-    if (!model || !pricedUsage || tree) { setOwnCost(null); return; }
-    sessionCost(model, pricedUsage.prompt, pricedUsage.completion)
-      .then((next) => active && setOwnCost(next))
-      .catch(() => active && setOwnCost(null));
-    return () => { active = false; };
-  }, [model, pricedUsage?.prompt, pricedUsage?.completion, tree]);
-
-  const cost = tree ? tree.cost : ownCost;
+  const cost = tree?.cost ?? null;
   const tokensUsed = Math.max(baseUsed, tree?.tokens ?? 0) + live;
   const contextTokens = baseContext + live;
   const pct = contextWindow > 0 ? Math.min(100, (contextTokens / contextWindow) * 100) : 0;

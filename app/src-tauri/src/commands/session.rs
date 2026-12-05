@@ -296,6 +296,10 @@ pub(crate) async fn model_usage_breakdown(date: Option<String>) -> Result<UsageB
 /// (every lane beneath it, at every depth) summed per model and priced with
 /// the catalog, so the meter can show the real running bill while a fleet
 /// works — and the user can stop it when it climbs.
+///
+/// The meter re-reads this on every model call, so a catalog fetch that
+/// fails is an error, not an unpriced bill: the meter keeps its last figure
+/// instead of blanking (or dropping to the media spend) for one refresh.
 #[tauri::command]
 pub(crate) async fn session_tree_usage(session: String) -> Result<UsageBreakdown, String> {
     let store = open_history_store()?;
@@ -307,7 +311,13 @@ pub(crate) async fn session_tree_usage(session: String) -> Result<UsageBreakdown
         tree.iter()
             .map(|m| (m.id.as_str(), std::path::Path::new(&m.workspace))),
     );
-    Ok(with_media_spend(price_usage(usage).await, media))
+    let pricing = pricing_catalog()
+        .await
+        .map_err(|e| format!("fetching model prices for chat {session}: {e}"))?;
+    Ok(with_media_spend(
+        price_usage_with_catalog(usage, Some(&pricing)),
+        media,
+    ))
 }
 
 /// Add a chat's media generations to its token bill: one row per media
@@ -345,26 +355,6 @@ fn sort_most_spent_first(rows: &mut [ModelUsageRow]) {
     });
 }
 
-#[tauri::command]
-pub(crate) async fn session_cost(
-    model: String,
-    prompt_tokens: usize,
-    completion_tokens: usize,
-) -> Result<Option<f64>, String> {
-    let connection = harness_runtime::connection::load();
-    let base_url = harness_runtime::connection::effective_base_url(&connection);
-    let token = harness_runtime::connection::effective_api_key(&base_url);
-    let pricing = harness_local::source::oxen_model_pricing_catalog_at(
-        &base_url,
-        (!token.trim().is_empty()).then_some(token.as_str()),
-    )
-    .await
-    .map_err(|e| e.to_string())?;
-    Ok(pricing
-        .get(&model)
-        .map(|p| p.cost_of(prompt_tokens, completion_tokens)))
-}
-
 /// One day in the yearly token-activity grid.
 #[derive(Serialize)]
 pub(crate) struct DailyUsageRow {
@@ -391,16 +381,24 @@ pub(crate) async fn daily_usage(year: i32) -> Result<Vec<DailyUsageRow>, String>
         })
 }
 
-async fn price_usage(usage: Vec<ModelUsage>) -> UsageBreakdown {
+/// The saved connection's model catalog, as per-token rates by billing key.
+async fn pricing_catalog(
+) -> Result<HashMap<String, harness_local::source::ModelPricing>, harness_local::LocalError> {
     let connection = harness_runtime::connection::load();
     let base_url = harness_runtime::connection::effective_base_url(&connection);
     let token = harness_runtime::connection::effective_api_key(&base_url);
-    let pricing = harness_local::source::oxen_model_pricing_catalog_at(
+    harness_local::source::oxen_model_pricing_catalog_at(
         &base_url,
         (!token.trim().is_empty()).then_some(token.as_str()),
     )
     .await
-    .ok();
+}
+
+/// Price `usage` for the all-time and per-day views, where a catalog out of
+/// reach leaves the usage unpriced (`total_cost_usd: None`) rather than
+/// failing the whole page.
+async fn price_usage(usage: Vec<ModelUsage>) -> UsageBreakdown {
+    let pricing = pricing_catalog().await.ok();
     price_usage_with_catalog(usage, pricing.as_ref())
 }
 

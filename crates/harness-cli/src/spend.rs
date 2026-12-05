@@ -55,20 +55,24 @@ impl Ledger {
         })
     }
 
-    /// The session tree's spend plus `in_flight` — the root's call in
-    /// progress on `model`, which the ledger only sees once it settles —
-    /// priced with whatever rates are cached.
-    pub(crate) fn spend(&self, model: &str, in_flight: Tokens) -> Result<Spend, HistoryError> {
-        let mut rows = self.store.usage_for_tree_by_model(&self.session)?;
-        if in_flight.total() > 0 {
-            rows.push(in_flight.as_row(model));
-        }
+    /// The session tree's spend, priced with whatever rates are cached, plus
+    /// the tokens of `in_flight`: the root's call in progress, which the
+    /// ledger only sees once it settles. Those count toward the tokens but
+    /// not the dollars. Most of a prompt is re-sent history the provider
+    /// bills at its cache-hit rate, and only the reply says how much, so
+    /// pricing the call at send time at the full input rate overshoots (20×
+    /// on Gemini) and the figure would fall back once it settled.
+    pub(crate) fn spend(&self, in_flight: Tokens) -> Result<Spend, HistoryError> {
+        let rows = self.store.usage_for_tree_by_model(&self.session)?;
         let tree = self.store.session_tree(&self.session)?;
         let media = harness_runtime::media::tree_spend(
             tree.iter()
                 .map(|m| (m.id.as_str(), std::path::Path::new(&m.workspace))),
         );
-        Ok(price_rows(&rows).with_media(media.iter().map(|m| m.cost_usd).sum()))
+        let mut spend = price_rows(&rows).with_media(media.iter().map(|m| m.cost_usd).sum());
+        spend.prompt_tokens += in_flight.prompt;
+        spend.completion_tokens += in_flight.completion;
+        Ok(spend)
     }
 
     /// Leave a read failure where a developer will find it — once.
@@ -94,10 +98,6 @@ pub(crate) struct Tokens {
 impl Tokens {
     pub(crate) fn new(prompt: usize, completion: usize) -> Self {
         Self { prompt, completion }
-    }
-
-    pub(crate) fn total(self) -> usize {
-        self.prompt + self.completion
     }
 
     pub(crate) fn plus(self, other: Tokens) -> Tokens {
@@ -510,9 +510,7 @@ mod tests {
         crate::pricing::seed_for_test("ledger-lane-model", rates("small"));
 
         let ledger = Ledger::new(store.clone(), root.clone());
-        let spend = ledger
-            .spend("ledger-root-model", Tokens::default())
-            .unwrap();
+        let spend = ledger.spend(Tokens::default()).unwrap();
         // Tokens: root + both lanes; dollars: 0.27 + 0.11 + 0.11.
         assert_eq!(spend.prompt_tokens, 240_000);
         assert_eq!(spend.completion_tokens, 20_000);
@@ -521,18 +519,65 @@ mod tests {
         assert_eq!(ledger.root_usage().unwrap(), Tokens::new(40_000, 10_000));
 
         // A call of the root's in flight (sent, not yet settled in the ledger)
-        // rides on top, priced at the root's rate: +20k in = +$0.06.
-        let climbing = ledger
-            .spend("ledger-root-model", Tokens::new(20_000, 0))
-            .unwrap();
+        // counts toward the tokens, but not the dollars: what it costs
+        // depends on the cache hits only the provider's reply reports.
+        let climbing = ledger.spend(Tokens::new(20_000, 0)).unwrap();
         assert_eq!(climbing.prompt_tokens, 260_000);
-        assert_eq!(climbing.price.label().as_deref(), Some("$0.55"));
+        assert_eq!(climbing.price.label().as_deref(), Some("$0.49"));
 
         // A lane's own ledger sees only its subtree, so a watched lane can be
         // priced on its own too.
-        let lane_spend = Ledger::new(store, lane)
-            .spend("ledger-lane-model", Tokens::default())
-            .unwrap();
+        let lane_spend = Ledger::new(store, lane).spend(Tokens::default()).unwrap();
         assert_eq!(lane_spend.prompt_tokens, 200_000);
+    }
+
+    #[test]
+    fn settling_a_cached_call_never_lowers_the_price() {
+        // Gemini-shaped rates: cache hits bill at 5% of the input rate.
+        let store = Arc::new(HistoryStore::open_in_memory().unwrap());
+        let root = store.create_session(&SessionMeta::default()).unwrap();
+        crate::pricing::seed_for_test(
+            "ledger-cached-model",
+            Some(ModelPricing {
+                input_cost_per_token: 0.000_003,
+                output_cost_per_token: 0.000_015,
+                cached_input_cost_per_token: Some(0.000_000_15),
+            }),
+        );
+        let ledger = Ledger::new(store.clone(), root.clone());
+        let usd = |spend: Spend| match spend.price {
+            Price::Priced(usd) => usd,
+            other => panic!("expected a full price, got {other:?}"),
+        };
+        let settled = usd(ledger.spend(Tokens::default()).unwrap());
+
+        // Sent: a 199k-token prompt, almost all of it re-sent history.
+        let sent = ledger.spend(Tokens::new(199_546, 0)).unwrap();
+        assert_eq!(sent.prompt_tokens, 199_546);
+        let sent = usd(sent);
+
+        // Settled: the reply reports 197k of those tokens read from cache.
+        store
+            .record_model_usage_detailed(
+                "ledger-cached-model",
+                "oxen_cloud",
+                199_546,
+                1_445,
+                &UsageDetail {
+                    session_id: &root,
+                    kind: "turn",
+                    cached_prompt_tokens: 197_100,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let after = usd(ledger.spend(Tokens::default()).unwrap());
+
+        assert!(
+            settled <= sent && sent <= after,
+            "{settled} → {sent} → {after}"
+        );
+        // ~$0.0073 uncached + ~$0.0296 cached + ~$0.0217 out.
+        assert!((after - 0.058_578).abs() < 1e-6, "{after}");
     }
 }

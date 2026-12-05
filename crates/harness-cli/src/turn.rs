@@ -469,10 +469,11 @@ impl MeterFacts {
         )
     }
 
-    /// What the session has spent: the ledger's tree total plus the root's
-    /// call in flight — the live counters' lead over the root's settled
-    /// rows — so the figure counts every lane and still moves the moment a
-    /// request is sent. Without a ledger, the root's own counters.
+    /// What the session has spent: the ledger's tree total, with the root's
+    /// call in flight (the live counters' lead over the root's settled rows)
+    /// in the token count, so it counts every lane and the tokens still move
+    /// the moment a request is sent. Without a ledger, the root's own
+    /// counters.
     fn spend(&self) -> Spend {
         let live = Tokens::new(self.prompt_tokens, self.completion_tokens);
         let Some(ledger) = &self.ledger else {
@@ -480,7 +481,7 @@ impl MeterFacts {
         };
         let priced = ledger
             .root_usage()
-            .and_then(|root| ledger.spend(&self.model, live.plus(self.prior).minus(root)));
+            .and_then(|root| ledger.spend(live.plus(self.prior).minus(root)));
         match priced {
             Ok(spend) => spend,
             // The ledger is the meter's better source, not its only one: the
@@ -1076,10 +1077,11 @@ mod tests {
         };
 
         // Before the first call lands in the ledger, the root's own counters
-        // are the whole figure (the call in flight, priced at its rate).
+        // are the token count, but a call in flight has no price yet: only
+        // its reply says how much of the prompt was a cache hit.
         let early = facts.lines(&ui);
         assert!(early[1].contains("50.0k tokens used"), "{early:?}");
-        assert!(early[1].contains("$0.27"), "{early:?}");
+        assert!(!early[1].contains("$0."), "{early:?}");
 
         // Once the ledger has the root's call and a lane's, the tree is
         // what's reported: 50k + 105k tokens, $0.27 + $0.11.
@@ -1098,12 +1100,13 @@ mod tests {
         assert!(tree[0].contains("50.0k / 200.0k"), "{tree:?}");
 
         // The root sends its next request: the agent counts the prompt at
-        // once, the ledger only when the reply settles. The meter climbs by
-        // the lead (+20k in = +$0.06) instead of waiting for the call.
+        // once, the ledger only when the reply settles. The tokens climb by
+        // the lead at once; the price waits for the settled call, so it
+        // never shows a full-rate guess that a cache hit then takes back.
         facts.prompt_tokens = 60_000;
         let climbing = facts.lines(&ui);
         assert!(climbing[1].contains("175.0k tokens used"), "{climbing:?}");
-        assert!(climbing[1].contains("$0.44"), "{climbing:?}");
+        assert!(climbing[1].contains("$0.38"), "{climbing:?}");
 
         // A resumed session: the root's rows predate this run's counters.
         // What they held when the meters were armed is history, not a call

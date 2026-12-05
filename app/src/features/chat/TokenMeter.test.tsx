@@ -21,26 +21,20 @@ const session = (compression_mode: "off" | "audit" | "on") =>
   });
 
 describe("TokenMeter compression indicator", () => {
-  it("shows the current session's estimated cost", async () => {
-    ipc.sessionCost.mockResolvedValueOnce(0.0123);
+  it("shows no price until the ledger has priced the chat", () => {
+    // A call in flight can't be priced before its reply reports the cache
+    // hits; a full-rate guess would read high, then fall once it settled.
     session("off");
-    useStore.setState({ sessionUsage: { s1: { prompt: 1000, completion: 200 } } });
     render(<TokenMeter />);
-    expect(await screen.findByText("$0.01")).toBeInTheDocument();
-    expect(ipc.sessionCost).toHaveBeenCalledWith("claude-opus-4-8", 1000, 200);
+    expect(document.querySelector(".token-meter-cost")).toBeNull();
   });
 
   it("shows the chat's tree spend, subagents included, once the store has it", async () => {
-    ipc.sessionCost.mockClear();
     session("off");
-    useStore.setState({
-      sessionUsage: { s1: { prompt: 1000, completion: 200 } },
-      treeUsage: { s1: { tokens: 250_000, cost: 0.62, unpriced: false } },
-    });
+    useStore.setState({ treeUsage: { s1: { tokens: 250_000, cost: 0.62, unpriced: false } } });
     render(<TokenMeter />);
     expect(await screen.findByText("$0.62")).toBeInTheDocument();
     expect(document.querySelector(".token-meter-used")).toHaveTextContent("250,000 tokens used");
-    expect(ipc.sessionCost).not.toHaveBeenCalled();
   });
 
   it("re-reads the tree spend as lanes spend, once per burst", async () => {
@@ -72,7 +66,7 @@ describe("TokenMeter compression indicator", () => {
   it("reads context, then tokens used and cost, then speed — like the TUI", async () => {
     useStore.setState({
       session: { ...ipc.sampleSession, session_id: "s1", tokens_used: 1200, context_tokens: 140_000, context_window: 200_000, compression_mode: "off" },
-      sessionUsage: { s1: { prompt: 1000, completion: 200 } },
+      treeUsage: { s1: { tokens: 1200, cost: 0.01, unpriced: false } },
     });
     const { container } = render(<TokenMeter />);
     await waitFor(() => expect(container.querySelector(".token-meter-cost")).not.toBeNull());
