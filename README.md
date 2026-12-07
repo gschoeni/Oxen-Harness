@@ -471,9 +471,11 @@ sweep — it runs `sleep 1200 && ./status.sh`, which is scheduled as a
 **check-in**: the turn ends at once, the prompt is yours, and the line
 above it counts down (`⏰ check-in in 14m · ./status.sh`). When it fires, or
 any background command finishes while you're idle, the agent wakes on its
-own to act on the result, with your half-typed message left in place. A
-dozen wake-ups in a row with no message from you, and further results wait
-for you instead. `/tasks` lists background commands, `/tasks watch <n>`
+own to act on the result, with your half-typed message left in place. It
+keeps doing that for as long as the work goes on, so a run can be watched
+overnight. Only a tight loop pauses it: a dozen wake-ups back to back with
+no wait between them, and further results wait for your next message.
+`/tasks` lists background commands, `/tasks watch <n>`
 follows one's output live (Ctrl-C detaches; it keeps running), and
 `/tasks kill <n>` stops it.
 

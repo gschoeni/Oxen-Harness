@@ -8,6 +8,7 @@
 use std::cell::RefCell;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use harness_agent::Agent;
@@ -199,11 +200,44 @@ pub(crate) async fn run_classic_repl(
     Ok(())
 }
 
-/// How many times in a row the agent is woken by background results with no
-/// message from the user in between. A model that keeps scheduling check-ins
-/// would otherwise run (and bill) unattended forever; past this, results
-/// wait for the user's next message, and the readout says so.
-const AUTO_WAKE_LIMIT: u32 = 12;
+/// A wake-up after less idle time than this came with no real wait behind it.
+/// Scheduled check-ins sleep at least 20 seconds, so they never count.
+const SPIN_IDLE: Duration = Duration::from_secs(10);
+
+/// How many wake-ups with no wait between them pause automatic delivery.
+const SPIN_LIMIT: u32 = 12;
+
+/// Stops background results from waking the agent in a tight loop.
+///
+/// It judges the pace of the wake-ups, never their number: an agent that
+/// checks a training run every twenty minutes all night is doing its job,
+/// however often it wakes. A model whose background commands end at once and
+/// wake it again burns a turn every few seconds, and nobody is there to see
+/// it. Only that pattern pauses delivery, until the user's next message.
+#[derive(Default)]
+struct WakeGuard {
+    back_to_back: u32,
+}
+
+impl WakeGuard {
+    /// Whether background results may still wake the agent.
+    fn armed(&self) -> bool {
+        self.back_to_back < SPIN_LIMIT
+    }
+
+    /// Record a wake-up that came after `idle` at the prompt.
+    fn on_wake(&mut self, idle: Duration) {
+        if idle < SPIN_IDLE {
+            self.back_to_back += 1;
+        } else {
+            self.back_to_back = 0;
+        }
+    }
+
+    fn on_user_message(&mut self) {
+        self.back_to_back = 0;
+    }
+}
 
 /// The interactive REPL for a live terminal: a bordered, bottom-pinned box
 /// composer (multi-line, history, queue) for both idle input and in-turn
@@ -226,15 +260,14 @@ pub(crate) async fn run_box_repl(
     } else {
         String::new()
     };
-    // Wake-ups since the user last sent something (see `AUTO_WAKE_LIMIT`).
-    let mut auto_wakes: u32 = 0;
+    let mut wake_guard = WakeGuard::default();
     loop {
-        if auto_wakes == AUTO_WAKE_LIMIT {
+        if !wake_guard.armed() {
             println!(
                 "  {}",
                 ui.dim(&format!(
-                    "⏸ the agent woke {AUTO_WAKE_LIMIT} times in a row for background results — \
-                     the next ones wait for your message"
+                    "⏸ background results woke the agent {SPIN_LIMIT} times back to back with \
+                     no wait between them — the next ones wait for your message"
                 )),
             );
         }
@@ -246,8 +279,16 @@ pub(crate) async fn run_box_repl(
             );
         }
         let meters = crate::turn::MeterFacts::of(agent);
-        let wake = auto_wakes < AUTO_WAKE_LIMIT;
-        let idle = live::read_idle(ui, &mut queue, &mut history, &seed, meters, wake).await?;
+        let idle_since = Instant::now();
+        let idle = live::read_idle(
+            ui,
+            &mut queue,
+            &mut history,
+            &seed,
+            meters,
+            wake_guard.armed(),
+        )
+        .await?;
         match idle {
             live::Idle::Exit => {
                 print!("{}", theme::death_screen(ui, &ctx.session()));
@@ -272,7 +313,7 @@ pub(crate) async fn run_box_repl(
                 continue;
             }
             live::Idle::Wake(draft) => {
-                auto_wakes += 1;
+                wake_guard.on_wake(idle_since.elapsed());
                 println!(
                     "\n  {}",
                     ui.brown("⏰ background work finished — waking the agent"),
@@ -293,7 +334,7 @@ pub(crate) async fn run_box_repl(
                 }
             }
             live::Idle::Submit(line) => {
-                auto_wakes = 0;
+                wake_guard.on_user_message();
                 let mut carryover = String::new();
                 let exit = handle_line(&line, agent, ui, &mut queue, &mut carryover, ctx).await?;
                 seed = carryover;
@@ -664,6 +705,46 @@ fn external_edit(draft: &str) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
+    use super::{WakeGuard, SPIN_IDLE, SPIN_LIMIT};
+    use std::time::Duration;
+
+    /// The overnight case: a monitor that waits between checks is never
+    /// paused, however many times it wakes.
+    #[test]
+    fn wakes_with_a_wait_between_them_never_pause() {
+        let mut guard = WakeGuard::default();
+        for _ in 0..SPIN_LIMIT * 20 {
+            guard.on_wake(Duration::from_secs(20));
+            assert!(guard.armed());
+        }
+    }
+
+    #[test]
+    fn back_to_back_wakes_pause_until_the_user_speaks() {
+        let mut guard = WakeGuard::default();
+        for _ in 0..SPIN_LIMIT - 1 {
+            guard.on_wake(Duration::ZERO);
+            assert!(guard.armed());
+        }
+        guard.on_wake(SPIN_IDLE - Duration::from_millis(1));
+        assert!(!guard.armed());
+        guard.on_user_message();
+        assert!(guard.armed());
+    }
+
+    #[test]
+    fn one_real_wait_clears_a_run_of_quick_wakes() {
+        let mut guard = WakeGuard::default();
+        for _ in 0..SPIN_LIMIT - 1 {
+            guard.on_wake(Duration::ZERO);
+        }
+        guard.on_wake(SPIN_IDLE);
+        for _ in 0..SPIN_LIMIT - 1 {
+            guard.on_wake(Duration::ZERO);
+        }
+        assert!(guard.armed());
+    }
+
     #[test]
     fn prompt_history_keeps_newlines_across_runs() {
         let dir = tempfile::tempdir().unwrap();
