@@ -85,6 +85,26 @@ pub fn tool_definition_chars(tools: &[serde_json::Value]) -> usize {
     tools.iter().map(|t| t.to_string().len()).sum()
 }
 
+/// The characters one message weighs in the prompt estimate.
+pub fn message_chars(m: &ChatMessage) -> usize {
+    let mut chars = m.role.len();
+    if let Some(c) = &m.content {
+        chars += c.budget_len();
+    }
+    if let Some(calls) = &m.tool_calls {
+        for c in calls {
+            chars += c.function.name.len() + c.function.arguments.len() + c.id.len();
+        }
+    }
+    if let Some(id) = &m.tool_call_id {
+        chars += id.len();
+    }
+    if let Some(name) = &m.name {
+        chars += name.len();
+    }
+    chars
+}
+
 /// [`estimate_prompt_tokens`] with the tool definitions' weight supplied as a
 /// precomputed character count (see [`tool_definition_chars`]). Same
 /// arithmetic; the two are interchangeable.
@@ -92,24 +112,7 @@ pub fn estimate_prompt_tokens_with_tool_chars(
     messages: &[ChatMessage],
     tool_chars: usize,
 ) -> usize {
-    let mut chars = 0usize;
-    for m in messages {
-        chars += m.role.len();
-        if let Some(c) = &m.content {
-            chars += c.budget_len();
-        }
-        if let Some(calls) = &m.tool_calls {
-            for c in calls {
-                chars += c.function.name.len() + c.function.arguments.len() + c.id.len();
-            }
-        }
-        if let Some(id) = &m.tool_call_id {
-            chars += id.len();
-        }
-        if let Some(name) = &m.name {
-            chars += name.len();
-        }
-    }
+    let mut chars: usize = messages.iter().map(message_chars).sum();
     chars += tool_chars;
 
     chars / CHARS_PER_TOKEN + messages.len() * PER_MESSAGE_OVERHEAD

@@ -243,6 +243,13 @@ pub struct AgentConfig {
     /// [`crate::cache`]). Defaults to `Auto`: marked only for model families
     /// known to honor `cache_control`, ignored harmlessly elsewhere.
     pub prompt_cache: crate::cache::PromptCacheMode,
+    /// How long the provider keeps a cached prompt prefix after the last
+    /// request that used it. A request sent after a longer silence is billed
+    /// in full whatever it holds, so compaction that would otherwise cost a
+    /// cache miss is free just then (see `Agent::fit_context`). Five minutes
+    /// is Anthropic's default lifetime, and about where Gemini's implicit
+    /// cache starts missing.
+    pub prompt_cache_ttl: std::time::Duration,
     /// Per-role model overrides (see [`ModelRoles`]). Unset roles use the
     /// session model — correct but expensive: a compaction summary re-reads a
     /// whole elided span, and a fleet lane greps, neither of which needs the
@@ -438,6 +445,7 @@ impl Default for AgentConfig {
             initial_attachments: Vec::new(),
             compression: CompressionMode::Off,
             prompt_cache: crate::cache::PromptCacheMode::default(),
+            prompt_cache_ttl: std::time::Duration::from_secs(300),
             roles: ModelRoles::default(),
             reasoning_effort: None,
             efforts: RoleEfforts::default(),

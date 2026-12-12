@@ -27,26 +27,50 @@ const KEEP_RECENT_TOOLS: usize = 2;
 /// …and the last few whole turns.
 const KEEP_RECENT_TURNS: usize = 3;
 
-/// When pruning has to run, it frees down to this percentage of the budget,
-/// not just to the line. Pruning exactly the overflow leaves the transcript
-/// at the limit, so the next tool round overflows again and stubs the next
-/// result — one rewrite of the cached prefix per round, each a full-price
-/// cache miss from that point on. The headroom buys several rounds per
-/// rewrite (omp's `COMPACTION_RECOVERY_BAND`).
-const PRUNE_RECOVERY_PERCENT: usize = 80;
+/// A compaction frees down to this percentage of its budget, not just to
+/// the line. Every compaction rewrites the prefix the provider has cached,
+/// so the request after it is billed in full: stopping at the line means
+/// the next tool round overflows and pays that again. Each rewrite costs
+/// what is kept and buys what was freed, so the band is the price of
+/// context growth; at 70% a session pays about 40% less for it than at 80%.
+const PRUNE_RECOVERY_PERCENT: usize = 70;
 
-/// At this percentage of the prompt budget, a compaction summary starts
+/// At this percentage of the budget compaction works to, a summary starts
 /// cooking speculatively in the background (see [`Agent::maybe_prefire`]) so
-/// it's warm when the hard 100% line forces a splice.
+/// it's warm when the line is crossed and a splice is due.
 const PREFIRE_THRESHOLD_PERCENT: usize = 85;
 
+/// A turn that ends waiting on background work prepares a summary when the
+/// transcript is at least this percentage of the budget (see
+/// [`Agent::prepare_for_idle`]). Below it, a wake-up on a cold cache is
+/// cheap enough to leave the conversation verbatim.
+const IDLE_PREFIRE_PERCENT: usize = 25;
+
+/// How hard a compaction must try.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Pressure {
+    /// Over a target the provider doesn't enforce (the resident cap, or the
+    /// window's budget on first crossing): compact only if that recovers the
+    /// band. A rewrite that frees a sliver is billed like one that frees a
+    /// lot, so a small one is worse than none.
+    Soft,
+    /// Over what the provider accepts: free whatever can be freed.
+    Hard,
+}
+
 impl Agent {
+    /// The budget compaction works to: the resident cap, when that is
+    /// tighter than what the window allows.
+    pub(super) fn compaction_target(&self, budget: usize) -> usize {
+        budget::estimate_tokens_for_chars(self.config.max_resident_context_chars).min(budget)
+    }
+
     /// Keep the next request within the context window, returning the raw
     /// (uncalibrated) prompt-token estimate for the transcript that will be sent.
     ///
     /// The estimate is calibrated by the latest real usage before the check, so
     /// it tracks reality (the raw code under-counts at ~4 chars/token). On
-    /// overflow it compacts — pruning stale tool output, then summarizing old
+    /// overflow it compacts — pruning stale tool output, or summarizing old
     /// turns — rather than hard-stopping, and only errors if even a compacted
     /// transcript still can't fit.
     pub(super) async fn fit_context<F>(
@@ -59,14 +83,15 @@ impl Agent {
     where
         F: FnMut(&AgentEvent),
     {
-        let resident_budget =
-            budget::estimate_tokens_for_chars(self.config.max_resident_context_chars).min(budget);
+        let target = self.compaction_target(budget);
+        if self.prompt_cache_is_cold() {
+            self.compact_while_cold(target, tool_defs, on_event).await;
+        }
         let mut raw = budget::estimate_prompt_tokens(&self.messages, tool_defs);
-        if self.calibrated(raw) > resident_budget && resident_budget < budget {
-            // Best effort: a single recent turn may legitimately exceed the soft
-            // resident target. The real provider window remains authoritative.
-            let _ = self
-                .compact_to_fit(resident_budget, tool_defs, on_event)
+        if self.calibrated(raw) > target {
+            // Best effort: a single long turn may legitimately outgrow the
+            // target. The provider's window remains authoritative.
+            self.compact_to_fit(target, Pressure::Soft, tool_defs, on_event)
                 .await?;
             // Only a compaction changes the transcript; re-estimate just then.
             raw = budget::estimate_prompt_tokens(&self.messages, tool_defs);
@@ -77,13 +102,15 @@ impl Agent {
             // already warm and the turn doesn't stall on a model call it
             // could have made minutes earlier.
             if self.calibrated(raw).saturating_mul(100)
-                >= budget.saturating_mul(PREFIRE_THRESHOLD_PERCENT)
+                >= target.saturating_mul(PREFIRE_THRESHOLD_PERCENT)
             {
                 self.maybe_prefire(tool_defs);
             }
             return Ok(raw);
         }
-        let fit = self.compact_to_fit(budget, tool_defs, on_event).await?;
+        let fit = self
+            .compact_to_fit(budget, Pressure::Hard, tool_defs, on_event)
+            .await?;
         let raw = budget::estimate_prompt_tokens(&self.messages, tool_defs);
         if !fit || self.calibrated(raw) > budget {
             return Err(AgentError::ContextWindowExceeded {
@@ -94,62 +121,92 @@ impl Agent {
         Ok(raw)
     }
 
-    /// Free context so the next request fits `budget`, in two stages (see
-    /// [`compact`]): prune stale tool output, then summarize the oldest turns.
-    /// Emits an [`AgentEvent::Compacted`] for each stage that does work and
-    /// returns whether the transcript now fits. Mutates only the in-memory
-    /// transcript — the history store keeps the full record.
+    /// Free context so the next request fits `budget`, returning whether it
+    /// now does. Emits an [`AgentEvent::Compacted`] for each stage that does
+    /// work. Mutates only the in-memory transcript — the history store keeps
+    /// the full record.
+    ///
+    /// Two tools, and the cheaper one first (see [`compact`]): stubbing stale
+    /// tool output keeps the conversation's shape and needs no model call,
+    /// so it runs whenever it can recover the band on its own. When it
+    /// can't — the old output is already stubbed and what fills the context
+    /// is the conversation itself — the oldest turns are summarized instead.
+    /// Pruning what little is left would fit for a round and then overflow
+    /// again, a rewrite of the cached prefix per round that leaves the model
+    /// with only its last two tool results to work from.
     pub(super) async fn compact_to_fit<F>(
         &mut self,
         budget: usize,
+        pressure: Pressure,
         tool_defs: &[serde_json::Value],
         on_event: &mut F,
     ) -> Result<bool, AgentError>
     where
         F: FnMut(&AgentEvent),
     {
-        // Stage 1: prune stale tool output — cheap, no model call. Oldest
-        // first, and down to the recovery band rather than the whole lot, so
-        // an overrun doesn't blank every tool result the model is still
-        // working from, nor leave the transcript poised to overflow (and
-        // rewrite the cached prefix) again next round. If the estimate was
-        // optimistic, the rest goes too before the (expensive) summary is
-        // considered.
-        // Reads a later read already covers go first: pure duplication.
         let band = budget.saturating_mul(PRUNE_RECOVERY_PERCENT) / 100;
-        let mut freed = compact::prune_superseded_reads(&mut self.messages);
-        let target = self.chars_over_budget(band, tool_defs);
-        freed += compact::prune_tool_results_to_free(&mut self.messages, KEEP_RECENT_TOOLS, target);
-        if !self.fits_budget(budget, tool_defs) {
-            freed += compact::prune_tool_results(&mut self.messages, KEEP_RECENT_TOOLS);
-        }
-        if freed > 0 {
-            on_event(&AgentEvent::Compacted {
-                detail: format!("pruned ~{freed} chars of older tool output"),
-            });
-        }
-        if self.fits_budget(budget, tool_defs) {
-            if freed > 0 {
-                self.save_context_snapshot();
-            }
-            return Ok(true);
-        }
-
-        // Stage 2a: a summary prepared speculatively in the background (see
-        // [`Agent::maybe_prefire`]) is spliced in first — usually making the
-        // synchronous model call below unnecessary, so compaction costs no
-        // wall-clock the user can feel.
-        if self.consume_prefire(on_event).await && self.fits_budget(budget, tool_defs) {
-            return Ok(true);
-        }
-
-        // Stage 2: summarize the oldest turns into a single message. The cut is
-        // on a user-turn boundary, so no tool result is orphaned from its call.
-        // When stage 2a spliced but didn't free enough, this pass re-summarizes
-        // the remainder — the fresh summary message participates via the
-        // prompt's carry-forward instruction, so nothing it held is lost.
-        let Some(cut) = compact::summary_cut_index(&self.messages, KEEP_RECENT_TURNS) else {
+        let needed = self.chars_over_budget(band, tool_defs);
+        let prunable = compact::prunable_tool_chars(&self.messages, KEEP_RECENT_TOOLS);
+        if prunable >= needed {
+            self.prune_to(band, tool_defs, on_event);
             return Ok(self.fits_budget(budget, tool_defs));
+        }
+
+        // Pruning has run dry. A summary of the oldest turns, with whatever
+        // stale output the kept turns still hold, is the other way back to
+        // the band.
+        let recovers =
+            compact::summary_cut_index(&self.messages, KEEP_RECENT_TURNS).is_some_and(|cut| {
+                let span: usize = self.messages[self.transcript_start()..cut]
+                    .iter()
+                    .map(budget::message_chars)
+                    .sum();
+                let kept = compact::prunable_tool_chars(&self.messages[cut..], KEEP_RECENT_TOOLS);
+                span.saturating_add(kept) >= needed
+            });
+        if recovers {
+            self.summarize_to_fit(budget, tool_defs, on_event).await?;
+            // The prefix is rewritten now: what pruning offers toward the
+            // band comes in the same rewrite.
+            self.prune_to(band, tool_defs, on_event);
+        } else if pressure == Pressure::Soft {
+            return Ok(false);
+        }
+        // Whatever it takes to fit: every stale result, then a summary even
+        // though it can't recover the band.
+        if !self.fits_budget(budget, tool_defs) {
+            let freed = compact::prune_tool_results(&mut self.messages, KEEP_RECENT_TOOLS);
+            self.note_pruned(freed, on_event);
+        }
+        if !recovers && !self.fits_budget(budget, tool_defs) {
+            self.summarize_to_fit(budget, tool_defs, on_event).await?;
+        }
+        Ok(self.fits_budget(budget, tool_defs))
+    }
+
+    /// Summarize the oldest turns into a single message. A summary prepared
+    /// speculatively in the background (see [`Agent::maybe_prefire`]) is
+    /// spliced in first — usually making the synchronous model call
+    /// unnecessary, so compaction costs no wall-clock the user can feel.
+    /// When that didn't free enough to fit `budget`, a synchronous pass
+    /// re-summarizes the remainder: the fresh summary message participates
+    /// via the prompt's carry-forward instruction, so nothing it held is
+    /// lost. The cut is on a user-turn boundary, so no tool result is
+    /// orphaned from its call; a transcript with too few turns is left alone.
+    async fn summarize_to_fit<F>(
+        &mut self,
+        budget: usize,
+        tool_defs: &[serde_json::Value],
+        on_event: &mut F,
+    ) -> Result<(), AgentError>
+    where
+        F: FnMut(&AgentEvent),
+    {
+        if self.consume_prefire(on_event).await && self.fits_budget(budget, tool_defs) {
+            return Ok(());
+        }
+        let Some(cut) = compact::summary_cut_index(&self.messages, KEEP_RECENT_TURNS) else {
+            return Ok(());
         };
         let job = self.summary_job(cut, tool_defs);
         let _slot = self
@@ -157,14 +214,81 @@ impl Agent {
             .await?;
         let run = run_summary(&self.client, job).await;
         self.record_summary_run(&run);
-        match run.result {
-            Ok(summary) => {
-                self.apply_summary(cut, &summary, "summarized earlier conversation", on_event)
-            }
-            // Nothing usable came back: the turn can't go on without room.
-            Err(e) => return Err(e.into()),
+        // Nothing usable came back: the turn can't go on without room.
+        let summary = run.result?;
+        self.apply_summary(cut, &summary, "summarized earlier conversation", on_event);
+        Ok(())
+    }
+
+    /// Stub stale tool output, oldest first, until the transcript is down to
+    /// `band`. Reads a later read already covers go first: pure duplication.
+    fn prune_to<F>(&mut self, band: usize, tool_defs: &[serde_json::Value], on_event: &mut F)
+    where
+        F: FnMut(&AgentEvent),
+    {
+        let mut freed = compact::prune_superseded_reads(&mut self.messages);
+        let target = self.chars_over_budget(band, tool_defs);
+        freed += compact::prune_tool_results_to_free(&mut self.messages, KEEP_RECENT_TOOLS, target);
+        self.note_pruned(freed, on_event);
+    }
+
+    /// Persist and announce a prune that freed something.
+    fn note_pruned<F>(&mut self, freed: usize, on_event: &mut F)
+    where
+        F: FnMut(&AgentEvent),
+    {
+        if freed == 0 {
+            return;
         }
-        Ok(self.fits_budget(budget, tool_defs))
+        self.save_context_snapshot();
+        on_event(&AgentEvent::Compacted {
+            detail: format!("pruned ~{freed} chars of older tool output"),
+        });
+    }
+
+    /// Whether the provider has likely dropped its cached copy of the
+    /// prefix: nothing was sent for longer than its cache keeps one.
+    fn prompt_cache_is_cold(&self) -> bool {
+        self.last_model_call
+            .is_some_and(|at| at.elapsed() >= self.config.prompt_cache_ttl)
+    }
+
+    /// Compact while the provider's cache is cold. The next request is
+    /// billed in full whatever it holds, so a rewrite of the prefix is free
+    /// and a smaller transcript is the only saving on offer: a summary
+    /// prepared before the wait (see [`Agent::prepare_for_idle`]) is spliced
+    /// in, and stale tool output goes down to the band. Best effort: no
+    /// model call is made here, and nothing fails the turn.
+    async fn compact_while_cold<F>(
+        &mut self,
+        target: usize,
+        tool_defs: &[serde_json::Value],
+        on_event: &mut F,
+    ) where
+        F: FnMut(&AgentEvent),
+    {
+        self.consume_prefire(on_event).await;
+        let band = target.saturating_mul(PRUNE_RECOVERY_PERCENT) / 100;
+        self.prune_to(band, tool_defs, on_event);
+    }
+
+    /// Get ready for a wait that may outlast the provider's prompt cache: a
+    /// turn is ending with background work still running (a scheduled
+    /// check-in, a training run), and whatever wakes the agent next will
+    /// re-read the conversation at full price. While the cache is still
+    /// warm, a summary costs a fraction of that, so it is prepared now and
+    /// spliced in only if the wake-up does arrive cold (see
+    /// [`Agent::compact_while_cold`]); a quick return finds the
+    /// conversation untouched.
+    pub(super) fn prepare_for_idle(&mut self, budget: usize, tool_defs: &[serde_json::Value]) {
+        let floor = self
+            .compaction_target(budget)
+            .saturating_mul(IDLE_PREFIRE_PERCENT)
+            / 100;
+        let resident = self.calibrated(budget::estimate_prompt_tokens(&self.messages, tool_defs));
+        if resident >= floor {
+            self.maybe_prefire(tool_defs);
+        }
     }
 
     /// How many transcript characters must go for the prompt to fit `budget`
@@ -700,7 +824,10 @@ mod tests {
         // Over by a sliver: one stub would do to get under the line.
         let limit = before - 10;
 
-        let fit = agent.compact_to_fit(limit, &[], &mut |_| {}).await.unwrap();
+        let fit = agent
+            .compact_to_fit(limit, Pressure::Hard, &[], &mut |_| {})
+            .await
+            .unwrap();
 
         assert!(fit);
         let after = budget::estimate_prompt_tokens(&agent.messages, &[]);
@@ -717,6 +844,270 @@ mod tests {
             (2..8).contains(&stubbed),
             "the band, not every prunable result: {stubbed} stubbed"
         );
+    }
+
+    /// A server whose every reply is a prose summary.
+    async fn summary_server(text: &str) -> (mockito::ServerGuard, mockito::Mock) {
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("POST", "/chat/completions")
+            .with_status(200)
+            .with_header("content-type", "text/event-stream")
+            .with_body(sse_prose(text))
+            .create_async()
+            .await;
+        (server, mock)
+    }
+
+    fn has_summary(agent: &Agent) -> bool {
+        agent.messages.iter().any(|m| {
+            m.content_text()
+                .is_some_and(|t| t.starts_with(compact::SUMMARY_MARKER))
+        })
+    }
+
+    fn stubbed(agent: &Agent) -> usize {
+        agent
+            .messages
+            .iter()
+            .filter(|m| m.content_text().is_some_and(|t| t.contains("elided")))
+            .count()
+    }
+
+    /// When the stale tool output is nearly all stubbed already, one more
+    /// stub would fit the next request and no more: every round after it
+    /// overflows again and rewrites the cached prefix. The oldest turns are
+    /// summarized instead, which recovers the band in one rewrite.
+    #[tokio::test]
+    async fn a_prune_that_cannot_recover_the_band_gives_way_to_a_summary() {
+        let (server, summary) = summary_server("THE SUMMARY").await;
+        let mut agent = prose_agent(&server.url(), Default::default());
+        // One stale tool result, enough on its own to get under the line.
+        agent
+            .messages
+            .insert(2, ChatMessage::tool_result("t0", "x".repeat(1500)));
+        let limit = budget::estimate_prompt_tokens(&agent.messages, &[]) - 10;
+
+        let fit = agent
+            .compact_to_fit(limit, Pressure::Soft, &[], &mut |_| {})
+            .await
+            .unwrap();
+
+        assert!(fit);
+        assert!(has_summary(&agent), "summarized: {:?}", agent.messages);
+        assert!(
+            agent.fits_budget(limit * PRUNE_RECOVERY_PERCENT / 100, &[]),
+            "one rewrite recovers the band"
+        );
+        summary.expect(1).assert_async().await;
+    }
+
+    /// One long turn with nothing left to prune and no turn boundary to
+    /// summarize at. Over a target the provider doesn't enforce, the
+    /// transcript is left alone (and its cached prefix intact); over the
+    /// provider's own limit, whatever can go does.
+    #[tokio::test]
+    async fn a_soft_compaction_that_would_free_a_sliver_leaves_the_transcript_alone() {
+        let store = Arc::new(HistoryStore::open_in_memory().unwrap());
+        let session = test_session(&store, "qwen3-8b");
+        store
+            .append_message(&session, &ChatMessage::user("do the work"))
+            .unwrap();
+        for i in 0..6 {
+            store
+                .append_message(&session, &ChatMessage::assistant("y".repeat(4000)))
+                .unwrap();
+            store
+                .append_message(
+                    &session,
+                    &ChatMessage::tool_result(format!("t{i}"), "x".repeat(400)),
+                )
+                .unwrap();
+        }
+        let client = OxenClient::new("http://127.0.0.1:1/api/ai", "key", "qwen3-8b");
+        let config = AgentConfig {
+            model: "qwen3-8b".into(),
+            system_prompt: None,
+            ..AgentConfig::default()
+        };
+        let mut agent =
+            Agent::resume_from_store(client, ToolRegistry::new(), store, session, config).unwrap();
+        let sent = agent.messages.clone();
+        let limit = budget::estimate_prompt_tokens(&agent.messages, &[]) - 10;
+
+        let mut events = 0;
+        let fit = agent
+            .compact_to_fit(limit, Pressure::Soft, &[], &mut |_| events += 1)
+            .await
+            .unwrap();
+        assert!(!fit);
+        assert_eq!(agent.messages, sent, "nothing the provider cached changed");
+        assert_eq!(events, 0);
+
+        let fit = agent
+            .compact_to_fit(limit, Pressure::Hard, &[], &mut |_| {})
+            .await
+            .unwrap();
+        assert!(fit);
+        assert_eq!(stubbed(&agent), 4, "all but the latest two results");
+    }
+
+    /// The summary starts cooking as the transcript nears the resident cap,
+    /// which a large-window model reaches long before its window.
+    #[tokio::test]
+    async fn the_prefire_line_follows_the_resident_cap() {
+        let (server, _summary) = summary_server("THE SUMMARY").await;
+        let mut agent = prose_agent(&server.url(), Default::default());
+        let resident = budget::estimate_prompt_tokens(&agent.messages, &[]);
+
+        agent
+            .fit_context(1_000_000, 1_048_576, &[], &mut |_| {})
+            .await
+            .unwrap();
+        assert!(agent.prefire.is_none(), "nowhere near the default cap");
+
+        // The transcript sits at ~90% of this cap.
+        agent.config.max_resident_context_chars = budget::chars_for_tokens(resident * 10 / 9);
+        agent
+            .fit_context(1_000_000, 1_048_576, &[], &mut |_| {})
+            .await
+            .unwrap();
+        assert!(agent.prefire.is_some());
+    }
+
+    /// A turn that ends waiting on background work prepares a summary while
+    /// the prompt cache is warm. A wake-up after the cache has gone cold is
+    /// billed in full anyway, so it starts from the summary; one that comes
+    /// back in time finds the conversation as it left it.
+    #[tokio::test]
+    async fn a_wake_up_on_a_cold_cache_starts_from_the_summary_prepared_before_the_wait() {
+        let (server, summary) = summary_server("THE SUMMARY").await;
+        let mut agent = prose_agent(&server.url(), Default::default());
+        let sent = agent.messages.clone();
+        let resident = budget::estimate_prompt_tokens(&agent.messages, &[]);
+        // Far under the budget: no compaction is due.
+        let budget = resident * 3;
+        agent.last_model_call = Some(std::time::Instant::now());
+
+        agent.prepare_for_idle(budget, &[]);
+        assert!(agent.prefire.is_some(), "prepared for the wait");
+
+        agent
+            .fit_context(budget, budget, &[], &mut |_| {})
+            .await
+            .unwrap();
+        assert_eq!(agent.messages, sent, "back within the cache's lifetime");
+
+        agent.config.prompt_cache_ttl = std::time::Duration::ZERO;
+        let mut details = Vec::new();
+        agent
+            .fit_context(budget, budget, &[], &mut |e| {
+                if let AgentEvent::Compacted { detail } = e {
+                    details.push(detail.clone());
+                }
+            })
+            .await
+            .unwrap();
+        assert!(has_summary(&agent), "{details:?}");
+        assert!(agent.messages.len() < sent.len());
+        summary.expect(1).assert_async().await;
+    }
+
+    /// A small conversation isn't worth summarizing for a wait: waking on a
+    /// cold cache costs little, and the verbatim transcript is worth more.
+    #[tokio::test]
+    async fn a_small_conversation_is_not_summarized_for_a_wait() {
+        let mut agent = prose_agent("http://127.0.0.1:1/api/ai", Default::default());
+        let resident = budget::estimate_prompt_tokens(&agent.messages, &[]);
+
+        agent.prepare_for_idle(resident * 5, &[]);
+
+        assert!(agent.prefire.is_none());
+    }
+
+    /// With the cache cold the rewrite a prune costs is free, so stale tool
+    /// output goes down to the band before the request is billed in full.
+    #[tokio::test]
+    async fn a_cold_cache_prunes_stale_tool_output_before_the_full_price_request() {
+        let store = Arc::new(HistoryStore::open_in_memory().unwrap());
+        let session = test_session(&store, "qwen3-8b");
+        for i in 0..10 {
+            store
+                .append_message(&session, &ChatMessage::user(format!("q{i}")))
+                .unwrap();
+            store
+                .append_message(
+                    &session,
+                    &ChatMessage::tool_result(format!("t{i}"), "x".repeat(4000)),
+                )
+                .unwrap();
+        }
+        let client = OxenClient::new("http://127.0.0.1:1/api/ai", "key", "qwen3-8b");
+        let config = AgentConfig {
+            model: "qwen3-8b".into(),
+            system_prompt: None,
+            ..AgentConfig::default()
+        };
+        let mut agent =
+            Agent::resume_from_store(client, ToolRegistry::new(), store, session, config).unwrap();
+        let resident = budget::estimate_prompt_tokens(&agent.messages, &[]);
+        // Under the budget, over its recovery band.
+        let budget = resident * 10 / 9;
+        agent.last_model_call = Some(std::time::Instant::now());
+
+        agent
+            .fit_context(budget, budget, &[], &mut |_| {})
+            .await
+            .unwrap();
+        assert_eq!(stubbed(&agent), 0, "warm: the cached prefix is left alone");
+
+        agent.config.prompt_cache_ttl = std::time::Duration::ZERO;
+        agent
+            .fit_context(budget, budget, &[], &mut |_| {})
+            .await
+            .unwrap();
+        assert!(stubbed(&agent) > 0);
+        assert!(agent.fits_budget(budget * PRUNE_RECOVERY_PERCENT / 100, &[]));
+    }
+
+    /// The turn loop is what notices the wait: a reply that ends the turn
+    /// while a background task is still running prepares the summary.
+    #[tokio::test]
+    async fn a_turn_that_ends_waiting_on_a_background_task_prepares_for_the_wait() {
+        let (server, _replies) = summary_server("I'll check back when it finishes.").await;
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = harness_tools::sandbox::Workspace::new(dir.path()).unwrap();
+        let tools = ToolRegistry::default_for_workspace(workspace);
+        let store = Arc::new(HistoryStore::open_in_memory().unwrap());
+        let session = test_session(&store, "qwen3-8b");
+        let client = OxenClient::new(server.url(), "key", "qwen3-8b");
+        let config = AgentConfig {
+            model: "qwen3-8b".into(),
+            system_prompt: None,
+            // Small enough that two turns of conversation are worth summarizing.
+            max_resident_context_chars: 40_000,
+            ..AgentConfig::default()
+        };
+        let mut agent = Agent::new(client, tools, store, session, config).unwrap();
+        for i in 0..4 {
+            agent.push(ChatMessage::user(format!("q{i}"))).unwrap();
+            agent
+                .push(ChatMessage::assistant("y".repeat(4000)))
+                .unwrap();
+        }
+
+        agent.run_turn("anything running?", |_| {}).await.unwrap();
+        assert!(agent.prefire.is_none(), "nothing to wait for");
+
+        let tasks = agent.tools.background_tasks().unwrap().clone();
+        let id = tasks
+            .spawn("sleep 30", dir.path(), 1_000, &Default::default())
+            .await
+            .unwrap();
+        agent.run_turn("start the run", |_| {}).await.unwrap();
+        tasks.kill(id).await.unwrap();
+
+        assert!(agent.prefire.is_some());
     }
 
     /// The window estimate can be optimistic. A provider's "prompt is too
@@ -900,7 +1291,10 @@ mod tests {
         let mut agent = prose_agent(&server.url(), Default::default());
         let sent_by_a_turn = agent.prepare_outbound().0;
 
-        agent.compact_to_fit(4_000, &[], &mut |_| {}).await.unwrap();
+        agent
+            .compact_to_fit(4_000, Pressure::Hard, &[], &mut |_| {})
+            .await
+            .unwrap();
 
         live.assert_async().await;
         rendered.assert_async().await;
@@ -987,7 +1381,10 @@ mod tests {
         };
         let mut agent = prose_agent(&server.url(), roles);
 
-        agent.compact_to_fit(4_000, &[], &mut |_| {}).await.unwrap();
+        agent
+            .compact_to_fit(4_000, Pressure::Hard, &[], &mut |_| {})
+            .await
+            .unwrap();
 
         summary.assert_async().await;
         let bodies = seen.lock().unwrap();

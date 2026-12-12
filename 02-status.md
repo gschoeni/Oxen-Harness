@@ -1,9 +1,22 @@
 # Project Status & Roadmap
 
 **Purpose:** Where we are, what's next, what's done. Pull this in for any working session.
-**Updated:** 2026-12-04
+**Updated:** 2026-12-11
 
 ---
+
+## Cache-aware compaction — 2026-12-11
+
+Compaction is planned around the provider's prompt cache, after a $134
+session that spent 71% of its bill on cache misses. A prune runs only when
+it recovers the band (70% of the budget) by itself; otherwise the oldest
+turns are summarized, and a compaction that could only free a sliver is
+skipped. The summary pre-warms at 85% of the resident cap. A turn that ends
+with background work running prepares a summary, which is spliced in only
+if the wake-up arrives after the cache has expired (five minutes), and a
+scheduled check-in's reply shows how to wait for a change in one command.
+Open: explicit Gemini caching on the hub, and compacting for a human who
+walks away with nothing running. See `03-decisions.md`.
 
 ## One project repository setting — 2026-12-04
 

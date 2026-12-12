@@ -1885,3 +1885,57 @@ request (98.8% cached at 5% of the input rate) showed +$0.60 at send and
 settled at +$0.06, so the meter rose and fell on every call. A price that
 only ever counts billed calls never goes down. The token count can still
 move at send, because those tokens are certain.
+
+## Compaction is priced by the rewrite, not by the tokens it frees (2026-12-11)
+
+**Decision:** compaction is planned around the provider's prompt cache.
+
+- A prune runs only when it can bring the transcript down to the recovery
+  band (now 70% of the budget, was 80%) on its own. When the stale tool
+  output is used up, the oldest turns are summarized instead of stubbing
+  the few results that are left.
+- Over a target the provider doesn't enforce (the resident cap), a
+  compaction that can't recover the band is skipped: the transcript grows
+  past the target until a turn boundary makes a summary possible, or the
+  window forces the issue (`Pressure::Soft` / `Hard`).
+- The background summary starts at 85% of the budget compaction works to
+  (the resident cap for large-window models), not 85% of the window.
+- A request sent after `AgentConfig::prompt_cache_ttl` of silence (5 min)
+  is treated as a cold cache: a prepared summary is spliced in and stale
+  tool output goes to the band before it is sent.
+- A turn that ends with background work still running prepares that
+  summary while the cache is warm, when the transcript is at least 25% of
+  the budget. A wake-up inside the cache's lifetime leaves the
+  conversation untouched.
+- A scheduled check-in's reply tells the model how to wait for a change
+  inside one command instead of polling on a timer.
+
+**Why:** a $134 Gemini 4 Neon session (aether-av, Dec 7–11, 1,003 calls)
+spent 71% of its bill on uncached input, against about $8 if every call had
+paid only for its new tokens. Three causes, from `requests.jsonl`:
+
+1. Any edit to a message already sent drops the provider's cache hit to the
+   system prompt, wherever the edit is, so the next request is billed in
+   full (~$0.60 at 200K tokens). Once old tool output was all stubbed, each
+   round stubbed the one result that had just left the keep-recent window:
+   46 rewrites that freed 7K tokens apiece ($21), during which the model
+   could see only its last two tool results. The five summaries cost $0.65
+   between them, because what they re-bill is small.
+2. The summary never pre-warmed: the prefire line was 85% of the 1M window
+   while compaction ran at the 250K resident cap.
+3. 110 background wake-ups (`sleep 3000 && check`) each re-read 200K+ tokens
+   30–60 minutes after the cache expired: $67, half the session.
+
+**Trade-offs taken:** a soft target can now be overshot inside one long
+turn (cached reads are 5% of the input rate; a rewrite per round is not).
+A wake-up after a long wait starts from a summary plus the last three turns
+rather than the verbatim conversation, the same shape compaction produces
+at the cap, only earlier. Tool-call arguments (`write_file`/`edit_file`
+bodies) are still never stubbed: a model shown elided arguments may start
+writing them.
+
+**Not done:** Gemini is cached implicitly by the provider and missed about
+$16 of unchanged prefixes in that session with under five minutes idle;
+explicit caching would be a hub change. A human who walks away with nothing
+running in the background still returns to a cold, uncompacted context
+(only stale tool output is pruned for free).

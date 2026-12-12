@@ -159,6 +159,10 @@ pub struct Agent {
     /// compaction actually triggers — see `Agent::maybe_prefire`). `None`
     /// when nothing is in flight.
     prefire: Option<PrefireSummary>,
+    /// When the last turn request went to the model, for judging whether the
+    /// provider still holds the prefix in its prompt cache. `None` until
+    /// this process has sent one.
+    last_model_call: Option<std::time::Instant>,
     /// Messages the user sent mid-turn, drained by the turn loop at safe
     /// points (see [`crate::interject`]). Hosts push through a handle cloned
     /// via [`Agent::interjections`] before the turn takes the agent.
@@ -324,6 +328,7 @@ impl Agent {
             tokens_saved: 0,
             refused_prompt_tokens: None,
             prefire: None,
+            last_model_call: None,
             interjections: crate::Interjections::with_notifier(steer),
             rules: crate::rules::RuleSet::default(),
             rule_history: crate::rules::RuleHistory::default(),
@@ -407,6 +412,7 @@ impl Agent {
             tokens_saved: 0,
             refused_prompt_tokens: None,
             prefire: None,
+            last_model_call: None,
             interjections: crate::Interjections::with_notifier(steer),
             rules: crate::rules::RuleSet::default(),
             rule_history,

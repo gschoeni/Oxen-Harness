@@ -1,7 +1,7 @@
 //! Context compaction: keeping a long conversation under the model's window
 //! instead of hard-stopping when it fills.
 //!
-//! Two stages, applied in order by [`Agent::compact_to_fit`](crate::Agent):
+//! Two tools, chosen between by [`Agent::compact_to_fit`](crate::Agent):
 //!
 //! 1. **Prune stale tool results** ([`prune_tool_results`]) — replace the
 //!    content of older `tool` messages (big shell dumps, file reads the model
@@ -10,10 +10,15 @@
 //!    no assistant/tool pairing is broken.
 //!
 //! 2. **Summarize the oldest turns** ([`summary_cut_index`] + a model call) —
-//!    if pruning didn't free enough, collapse the oldest whole turns into a
-//!    single summary message. The cut always falls on a user-turn boundary so a
-//!    `tool_result` is never separated from the assistant `tool_use` that
-//!    spawned it (which the API would reject).
+//!    when pruning can't free enough ([`prunable_tool_chars`]), collapse the
+//!    oldest whole turns into a single summary message. The cut always falls
+//!    on a user-turn boundary so a `tool_result` is never separated from the
+//!    assistant `tool_use` that spawned it (which the API would reject).
+//!
+//! Either one rewrites messages the provider has cached, so the request that
+//! follows is billed in full. That makes the number of compactions the cost
+//! to manage, not their size: each one frees a wide margin, and one that
+//! could only free a sliver is skipped.
 //!
 //! Compaction mutates the agent's in-memory transcript only; the history store
 //! keeps the full record, so nothing is lost on disk.
@@ -42,6 +47,36 @@ pub fn prune_tool_results_to_free(
     keep_recent_tools: usize,
     target_chars: usize,
 ) -> usize {
+    let mut freed = 0;
+    for (i, original_len) in prunable_tool_results(messages, keep_recent_tools) {
+        if freed >= target_chars {
+            break;
+        }
+        let stub = elided_stub(original_len);
+        freed += original_len - stub.len();
+        messages[i].content = Some(MessageContent::Text(stub));
+    }
+    freed
+}
+
+/// How many characters [`prune_tool_results`] would free, without touching
+/// anything. Lets a caller decide whether a prune is worth the rewrite of
+/// the cached prefix before it makes one.
+pub fn prunable_tool_chars(messages: &[ChatMessage], keep_recent_tools: usize) -> usize {
+    prunable_tool_results(messages, keep_recent_tools)
+        .into_iter()
+        .map(|(_, len)| len - elided_stub(len).len())
+        .sum()
+}
+
+/// Every tool result a prune may stub, oldest first, as `(index, length)`:
+/// all but the most recent `keep_recent_tools`, skipping the ones already
+/// stubbed (so repeated prunes don't churn) and the ones too small to be
+/// worth reclaiming.
+fn prunable_tool_results(
+    messages: &[ChatMessage],
+    keep_recent_tools: usize,
+) -> Vec<(usize, usize)> {
     let tool_indices: Vec<usize> = messages
         .iter()
         .enumerate()
@@ -49,29 +84,14 @@ pub fn prune_tool_results_to_free(
         .map(|(i, _)| i)
         .collect();
     let protect_from = tool_indices.len().saturating_sub(keep_recent_tools);
-    let mut freed = 0;
-    for &i in &tool_indices[..protect_from] {
-        if freed >= target_chars {
-            break;
-        }
-        let msg = &mut messages[i];
-        let text = match &msg.content {
-            Some(c) => c.as_text(),
-            None => continue,
-        };
-        // Skip a message we've already stubbed, so repeated calls don't churn.
-        if text.starts_with(ELIDED_PREFIX) {
-            continue;
-        }
-        let len = text.len();
-        let stub = elided_stub(len);
-        if len <= stub.len() {
-            continue; // tiny output — nothing worth reclaiming
-        }
-        freed += len - stub.len();
-        msg.content = Some(MessageContent::Text(stub));
-    }
-    freed
+    tool_indices[..protect_from]
+        .iter()
+        .filter_map(|&i| {
+            let text = messages[i].content.as_ref()?.as_text();
+            let len = text.len();
+            (!text.starts_with(ELIDED_PREFIX) && len > elided_stub(len).len()).then_some((i, len))
+        })
+        .collect()
 }
 
 /// Stub every `read_file` result that a later read of the same file
@@ -546,6 +566,21 @@ mod tests {
         let more = prune_tool_results_to_free(&mut msgs, 1, usize::MAX);
         assert!(more >= 8000, "freed {more}");
         assert_eq!(msgs[4].content_text().unwrap(), big); // most recent kept
+    }
+
+    #[test]
+    fn the_prunable_count_matches_what_a_prune_frees_and_changes_nothing() {
+        let mut msgs = vec![
+            tool_msg("a", &"x".repeat(1000)),
+            tool_msg("b", "ok"),
+            tool_msg("c", &"y".repeat(500)),
+            tool_msg("d", &"z".repeat(500)),
+        ];
+        let before = msgs.clone();
+        let prunable = prunable_tool_chars(&msgs, 1);
+        assert_eq!(msgs, before, "counting must not rewrite anything");
+        assert_eq!(prunable, prune_tool_results(&mut msgs, 1));
+        assert_eq!(prunable_tool_chars(&msgs, 1), 0, "nothing left to free");
     }
 
     #[test]

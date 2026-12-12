@@ -385,6 +385,7 @@ impl Agent {
             let reply = self
                 .stream_reply(outbound, &tool_defs, nudge.as_ref(), &cancel, &mut on_event)
                 .await;
+            self.last_model_call = Some(std::time::Instant::now());
             let (assembled, mut outcome, rule_hits) = match reply {
                 // Our window estimate was optimistic: the provider says the
                 // prompt doesn't fit. Ending the turn would make the user
@@ -409,8 +410,13 @@ impl Agent {
                              context window; compacting and retrying"
                         ),
                     });
-                    self.compact_to_fit(target, &tool_defs, &mut on_event)
-                        .await?;
+                    self.compact_to_fit(
+                        target,
+                        super::compaction::Pressure::Hard,
+                        &tool_defs,
+                        &mut on_event,
+                    )
+                    .await?;
                     continue;
                 }
                 reply => reply?,
@@ -495,7 +501,12 @@ impl Agent {
                 match self.nudge_before_ending(&assembled.content, waiting_on_background, &mut turn)
                 {
                     true => continue,
-                    false => return Ok(assembled.content),
+                    false => {
+                        if waiting_on_background {
+                            self.prepare_for_idle(budget, &tool_defs);
+                        }
+                        return Ok(assembled.content);
+                    }
                 }
             }
 
