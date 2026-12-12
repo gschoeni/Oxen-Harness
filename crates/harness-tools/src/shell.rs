@@ -401,6 +401,18 @@ pub fn check_in_delay(command: &str) -> Option<Duration> {
     (secs.is_finite() && secs >= CHECK_IN_MIN_SECS).then(|| Duration::from_secs_f64(secs))
 }
 
+/// Every wake-up re-reads the whole conversation, usually after the
+/// provider's prompt cache has expired, so a fixed-interval poll of a long
+/// job costs a full-price request each time whether or not anything
+/// changed. Said where the model has just scheduled one, not in the tool
+/// description: it is advice for this moment, and the schema is resent on
+/// every call.
+const WAIT_FOR_CHANGE_HINT: &str = "Each check-in wakes you to re-read this whole conversation. \
+     If you are only waiting for something to change (a job to finish, a step to be reached, \
+     a file to appear), poll inside one command and let it exit when that happens, e.g. \
+     `until <done-check>; do sleep 120; done; <report>` with `is_background: true`: you \
+     are woken once, when there is something to act on.";
+
 /// What `run_shell` says when it schedules a check-in.
 fn scheduled(id: u64, delay: Duration, command: &str) -> String {
     let mins = delay.as_secs() / 60;
@@ -414,7 +426,7 @@ fn scheduled(id: u64, delay: Duration, command: &str) -> String {
          It runs in the background. Its output will be delivered to you automatically, and \
          you will be woken to act on it even if your turn has ended — do not wait or poll \
          for it. Carry on with other work, or end your turn now and tell the user when \
-         you'll check back."
+         you'll check back.\n{WAIT_FOR_CHANGE_HINT}"
     )
 }
 
@@ -684,6 +696,10 @@ mod tests {
             .unwrap();
         assert!(out.starts_with("scheduled check-in (task "), "{out}");
         assert!(out.contains("in 20s"), "{out}");
+        assert!(
+            out.contains("until <done-check>"),
+            "it says how to wait for a change instead of polling: {out}"
+        );
         assert_eq!(tasks.running_count().await, 1, "it runs detached");
         tasks.kill(1).await.unwrap();
     }
