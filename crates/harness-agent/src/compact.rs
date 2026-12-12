@@ -87,7 +87,16 @@ fn prunable_tool_results(
     tool_indices[..protect_from]
         .iter()
         .filter_map(|&i| {
-            let text = messages[i].content.as_ref()?.as_text();
+            // Borrowed where it can be: this runs every round a long turn
+            // spends over its target, and tool output is the bulk of it.
+            let owned;
+            let text = match messages[i].content.as_ref()? {
+                MessageContent::Text(text) => text.as_str(),
+                parts => {
+                    owned = parts.as_text();
+                    owned.as_str()
+                }
+            };
             let len = text.len();
             (!text.starts_with(ELIDED_PREFIX) && len > elided_stub(len).len()).then_some((i, len))
         })

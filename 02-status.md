@@ -9,9 +9,8 @@
 
 Compaction is planned around the provider's prompt cache, after a $134
 session that spent 71% of its bill on cache misses. A prune runs only when
-it recovers the band (70% of the budget) by itself; otherwise the oldest
-turns are summarized, and a compaction that could only free a sliver is
-skipped. The summary pre-warms at 85% of the resident cap. A turn that ends
+it frees a real margin (30% of the budget); otherwise the oldest turns are
+summarized, and a compaction that could only free a sliver is skipped. The summary pre-warms at 85% of the resident cap. A turn that ends
 with background work running prepares a summary, which is spliced in only
 if the wake-up arrives after the cache has expired (five minutes), and a
 scheduled check-in's reply shows how to wait for a change in one command.

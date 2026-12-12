@@ -1890,14 +1890,15 @@ move at send, because those tokens are certain.
 
 **Decision:** compaction is planned around the provider's prompt cache.
 
-- A prune runs only when it can bring the transcript down to the recovery
-  band (now 70% of the budget, was 80%) on its own. When the stale tool
-  output is used up, the oldest turns are summarized instead of stubbing
-  the few results that are left.
+- A rewrite has to buy a margin: the distance from the recovery band (now
+  70% of the budget, was 80%) to the budget. A prune runs only when there
+  is that much stale tool output to stub. When there isn't, the oldest
+  turns are summarized instead of stubbing the few results that are left.
 - Over a target the provider doesn't enforce (the resident cap), a
-  compaction that can't recover the band is skipped: the transcript grows
-  past the target until a turn boundary makes a summary possible, or the
-  window forces the issue (`Pressure::Soft` / `Hard`).
+  compaction that can't free the margin is skipped: the transcript grows
+  past the target until enough stale output has built up, a turn boundary
+  makes a summary possible, or the window forces the issue
+  (`Pressure::Soft` / `Hard`).
 - The background summary starts at 85% of the budget compaction works to
   (the resident cap for large-window models), not 85% of the window.
 - A request sent after `AgentConfig::prompt_cache_ttl` of silence (5 min)

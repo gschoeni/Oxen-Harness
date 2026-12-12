@@ -50,9 +50,9 @@ const IDLE_PREFIRE_PERCENT: usize = 25;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Pressure {
     /// Over a target the provider doesn't enforce (the resident cap, or the
-    /// window's budget on first crossing): compact only if that recovers the
-    /// band. A rewrite that frees a sliver is billed like one that frees a
-    /// lot, so a small one is worse than none.
+    /// window's budget on first crossing): compact only if that frees a
+    /// band's worth of room. A rewrite that frees a sliver is billed like
+    /// one that frees a lot, so a small one is worse than none.
     Soft,
     /// Over what the provider accepts: free whatever can be freed.
     Hard,
@@ -128,12 +128,14 @@ impl Agent {
     ///
     /// Two tools, and the cheaper one first (see [`compact`]): stubbing stale
     /// tool output keeps the conversation's shape and needs no model call,
-    /// so it runs whenever it can recover the band on its own. When it
-    /// can't — the old output is already stubbed and what fills the context
-    /// is the conversation itself — the oldest turns are summarized instead.
-    /// Pruning what little is left would fit for a round and then overflow
-    /// again, a rewrite of the cached prefix per round that leaves the model
-    /// with only its last two tool results to work from.
+    /// so it runs whenever there is a margin's worth to stub (the distance
+    /// from the band to the budget, which is what a rewrite should buy).
+    /// When there isn't — the old output is already stubbed and what fills
+    /// the context is the conversation itself — the oldest turns are
+    /// summarized instead. Pruning what little is left would fit for a round
+    /// and then overflow again, a rewrite of the cached prefix per round
+    /// that leaves the model with only its last two tool results to work
+    /// from.
     pub(super) async fn compact_to_fit<F>(
         &mut self,
         budget: usize,
@@ -145,16 +147,16 @@ impl Agent {
         F: FnMut(&AgentEvent),
     {
         let band = budget.saturating_mul(PRUNE_RECOVERY_PERCENT) / 100;
-        let needed = self.chars_over_budget(band, tool_defs);
+        let margin = self.raw_chars(budget.saturating_sub(band), tool_defs);
         let prunable = compact::prunable_tool_chars(&self.messages, KEEP_RECENT_TOOLS);
-        if prunable >= needed {
+        if prunable >= margin {
             self.prune_to(band, tool_defs, on_event);
             return Ok(self.fits_budget(budget, tool_defs));
         }
 
         // Pruning has run dry. A summary of the oldest turns, with whatever
-        // stale output the kept turns still hold, is the other way back to
-        // the band.
+        // stale output the kept turns still hold, is the other way to free
+        // that much.
         let recovers =
             compact::summary_cut_index(&self.messages, KEEP_RECENT_TURNS).is_some_and(|cut| {
                 let span: usize = self.messages[self.transcript_start()..cut]
@@ -162,7 +164,7 @@ impl Agent {
                     .map(budget::message_chars)
                     .sum();
                 let kept = compact::prunable_tool_chars(&self.messages[cut..], KEEP_RECENT_TOOLS);
-                span.saturating_add(kept) >= needed
+                span.saturating_add(kept) >= margin
             });
         if recovers {
             self.summarize_to_fit(budget, tool_defs, on_event).await?;
@@ -173,7 +175,7 @@ impl Agent {
             return Ok(false);
         }
         // Whatever it takes to fit: every stale result, then a summary even
-        // though it can't recover the band.
+        // though it frees little.
         if !self.fits_budget(budget, tool_defs) {
             let freed = compact::prune_tool_results(&mut self.messages, KEEP_RECENT_TOOLS);
             self.note_pruned(freed, on_event);
@@ -296,11 +298,17 @@ impl Agent {
     /// units the pruner counts.
     fn chars_over_budget(&self, budget: usize, tool_defs: &[serde_json::Value]) -> usize {
         let raw = budget::estimate_prompt_tokens(&self.messages, tool_defs);
+        let over = self.calibrated(raw).saturating_sub(budget);
+        self.raw_chars(over, tool_defs).saturating_mul(11) / 10
+    }
+
+    /// `tokens` of calibrated prompt as transcript characters: the
+    /// calibration undone, so the figure is in the raw units the pruner
+    /// counts.
+    fn raw_chars(&self, tokens: usize, tool_defs: &[serde_json::Value]) -> usize {
+        let raw = budget::estimate_prompt_tokens(&self.messages, tool_defs);
         let calibrated = self.calibrated(raw).max(1);
-        let over = calibrated.saturating_sub(budget);
-        // Undo the calibration so the target is in the pruner's raw units.
-        let over_raw = over.saturating_mul(raw) / calibrated;
-        budget::chars_for_tokens(over_raw).saturating_mul(11) / 10
+        budget::chars_for_tokens(tokens.saturating_mul(raw) / calibrated)
     }
 
     /// Record a summarization call's spend against the summary model under the
@@ -879,7 +887,7 @@ mod tests {
     /// overflows again and rewrites the cached prefix. The oldest turns are
     /// summarized instead, which recovers the band in one rewrite.
     #[tokio::test]
-    async fn a_prune_that_cannot_recover_the_band_gives_way_to_a_summary() {
+    async fn a_prune_that_would_free_a_sliver_gives_way_to_a_summary() {
         let (server, summary) = summary_server("THE SUMMARY").await;
         let mut agent = prose_agent(&server.url(), Default::default());
         // One stale tool result, enough on its own to get under the line.
@@ -950,6 +958,51 @@ mod tests {
             .unwrap();
         assert!(fit);
         assert_eq!(stubbed(&agent), 4, "all but the latest two results");
+    }
+
+    /// A long turn over its soft target isn't left to grow for good: once
+    /// the stale output it has piled up is worth a rewrite, it is stubbed.
+    #[tokio::test]
+    async fn a_long_turn_over_its_target_is_pruned_once_a_margin_has_built_up() {
+        let store = Arc::new(HistoryStore::open_in_memory().unwrap());
+        let session = test_session(&store, "qwen3-8b");
+        store
+            .append_message(&session, &ChatMessage::user("do the work"))
+            .unwrap();
+        store
+            .append_message(&session, &ChatMessage::assistant("y".repeat(20_000)))
+            .unwrap();
+        let client = OxenClient::new("http://127.0.0.1:1/api/ai", "key", "qwen3-8b");
+        let config = AgentConfig {
+            model: "qwen3-8b".into(),
+            system_prompt: None,
+            ..AgentConfig::default()
+        };
+        let mut agent =
+            Agent::resume_from_store(client, ToolRegistry::new(), store, session, config).unwrap();
+        // The turn is already at its target with nothing to prune.
+        let limit = budget::estimate_prompt_tokens(&agent.messages, &[]);
+        let margin_chars = budget::chars_for_tokens(limit * (100 - PRUNE_RECOVERY_PERCENT) / 100);
+
+        let mut rewrites = 0;
+        for i in 0..12 {
+            agent
+                .messages
+                .push(ChatMessage::tool_result(format!("t{i}"), "x".repeat(1000)));
+            let before = agent.messages.clone();
+            agent
+                .compact_to_fit(limit, Pressure::Soft, &[], &mut |_| {})
+                .await
+                .unwrap();
+            if agent.messages != before {
+                rewrites += 1;
+                assert!(
+                    (i - KEEP_RECENT_TOOLS + 1) * 1000 >= margin_chars,
+                    "rewrote the prefix for less than a margin at round {i}"
+                );
+            }
+        }
+        assert_eq!(rewrites, 1, "one rewrite, once it was worth one");
     }
 
     /// The summary starts cooking as the transcript nears the resident cap,
