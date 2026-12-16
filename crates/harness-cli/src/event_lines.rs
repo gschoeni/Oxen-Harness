@@ -31,6 +31,9 @@ pub(crate) enum NextSpinner {
 pub(crate) enum Cue {
     /// Assistant text: append to the (surface-owned) markdown stream.
     Token(String),
+    /// The model's thinking, which only the live view shows. Scripts read what
+    /// `-p` prints, and thinking can run to pages.
+    Thinking(String),
     /// Styled lines for the transcript, then switch the indicator.
     Block {
         lines: Vec<String>,
@@ -91,6 +94,7 @@ pub(crate) enum Cue {
 pub(crate) fn cue_for(ui: &Ui, event: &AgentEvent) -> Cue {
     match event {
         AgentEvent::Token(t) => Cue::Token(t.clone()),
+        AgentEvent::Reasoning(t) => Cue::Thinking(t.clone()),
         // The model started writing a canvas; surface it while its content
         // streams in (the full preview prints on ToolStart).
         AgentEvent::ToolPending { name } if name == harness_tools::CANVAS_TOOL => Cue::Block {

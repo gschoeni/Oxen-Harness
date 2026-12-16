@@ -61,6 +61,7 @@ mod sink;
 mod task_board;
 mod terminal;
 mod text;
+mod thinking;
 mod turn;
 
 #[cfg(test)]
@@ -193,6 +194,8 @@ struct Live {
     /// frame's end would present the half-finished outer one).
     in_frame: bool,
     md: Option<MarkdownStream<CrlfWriter>>,
+    /// The line of thinking still coming in, which isn't on screen yet.
+    thinking: thinking::ThinkingLines,
     /// The spinner's animation state; its on-screen line is the region tail,
     /// pushed via [`Live::sync_tail`].
     spinner: Option<LiveSpinner>,
@@ -336,6 +339,7 @@ impl Live {
             in_frame: false,
             out,
             md: None,
+            thinking: thinking::ThinkingLines::default(),
             spinner: None,
             suspension: None,
             composer,
