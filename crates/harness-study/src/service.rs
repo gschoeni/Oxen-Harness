@@ -82,6 +82,17 @@ impl StudyService {
         })
     }
 
+    /// Reads only the saved progress, where a profile walks the whole project
+    /// to name its regions and can take over a minute in a large folder.
+    pub fn has_answers(&self) -> Result<bool, StudyError> {
+        let _files = lock_files()?;
+        let progress = Progress::load(&self.dir)?;
+        Ok(progress
+            .territories
+            .values()
+            .any(|t| !t.attempts.is_empty()))
+    }
+
     /// The player's understanding of this project right now.
     pub fn profile(&self) -> Result<StudyProfile, StudyError> {
         let territories = territories::discover(&self.root);
