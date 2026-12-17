@@ -2280,6 +2280,40 @@ mod tests {
         follow.assert_async().await;
     }
 
+    #[tokio::test]
+    async fn a_lane_stopped_without_a_report_says_how_to_ask_for_one() {
+        use crate::lane_tools::ReadAgentTool;
+
+        let store = Arc::new(HistoryStore::open_in_memory().unwrap());
+        let parent = store.create_session(&SessionMeta::default()).unwrap();
+        let lane = SessionMeta {
+            parent_session: parent.clone(),
+            ..SessionMeta::default()
+        };
+        let lane = store.create_session(&lane).unwrap();
+        let wrote = serde_json::json!({"role": "assistant", "content": "I'll map this first."});
+        store.append_message(&lane, &wrote).unwrap();
+        let mut record = crate::lane::SubagentResult::failed("scan".into(), String::new());
+        record.id = lane.clone();
+        record.status = crate::lane::LaneStatus::Partial;
+        record.stop = Some("stopped after 600s (its time limit)".into());
+        assert!(record.render().contains("send_to_agent"));
+        store
+            .save_session_state(&lane, harness_store::LANE_STATE, &record)
+            .unwrap();
+
+        let client = OxenClient::new("http://localhost/api/ai", "k", "m");
+        let sp = FleetSpawner::new(client, ToolRegistry::new(), AgentConfig::default())
+            .with_store(store)
+            .with_session(parent);
+        let read = ReadAgentTool::new(Arc::new(sp))
+            .invoke(serde_json::json!({ "agent": lane }))
+            .await
+            .unwrap();
+        assert!(read.contains("send_to_agent"), "{read}");
+        assert!(read.ends_with("I'll map this first."), "{read}");
+    }
+
     #[test]
     fn a_lane_below_the_depth_cap_can_spawn_and_a_leaf_cannot() {
         let sp = Arc::new(FleetSpawner::new(
