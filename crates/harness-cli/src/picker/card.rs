@@ -63,7 +63,10 @@ fn prompt_one(ui: &Ui, out: &mut io::Stdout, q: &Question) -> io::Result<Option<
         let Some(key) = read_key()? else { continue };
         match on_key(q, &mut state, key) {
             Outcome::Continue => {}
-            Outcome::Cancel => return Ok(None),
+            Outcome::Cancel => {
+                clear_block(out, prev_lines)?;
+                return Ok(None);
+            }
             Outcome::Submit(selected) => {
                 finish(ui, out, q, &selected, prev_lines)?;
                 return Ok(Some(selected));
