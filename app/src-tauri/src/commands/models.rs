@@ -200,6 +200,7 @@ pub(crate) async fn resolve_hf_model(input: String) -> Result<CatalogModel, Stri
                 },
                 shards: Vec::new(),
                 streamed_bytes: 0,
+                drafter: String::new(),
             }]
         }
         None => harness_local::source::hf_list_quants(&repo, &revision, token.as_deref())

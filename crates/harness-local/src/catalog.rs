@@ -65,6 +65,11 @@ pub struct ModelSpec {
     /// loading (see [`crate::source::ModelRef::streamed_bytes`]).
     #[serde(default)]
     pub streamed_bytes: u64,
+    /// A speculative-decoding drafter published beside the weights, as a repo
+    /// path (e.g. `dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf`). Its bytes are
+    /// included in `approx_bytes`.
+    #[serde(default)]
+    pub drafter: String,
     /// Quantization preset (parsed from the filename if omitted).
     #[serde(default)]
     pub quant: String,
@@ -214,6 +219,7 @@ pub fn quant_refs(spec: &ModelSpec) -> Vec<crate::source::ModelRef> {
         },
         shards: spec.shards.clone(),
         streamed_bytes: spec.streamed_bytes,
+        drafter: spec.drafter.clone(),
     };
 
     // Offer only the published file unless sibling derivation is explicitly
@@ -584,6 +590,45 @@ mod tests {
     }
 
     #[test]
+    fn muse_glimmer_1_5_entry_matches_the_published_ggufs() {
+        with_temp_harness_dir(|| {
+            let spec = find("muse-glimmer-1.5-30b").expect("Muse Glimmer 1.5 should be built in");
+            assert_eq!(spec.repo, "meta-models/Muse-Glimmer-1.5-30B-GGUF");
+            assert_eq!(spec.file, "Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf");
+            assert_eq!(spec.quant, "Q4_K");
+            assert_eq!(spec.context, 1_048_576);
+            // Weights (15,686,273,440) plus the DFlash-2 drafter (1,883,980,192).
+            assert_eq!(spec.approx_bytes, 17_570_253_632);
+            assert_eq!(spec.drafter, "dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf");
+
+            // The repo publishes no sibling quant ladder — only the exact file.
+            let refs = quant_refs(&spec);
+            assert_eq!(refs.len(), 1);
+            assert_eq!(refs[0].size_bytes, spec.approx_bytes);
+            assert_eq!(refs[0].drafter, spec.drafter);
+            assert!(
+                refs[0].drafter_url().is_some(),
+                "the drafter must be fetched alongside the weights"
+            );
+
+            // Q4_K (the bare K-quant, not Q4_K_M/S) must parse so HF-search
+            // listings of this repo label the file correctly.
+            assert_eq!(
+                crate::source::parse_quant(&spec.file).as_deref(),
+                Some("Q4_K")
+            );
+            // The drafter and vision projector are auxiliary, never standalone
+            // models in a picker.
+            assert!(crate::source::is_auxiliary_gguf(&spec.drafter));
+
+            // 1M context is only usable because the KV cache is tiny (39 of 52
+            // layers are sliding-window); the planner needs the measured cost
+            // or it plans an ~8K window, smaller than the harness's own prompt.
+            assert!(spec.kv_bytes_per_token > 0);
+        });
+    }
+
+    #[test]
     fn qwen4_entries_match_the_published_split_ggufs() {
         // (id, quant folder, weights bytes); every quant's second file is the
         // same 11.5 GB IQ4_NL n-gram table.
@@ -642,6 +687,7 @@ mod tests {
             file: "split-Q4_K_M-00001-of-00002.gguf".into(),
             shards: vec!["split-Q4_K_M-00002-of-00002.gguf".into()],
             streamed_bytes: 0,
+            drafter: String::new(),
             quant: "Q4_K_M".into(),
             approx_bytes: 42,
             context: 0,
@@ -669,6 +715,7 @@ mod tests {
             kv_bytes_per_token: 0,
             shards: Vec::new(),
             streamed_bytes: 0,
+            drafter: String::new(),
             note: String::new(),
         });
         let refs = quant_refs(&spec);
@@ -697,6 +744,7 @@ mod tests {
             kv_bytes_per_token: 0,
             shards: Vec::new(),
             streamed_bytes: 0,
+            drafter: String::new(),
             note: String::new(),
         };
 

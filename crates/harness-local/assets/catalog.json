@@ -46,6 +46,19 @@
       "note": "Higher-quality dynamic quant of Muse Glimmer; ~19.7 GB download, wants 32 GB."
     },
     {
+      "id": "muse-glimmer-1.5-30b",
+      "display": "Muse Glimmer 1.5 30B",
+      "params": "30B",
+      "repo": "meta-models/Muse-Glimmer-1.5-30B-GGUF",
+      "file": "Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf",
+      "quant": "Q4_K",
+      "approx_bytes": 17570253632,
+      "context": 1048576,
+      "kv_bytes_per_token": 20480,
+      "drafter": "dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf",
+      "note": "Meta's 1.5 release: 1M context, image/video input, DFlash-2 speculative decoding. Needs llama.cpp b13580+; ~16.4 GB download including the drafter, wants 32 GB."
+    },
+    {
       "id": "gpt-oss-20b",
       "display": "gpt-oss 20B",
       "params": "21B-A3.6B (MoE)",

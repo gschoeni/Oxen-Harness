@@ -192,19 +192,21 @@ brew install llama.cpp                       # macOS
 ```
 
 Use a current build for newer formats. The desktop setup manages a pinned
-Apple Silicon build (`b12977`, llama.cpp v1.1.1); if Homebrew is already
-installed, run `brew upgrade llama.cpp` before using Bonsai 27B, Muse Glimmer
-30B, Flint, Inkling 2 Mini, or Qwen4 (Muse Glimmer needs `b10353` or newer,
-Flint `b11803`, Inkling 2 Mini `b12600`, Qwen4 `b12969`).
+Apple Silicon build (`b13580`); if Homebrew is already installed, run
+`brew upgrade llama.cpp` before using Bonsai 27B, Muse Glimmer 30B, Muse
+Glimmer 1.5, Flint, Inkling 2 Mini, or Qwen4 (Muse Glimmer 30B needs `b10353`
+or newer, Muse Glimmer 1.5 `b13580`, Flint `b11803`, Inkling 2 Mini `b12600`,
+Qwen4 `b12969`).
 
 **2. Browse and download a model.** The catalog lives in configuration files,
 not code: Qwen3 at `Q4_K_M` (0.6B through 32B and 30B-A3B),
 [Bonsai 27B](https://huggingface.co/collections/prism-ml/bonsai-27b) at its
 native 1-bit and ternary formats, plus Meta's
 [Muse Glimmer 30B](https://huggingface.co/collections/meta-models/muse-glimmer)
-(reasoning, native tool calling, 128K context) at `Q4_K_M` and `Q4_K_XL`, and
-the October 2026 agent models: gpt-oss 20B, Gemma 4 26B A4B, Qwen3.8 27B,
-Qwen3.6 35B A3B, and GLM-4.7 Flash, plus Qwen4 35B A3B (see
+(reasoning, native tool calling, 128K context) at `Q4_K_M` and `Q4_K_XL`,
+Muse Glimmer 1.5 30B (1M context, image and video input, DFlash-2 speculative
+decoding), and the October 2026 agent models: gpt-oss 20B, Gemma 4 26B A4B,
+Qwen3.8 27B, Qwen3.6 35B A3B, and GLM-4.7 Flash, plus Qwen4 35B A3B (see
 [Picking a local model for your hardware](#picking-a-local-model-for-your-hardware)).
 Your own additions live in `~/.oxen-harness/local-models.json`:
 
@@ -213,6 +215,7 @@ oxen-harness models list            # catalog + everything downloaded, sizes, di
 oxen-harness models pull qwen3-8b   # download with a live progress bar
 oxen-harness models pull bonsai-27b # 27B reasoning/tool calling in ~3.8 GB
 oxen-harness models pull muse-glimmer-30b # Meta's agentic 30B, ~16.8 GB
+oxen-harness models pull muse-glimmer-1.5-30b # 1.5: 1M context, ~16.4 GB
 oxen-harness models pull qwen4-35b-a3b-iq2 # Qwen4 MoE, ~12 GB in memory
 oxen-harness models remove qwen3-8b # reclaim the disk (also clears stale .part files)
 ```
@@ -280,6 +283,7 @@ the download size at or below **total RAM minus what your apps use, minus
 | 32 GB+ with little else running (e.g. on a plane) | `gemma-4-26b-a4b`, `qwen3.6-35b-a3b`, `glm-4.7-flash` | ~16–18 GB | Q4 builds: same models at higher quality |
 | ″ | `qwen3.8-27b` | ~16.5 GB | Strongest 27B on agentic-coding benchmarks, but dense, so slow |
 | ″ | `inkling-2-mini` | ~17.6 GB | Thinking Machines' looped coding MoE, ~32 tok/s on an M4 Max; needs ~19 GB free |
+| ″ | `muse-glimmer-1.5-30b` | ~16.4 GB | Meta's 1.5: 1M context, image and video input, DFlash-2 speculative decoding. Untested here; wants a 32 GB Mac with little else running |
 | 48 GB+ | `flint-40b-a2.5b` | ~26 GB | Recursive's official INT4 build of Flint (untested here: needs a 48 GB Mac) |
 
 **Measured results.** Each of the 12–13 GB builds above was run end to end on a

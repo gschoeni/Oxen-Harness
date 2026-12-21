@@ -428,6 +428,16 @@ fn server_args(
         args.push("--shard".into());
         args.push(shard.into());
     }
+    // A drafter that shipped beside the weights. llama.cpp reads the draft
+    // type from its metadata (`common_speculative_types_from_gguf`), so no
+    // `--spec-type` is needed; `-ngld 999` keeps the draft on the GPU with the
+    // target rather than splitting it across CPU and Metal.
+    if let Some(drafter) = crate::store::drafter_beside(model_path) {
+        args.push("--spec-draft-model".into());
+        args.push(drafter.into());
+        args.push("-ngld".into());
+        args.push("999".into());
+    }
     for arg in [
         "--host",
         "127.0.0.1",
@@ -776,6 +786,37 @@ mod tests {
             !joined.iter().any(|a| a.contains("per_layer_token_embd")),
             "the n-gram table must stay on disk, not pinned in RAM"
         );
+    }
+
+    #[test]
+    fn server_args_hand_a_downloaded_drafter_to_llama_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let model = dir.path().join("glimmer.gguf");
+        std::fs::write(&model, b"w").unwrap();
+        // No drafter on disk yet: nothing speculative is passed.
+        let plain: Vec<_> = server_args(&model, &[], 8080, "glimmer", 65_536)
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(!plain.iter().any(|a| a.contains("spec-draft")));
+
+        let drafter = dir.path().join("glimmer.drafter.gguf_file");
+        std::fs::write(&drafter, b"d").unwrap();
+        let args = server_args(&model, &[], 8080, "glimmer", 65_536);
+        let joined: Vec<_> = args.iter().map(|a| a.to_string_lossy()).collect();
+        let at = joined
+            .iter()
+            .position(|a| *a == "--spec-draft-model")
+            .expect("the drafter is passed to llama-server");
+        assert_eq!(joined[at + 1], drafter.to_string_lossy());
+        // The draft type comes from the GGUF's metadata, so no --spec-type is
+        // hardcoded; the draft is offloaded with the target rather than split.
+        assert!(!joined.iter().any(|a| *a == "--spec-type"));
+        let ngld = joined
+            .iter()
+            .position(|a| *a == "-ngld")
+            .expect("the draft is offloaded to the GPU");
+        assert_eq!(joined[ngld + 1], "999");
     }
 
     #[test]

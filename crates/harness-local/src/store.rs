@@ -33,6 +33,14 @@ impl DownloadProgress {
     }
 }
 
+/// The URLs one download fetches: the weights, any further split shards, and
+/// the speculative drafter when the model ships one.
+pub(crate) struct DownloadUrls<'a> {
+    pub weights: String,
+    pub shards: &'a [String],
+    pub drafter: Option<String>,
+}
+
 /// Manages the directory of downloaded models.
 #[derive(Debug, Clone)]
 pub struct ModelStore {
@@ -70,6 +78,11 @@ impl ModelStore {
         self.dir.join(format!("{id}.shard{n}{SHARD_SUFFIX}"))
     }
 
+    /// Local path of a model's speculative-decoding drafter, when it ships one.
+    pub fn drafter_path(&self, id: &str) -> PathBuf {
+        self.dir.join(format!("{id}.drafter{SHARD_SUFFIX}"))
+    }
+
     /// Local path a model's metadata sidecar occupies.
     fn meta_path(&self, id: &str) -> PathBuf {
         self.dir.join(format!("{id}.json"))
@@ -88,16 +101,17 @@ impl ModelStore {
             .map(|m| m.len())
     }
 
-    /// Bytes a model occupies on disk: its weights plus any shards. Unlike
-    /// [`Self::installed_size`], which is what loads into memory, this is what
-    /// deleting the model gives back.
+    /// Bytes a model occupies on disk: its weights plus any shards and drafter.
+    /// Unlike [`Self::installed_size`], which is what loads into memory, this is
+    /// what deleting the model gives back.
     pub fn disk_bytes(&self, id: &str) -> Option<u64> {
         let shards: u64 = shards_beside(&self.path_for(id))
             .iter()
             .filter_map(|p| std::fs::metadata(p).ok())
             .map(|m| m.len())
             .sum();
-        Some(self.installed_size(id)? + shards)
+        let drafter = std::fs::metadata(self.drafter_path(id)).map_or(0, |m| m.len());
+        Some(self.installed_size(id)? + shards + drafter)
     }
 
     /// Total bytes used by all model files (weights and shards) in the store.
@@ -215,8 +229,9 @@ impl ModelStore {
         )
     }
 
-    /// Remove a downloaded model (GGUF, shards, sidecar, and any stale `.part`
-    /// from an interrupted download), returning `true` if any of them existed.
+    /// Remove a downloaded model (GGUF, shards, drafter, sidecar, and any stale
+    /// `.part` from an interrupted download), returning `true` if any of them
+    /// existed.
     pub fn remove(&self, id: &str) -> Result<bool, LocalError> {
         let gguf = self.path_for(id);
         let existed = gguf.is_file();
@@ -225,6 +240,11 @@ impl ModelStore {
         }
         let _ = std::fs::remove_file(self.meta_path(id));
         let mut had_part = false;
+        let drafter = self.drafter_path(id);
+        if drafter.is_file() {
+            had_part = true;
+            std::fs::remove_file(&drafter)?;
+        }
         if let Ok(entries) = std::fs::read_dir(&self.dir) {
             for entry in entries.flatten() {
                 let path = entry.path();
@@ -262,8 +282,11 @@ impl ModelStore {
         let shard_urls = model.shard_urls();
         self.download_from(
             model,
-            &model.download_url(),
-            &shard_urls,
+            &DownloadUrls {
+                weights: model.download_url(),
+                shards: &shard_urls,
+                drafter: model.drafter_url(),
+            },
             token,
             cancel,
             on_progress,
@@ -273,15 +296,15 @@ impl ModelStore {
 
     /// [`Self::download`] with explicit URLs, so tests can point it at a mock.
     ///
-    /// Shards come first and the weights last: `{id}.gguf` is what marks a
-    /// model installed, so it only appears once every file it needs is here.
-    /// A file already on disk is skipped, which also resumes a split download
-    /// that stopped between files. Progress counts bytes across every file.
+    /// Shards and the drafter come first and the weights last: `{id}.gguf` is
+    /// what marks a model installed, so it only appears once every file it
+    /// needs is here. A file already on disk is skipped, which also resumes a
+    /// split download that stopped between files. Progress counts bytes across
+    /// every file.
     async fn download_from<F>(
         &self,
         model: &ModelRef,
-        url: &str,
-        shard_urls: &[String],
+        urls: &DownloadUrls<'_>,
         token: Option<&str>,
         cancel: Option<&tokio_util::sync::CancellationToken>,
         mut on_progress: F,
@@ -290,12 +313,19 @@ impl ModelStore {
         F: FnMut(DownloadProgress),
     {
         let final_path = self.path_for(&model.id);
-        let mut files: Vec<(&str, PathBuf)> = shard_urls
+        let mut files: Vec<(&str, PathBuf)> = urls
+            .shards
             .iter()
             .enumerate()
             .map(|(i, u)| (u.as_str(), self.shard_path(&model.id, i + 2)))
             .collect();
-        files.push((url, final_path.clone()));
+        if let Some(drafter) = urls.drafter.as_deref() {
+            files.push((drafter, self.drafter_path(&model.id)));
+        }
+        files.push((urls.weights.as_str(), final_path.clone()));
+        // A lone file's own content length is the better total; a multi-file
+        // download only knows the catalog's combined figure.
+        let multi_file = files.len() > 1;
 
         let client = harness_http::client();
         // Bytes of the files already finished (or already on disk).
@@ -307,12 +337,10 @@ impl ModelStore {
             }
             let base = done;
             stream_to_file(&client, url, token, &dest, cancel, |p| {
-                // The catalog's size covers every file; a lone file's own
-                // length is the better total when that is all there is.
-                let total = if shard_urls.is_empty() {
-                    p.total
-                } else {
+                let total = if multi_file {
                     Some(model.size_bytes).filter(|&t| t > 0)
+                } else {
+                    p.total
                 };
                 on_progress(DownloadProgress {
                     downloaded: base + p.downloaded,
@@ -389,6 +417,15 @@ pub fn shards_beside(model: &Path) -> Vec<PathBuf> {
     shards.into_iter().map(|(_, path)| path).collect()
 }
 
+/// The speculative-decoding drafter stored beside the weights at `model`, if
+/// one was downloaded. `None` for a model that ships none, or when the
+/// directory can't be read.
+pub fn drafter_beside(model: &Path) -> Option<PathBuf> {
+    let (dir, id) = (model.parent()?, model.file_stem()?.to_str()?);
+    let path = dir.join(format!("{id}.drafter{SHARD_SUFFIX}"));
+    path.is_file().then_some(path)
+}
+
 /// `n` when `name` is shard `n` of model `id` (`{id}.shard{n}.gguf_file`).
 fn shard_number(id: &str, name: &str) -> Option<usize> {
     name.strip_prefix(id)?
@@ -406,13 +443,17 @@ fn part_path(dest: &Path) -> PathBuf {
 }
 
 /// The model a leftover `.part` file belongs to: `{id}.gguf.part` for the
-/// weights, `{id}.shard{n}.gguf_file.part` for a shard.
+/// weights, `{id}.shard{n}.gguf_file.part` for a shard, and
+/// `{id}.drafter.gguf_file.part` for a drafter.
 fn partial_owner(name: &str) -> Option<&str> {
     if let Some(id) = name.strip_suffix(".gguf.part") {
         return Some(id);
     }
-    let shard = name.strip_suffix(".part")?.strip_suffix(SHARD_SUFFIX)?;
-    let (id, n) = shard.rsplit_once(".shard")?;
+    let stem = name.strip_suffix(".part")?.strip_suffix(SHARD_SUFFIX)?;
+    if let Some(id) = stem.strip_suffix(".drafter") {
+        return Some(id);
+    }
+    let (id, n) = stem.rsplit_once(".shard")?;
     n.parse::<usize>().ok().map(|_| id)
 }
 
@@ -432,6 +473,7 @@ fn orphan_ref(id: &str, size: u64) -> ModelRef {
         },
         shards: Vec::new(),
         streamed_bytes: 0,
+        drafter: String::new(),
     }
 }
 
@@ -503,6 +545,7 @@ mod tests {
             },
             shards: Vec::new(),
             streamed_bytes: 0,
+            drafter: String::new(),
         }
     }
 
@@ -595,6 +638,7 @@ mod tests {
             },
             shards: Vec::new(),
             streamed_bytes: 0,
+            drafter: String::new(),
         };
         // Exercise the streaming helper directly against the mock.
         let dest = store.path_for(&m.id);
@@ -733,6 +777,40 @@ mod tests {
         assert!(!shard_part.exists());
     }
 
+    #[test]
+    fn a_drafter_is_fetched_with_the_weights_and_removed_with_them() {
+        let (_d, store) = store();
+        let m = sample_ref("glimmer");
+        let mut m = ModelRef {
+            drafter: "dflash-glimmer.gguf".into(),
+            ..m
+        };
+        m.size_bytes = 300;
+        let drafter = store.drafter_path("glimmer");
+        std::fs::write(&drafter, vec![9u8; 100]).unwrap();
+        std::fs::write(store.path_for("glimmer"), vec![1u8; 200]).unwrap();
+
+        // The drafter counts toward disk use and toward what loads in memory.
+        assert_eq!(store.disk_bytes("glimmer"), Some(300));
+        assert_eq!(
+            store.load_plan("glimmer", 1 << 40).footprint_bytes,
+            crate::fit::plan_load(1 << 40, 300, 0, None).footprint_bytes
+        );
+        // It is not a standalone model in the store listing.
+        assert_eq!(store.installed().len(), 1);
+
+        // A stopped drafter download leaves a reclaimable partial.
+        let part = part_path(&drafter);
+        std::fs::write(&part, vec![0u8; 7]).unwrap();
+        assert_eq!(store.partial_downloads(), vec![("glimmer".to_string(), 7)]);
+
+        // Removing the model takes the drafter and its partial with it.
+        assert!(store.remove("glimmer").unwrap());
+        assert!(!drafter.exists());
+        assert!(!part.exists());
+        assert!(store.partial_downloads().is_empty());
+    }
+
     #[tokio::test]
     async fn a_split_model_downloads_its_shards_before_its_weights() {
         let mut server = mockito::Server::new_async().await;
@@ -755,8 +833,11 @@ mod tests {
         let path = store
             .download_from(
                 &m,
-                &format!("{}/q/m-00001-of-00002.gguf", server.url()),
-                &[format!("{}/q/m-00002-of-00002.gguf", server.url())],
+                &DownloadUrls {
+                    weights: format!("{}/q/m-00001-of-00002.gguf", server.url()),
+                    shards: &[format!("{}/q/m-00002-of-00002.gguf", server.url())],
+                    drafter: None,
+                },
                 None,
                 None,
                 |p| seen.push((p.downloaded, p.total)),
@@ -782,8 +863,11 @@ mod tests {
         store
             .download_from(
                 &m,
-                "http://127.0.0.1:9/none",
-                &["http://127.0.0.1:9/none".into()],
+                &DownloadUrls {
+                    weights: "http://127.0.0.1:9/none".into(),
+                    shards: &["http://127.0.0.1:9/none".into()],
+                    drafter: None,
+                },
                 None,
                 None,
                 |_| {},
@@ -809,10 +893,13 @@ mod tests {
         let (_d, store) = store();
         let mut m = sample_ref("split");
         m.shards = vec!["t.gguf".into()];
-        let url = format!("{}/w.gguf", server.url());
-        let shards = [format!("{}/t.gguf", server.url())];
+        let urls = DownloadUrls {
+            weights: format!("{}/w.gguf", server.url()),
+            shards: &[format!("{}/t.gguf", server.url())],
+            drafter: None,
+        };
         let err = store
-            .download_from(&m, &url, &shards, None, None, |_| {})
+            .download_from(&m, &urls, None, None, |_| {})
             .await
             .unwrap_err();
         assert!(err.to_string().contains("404"), "{err}");
@@ -831,7 +918,7 @@ mod tests {
             .await;
         let mut first = None;
         store
-            .download_from(&m, &url, &shards, None, None, |p| {
+            .download_from(&m, &urls, None, None, |p| {
                 first.get_or_insert(p.downloaded);
             })
             .await

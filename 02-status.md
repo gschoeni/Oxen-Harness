@@ -376,8 +376,9 @@ and closed the obvious gaps (no MCP, no orchestration/network tools):
       runtime, or `PATH`), pick a free port, spawn against a GGUF (`--jinja` for
       tool calling), poll `/health` until loaded, and kill on drop (no leaked
       background server). The managed Apple Silicon runtime is pinned to
-      llama.cpp `b10353` for Muse Glimmer support (Bonsai Q1/Q2 already worked
-      on `b10002`).
+      llama.cpp `b13580` for Muse Glimmer 1.5 support (Muse Glimmer 30B needs
+      `b10353`, Qwen4 `b12969`, Inkling 2 Mini `b12600`; Bonsai Q1/Q2 already
+      worked on `b10002`).
 - [x] Talks to the agent as just another OpenAI-compatible endpoint
       (`http://127.0.0.1:<port>/v1`, throwaway key) — no client changes needed
 - [x] Downloads managed in-process (not delegated to `llama-server --hf`) so both
@@ -434,6 +435,19 @@ and closed the obvious gaps (no MCP, no orchestration/network tools):
       turns (24 s, 21 s), free memory bottomed at 15%, no watchdog stops.
       Q4 planned correctly (23.4 GiB) but the watchdog stopped it at +2.5 GB
       swap with ~14 GB free; it needs the browser closed on a 36 GB Mac.
+- [x] Muse Glimmer 1.5 30B (Meta, released 2026-12-18): a 29.6B dense
+      multimodal model — 52 layers, 1M context, text/image/video in, text out,
+      Apache 2.0. Only 13 of 52 layers attend globally with 2 KV heads, so the
+      KV cache is ~13 KiB/token and a 1M window is ~4 GB at 4 bits. One
+      curated entry, `muse-glimmer-1.5-30b`: the INT4 `Q4_K` GGUF (14.6 GiB)
+      plus its DFlash-2 drafter (1.75 GiB), 16.4 GiB together, `kv_bytes_per_token`
+      recorded at 20 KiB so the planner serves a usable window rather than the
+      8K the flat 128 KiB cover would allow. Supporting it added the bare `Q4_K`
+      quant token, a `drafter` field on the catalog spec and `ModelRef` (fetched
+      as `{id}.drafter.gguf_file`, passed as `--spec-draft-model -ngld 999`),
+      and a runtime bump to `b13580` (vision/video projector PR #35153,
+      token-aware chat parser PR #35283). Not yet run end to end here: the
+      16.4 GB download would leave this machine's 31 GB-free disk tight.
 
 ---
 

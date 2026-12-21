@@ -16,8 +16,8 @@ use crate::LocalError;
 const KNOWN_QUANTS: &[&str] = &[
     "IQ2_XXS", "IQ3_XXS", "Q2_K_XL", "Q3_K_XL", "Q4_K_XL", "Q2_G64", "PQ2_0", "IQ4_XS", "IQ4_NL",
     "IQ2_XS", "IQ3_XS", "IQ3_M", "IQ3_S", "IQ2_M", "Q3_K_L", "Q3_K_M", "Q3_K_S", "Q4_K_M",
-    "Q4_K_S", "Q5_K_M", "Q5_K_S", "Q1_0", "Q2_0", "Q2_K", "Q6_K", "Q4_0", "Q4_1", "Q5_0", "Q5_1",
-    "Q8_0", "BF16", "F16", "F32", "MXFP4",
+    "Q4_K_S", "Q4_K", "Q5_K_M", "Q5_K_S", "Q1_0", "Q2_0", "Q2_K", "Q6_K", "Q4_0", "Q4_1", "Q5_0",
+    "Q5_1", "Q8_0", "BF16", "F16", "F32", "MXFP4",
 ];
 
 /// Published filename spellings that normalize to a canonical quant name.
@@ -131,6 +131,13 @@ pub struct ModelRef {
     /// `--lazy-mode auto` streams. Memory fit leaves them out.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub streamed_bytes: u64,
+    /// A speculative-decoding drafter that ships beside the weights, as a path
+    /// in the same repo and revision. It downloads next to them and is handed
+    /// to `llama-server --spec-draft-model`; llama.cpp reads the draft type
+    /// from its metadata. Empty when the model ships none. Its bytes count in
+    /// [`Self::size_bytes`], since it is part of the download and is loaded.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub drafter: String,
 }
 
 fn is_zero(n: &u64) -> bool {
@@ -152,6 +159,11 @@ impl ModelRef {
     /// The direct HTTP URLs of the extra shards, in [`Self::shards`] order.
     pub fn shard_urls(&self) -> Vec<String> {
         self.shards.iter().map(|file| self.url_for(file)).collect()
+    }
+
+    /// The direct HTTP URL of the speculative drafter, when the model ships one.
+    pub fn drafter_url(&self) -> Option<String> {
+        (!self.drafter.is_empty()).then(|| self.url_for(&self.drafter))
     }
 
     /// The URL of `file` in this model's repo at its revision.
@@ -335,6 +347,7 @@ pub async fn hf_list_quants(
                 },
                 shards: Vec::new(),
                 streamed_bytes: 0,
+                drafter: String::new(),
             }
         });
 
@@ -365,7 +378,7 @@ pub async fn hf_list_quants(
 /// Whether a GGUF is an auxiliary file rather than a standalone model — e.g. a
 /// multimodal projector or speculative-decoding drafter, both of which only
 /// work paired with a base model and should not be offered on their own.
-fn is_auxiliary_gguf(path: &str) -> bool {
+pub(crate) fn is_auxiliary_gguf(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
     name.starts_with("mmproj")
         || name.contains("-mmproj")
@@ -1265,6 +1278,7 @@ mod tests {
             },
             shards: vec!["q/f-00002-of-00002.gguf".into()],
             streamed_bytes: 0,
+            drafter: String::new(),
         };
         assert_eq!(
             hf.download_url(),

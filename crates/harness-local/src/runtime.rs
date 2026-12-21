@@ -6,7 +6,7 @@
 //! wired up today; other targets report `can_manage = false` and fall back to the
 //! Homebrew/PATH discovery in [`crate::server`].
 //!
-//! Validated against release `b12977`: the macOS arm64 tarball unpacks to a single
+//! Validated against release `b13580`: the macOS arm64 tarball unpacks to a single
 //! `llama-{version}/` directory holding `llama-server` plus its `.dylib`s (Metal
 //! included); the binary's `@loader_path` rpath loads them in place, so no PATH
 //! or env setup is needed.
@@ -19,11 +19,11 @@ use crate::LocalError;
 
 /// The llama.cpp release we pin to — a known-good build. Bump deliberately (and
 /// surface an "update runtime" action) rather than chasing `latest`.
-/// `b12977` is llama.cpp's v1.1.1 release, the first tagged release with
-/// Qwen4 (`qwen4exp`, PR #33626, first built in `b12969`) and with `--shard`
-/// (alias `--ple`) for split models. Inkling 2 Mini needs `b12600`, Recursive
-/// Flint `b11803`.
-pub const PINNED_VERSION: &str = "b12977";
+/// `b13580` is the first build with Muse Glimmer 1.5's vision/video projector
+/// (PR #35153) and its token-aware chat parser (PR #35283). Qwen4 needs
+/// `b12969` (`qwen4exp`, PR #33626) and `--shard`, Inkling 2 Mini `b12600`,
+/// Recursive Flint `b11803`, Muse Glimmer 30B `b10353`.
+pub const PINNED_VERSION: &str = "b13580";
 
 /// SHA-256 of the pinned macOS arm64 release asset, as GitHub publishes it
 /// (the asset's `digest`) and as a fresh download hashes. The archive holds
@@ -32,7 +32,7 @@ pub const PINNED_VERSION: &str = "b12977";
 /// `gh api repos/ggml-org/llama.cpp/releases/tags/<ver> --jq '.assets[] |
 /// select(.name | endswith("macos-arm64.tar.gz")) | .digest'`.
 const PINNED_MACOS_ARM64_SHA256: &str =
-    "3eca6041c3a4e1a42c56136c34b88c55f5dc52028b8947f3e688548de1d7b1c9";
+    "710cc6cd717256036c851746625bb401e9caa31cd598a3775ef5adf242ca3f82";
 
 /// Where the managed runtime lives: `~/.oxen-harness/runtime/llama.cpp/`
 /// (honoring the `OXEN_HARNESS_DIR` override).
@@ -334,6 +334,19 @@ mod tests {
         assert!(
             build >= 10_353,
             "Muse Glimmer 30B requires llama.cpp b10353+ (LLM_ARCH_MUSE_GLIMMER, PR #26841)"
+        );
+    }
+
+    #[test]
+    fn pinned_runtime_postdates_muse_glimmer_1_5_upstream_support() {
+        let build: u32 = PINNED_VERSION
+            .strip_prefix('b')
+            .and_then(|value| value.parse().ok())
+            .expect("llama.cpp release tags are b<build>");
+        assert!(
+            build >= 13_580,
+            "Muse Glimmer 1.5 requires llama.cpp b13580+ (vision/video projector, \
+             PR #35153; token-aware chat parser, PR #35283)"
         );
     }
 

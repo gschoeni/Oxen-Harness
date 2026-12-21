@@ -439,9 +439,9 @@ chat template (and thus tool calling) works.
   feature the user asked for. Weights live in `~/.oxen-harness/models/`.
 - **`llama-server` resolution** prefers `LLAMA_SERVER`, then the desktop-managed
   runtime, then `PATH`/Homebrew. The managed Apple Silicon build is deliberately
-  pinned (now llama.cpp `b12977`, the v1.1.1 release and the first tagged
-  release with Qwen4's `qwen4exp` architecture; Inkling 2 Mini needs
-  `b12600`+, Flint `b11803`+, Muse Glimmer
+  pinned (now llama.cpp `b13580`, the first build with Muse Glimmer 1.5's
+  vision/video projector and token-aware chat parser; Qwen4 needs `b12969`+
+  for `qwen4exp`, Inkling 2 Mini `b12600`+, Flint `b11803`+, Muse Glimmer
   `b10353`+, Bonsai Q1 and mainline Q2
   CPU/Metal have worked since `b10002`); other platforms get an actionable
   install hint rather than a cryptic spawn error.
@@ -468,6 +468,17 @@ chat template (and thus tool calling) works.
   polled until the model loads, and the process killed on `Drop` so a session never
   leaks a background server. Selected at startup via `--local`; mid-session
   switching is deferred (see `04-backlog.md`).
+- **A drafter that ships with the weights is part of the model** (Dec 2026).
+  Muse Glimmer 1.5's repo publishes a DFlash-2 drafter beside the weights
+  (`dflash-…-INT4-Q4_K.gguf`, 1.75 GiB). It is downloaded with them as
+  `{id}.drafter.gguf_file` — the same non-`.gguf` suffix shards use, so it never
+  appears as a standalone model — and handed to `llama-server` as
+  `--spec-draft-model` with `-ngld 999`. No `--spec-type` is hardcoded:
+  llama.cpp reads the draft type from the GGUF's `general.architecture`
+  (`common_speculative_types_from_gguf`). The drafter's bytes count in
+  `size_bytes` and in `disk_bytes` because it is both downloaded and loaded;
+  `remove` and `partial_downloads` cover it like a shard. Catalog entries name
+  it with the optional `drafter` field.
 - New deps stayed minimal: `reqwest` (already in the tree) gained `stream`, plus
   `futures-util` + `dirs`. `mockito` (dev) tests the streaming download loop.
 

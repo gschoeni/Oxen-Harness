@@ -21,7 +21,12 @@ pub enum Runnable {
     /// The weights are on disk — serve them directly, no network needed.
     Installed { model: ModelRef, path: PathBuf },
     /// A catalog model with nothing on disk yet: download `model` first.
-    Downloadable { spec: ModelSpec, model: ModelRef },
+    /// The spec is boxed: it carries every catalog field and would otherwise
+    /// set the size of the whole enum.
+    Downloadable {
+        spec: Box<ModelSpec>,
+        model: ModelRef,
+    },
 }
 
 /// Resolve `<id>` against what's installed and what the catalog offers:
@@ -64,7 +69,10 @@ pub fn resolve_runnable(store: &ModelStore, id: &str) -> Result<Runnable, LocalE
         .or_else(|| refs.first())
         .cloned()
         .ok_or_else(|| LocalError::UnknownModel(id.to_string()))?;
-    Ok(Runnable::Downloadable { spec, model })
+    Ok(Runnable::Downloadable {
+        spec: Box::new(spec),
+        model,
+    })
 }
 
 #[cfg(test)]
@@ -106,6 +114,7 @@ mod tests {
                 },
                 shards: Vec::new(),
                 streamed_bytes: 0,
+                drafter: String::new(),
             };
             install(&store, &model);
 

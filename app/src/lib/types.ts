@@ -342,6 +342,9 @@ export interface ModelRef {
   shards?: string[];
   /** Bytes llama.cpp reads from disk on demand rather than loading. */
   streamed_bytes?: number;
+  /** A speculative-decoding drafter published beside the weights, fetched with
+   *  them and passed to llama-server as `--spec-draft-model`. */
+  drafter?: string;
 }
 
 /** A quant of a catalog model, annotated with fit + the exact ref to download. */
