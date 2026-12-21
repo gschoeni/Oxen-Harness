@@ -497,6 +497,13 @@ numbered lines in file order, with duplicates removed. Up to 32 ranges
 share the usual read limits. If a page fills, the result gives the next
 offset. An edit inside a skipped section still requires reading it first.
 
+Parallel file reads, searches, fetches and retrievals share space in the
+next prompt. Long command previews show both the exit status and the
+last diagnostic. When a result has a `<<ccr:…>>` handle, `retrieve_original`
+can read selected lines, find text with `grep`, or pull one value from a
+JSON document with `"pointer":"/items/0/title"`. A long result gives a
+`start_char` for the next page, even for single-line data.
+
 ### Images
 
 Drop a screenshot onto the terminal, paste one with **Ctrl+V**, or type

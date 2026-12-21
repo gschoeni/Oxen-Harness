@@ -23,20 +23,23 @@ use crate::{CallContext, ToolError, TypedTool};
 pub const RETRIEVE_ORIGINAL_TOOL: &str = "retrieve_original";
 
 /// What `retrieve_original` accepts.
-#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[derive(Default, serde::Deserialize, schemars::JsonSchema)]
 pub struct RetrieveArgs {
-    /// The hex hash from a `<<ccr:HASH ...>>` marker in earlier tool output.
+    /// Hash or <<ccr:HASH ...>> marker.
     pub hash: String,
-    /// Optional line range instead of the whole thing: "40-80", "120-", "-30".
+    /// Line range, e.g. "40-80", "120-", "-30".
     #[serde(default)]
     pub lines: Option<String>,
-    /// Optional case-insensitive search; returns matching lines with context.
+    /// Case-insensitive text search with context.
     #[serde(default)]
     pub grep: Option<String>,
-    /// Optional: split into this many pieces (2-64), each parked under its own
-    /// marker, and list them — for agents' `inputs`.
+    /// Split into 2-64 parked pieces for agent inputs.
     #[serde(default)]
     pub chunks: Option<usize>,
+    /// JSON Pointer, e.g. /items/0/title.
+    pub pointer: Option<String>,
+    /// Resume within the result (1-based character).
+    pub start_char: Option<usize>,
 }
 
 /// Most characters a whole retrieval hands back; past this the model is
@@ -63,13 +66,11 @@ impl TypedTool for RetrieveOriginalTool {
     type Args = RetrieveArgs;
 
     fn description(&self) -> &str {
-        "Read content parked behind a <<ccr:HASH>> marker — a tool result over the size cap, \
-         an agent's full reply, a patch, or rows compression removed. `lines` reads a slice, \
-         `grep` finds the lines that matter, `chunks` splits it into parked pieces for agents \
-         (spawn_agents / ask_model `inputs`). Read only what you need."
+        "Read parked output. Select only what you need with lines, grep or a JSON pointer, \
+         or use chunks for agent inputs. Omit selectors for the full text."
     }
 
-    async fn run(&self, args: RetrieveArgs, _call: &CallContext) -> Result<String, ToolError> {
+    async fn run(&self, args: RetrieveArgs, call: &CallContext) -> Result<String, ToolError> {
         // Accept the bare hash or a pasted marker (`<<ccr:HASH note>>`).
         let hash = args
             .hash
@@ -92,41 +93,82 @@ impl TypedTool for RetrieveOriginalTool {
                  original tool call if the full output is essential."
             ));
         };
-        if let Some(needle) = args
+        let selection = if let Some(pointer) = args.pointer.as_deref() {
+            if args.grep.is_some() || args.lines.is_some() || args.chunks.is_some() {
+                return Err(ToolError::InvalidArguments(
+                    "use pointer on its own with the hash".into(),
+                ));
+            }
+            let value: serde_json::Value = serde_json::from_str(&original).map_err(|e| {
+                ToolError::InvalidArguments(format!(
+                    "parked output is not a JSON document ({e}); use lines or grep"
+                ))
+            })?;
+            value
+                .pointer(pointer)
+                .ok_or_else(|| {
+                    ToolError::InvalidArguments(
+                "JSON pointer did not match; use /key/0/field with zero-based array indices".into()
+            )
+                })?
+                .to_string()
+        } else if let Some(needle) = args
             .grep
             .as_deref()
             .map(str::trim)
             .filter(|n| !n.is_empty())
         {
             let hits = harness_core::text::grep_lines(&original, needle, 2, 80);
-            return Ok(if hits.is_empty() {
+            if hits.is_empty() {
                 format!("no line contains {needle:?}")
             } else {
                 hits
-            });
-        }
-        if let Some(spec) = args.lines.as_deref() {
+            }
+        } else if let Some(spec) = args.lines.as_deref() {
             let (from, to) = harness_core::text::parse_line_range(spec).ok_or_else(|| {
                 ToolError::InvalidArguments(format!(
                     "lines must look like \"40-80\", \"120-\" or \"-30\" (got {spec:?})"
                 ))
             })?;
-            return Ok(harness_core::text::slice_lines(&original, from, to));
-        }
-        if let Some(count) = args.chunks {
-            return Ok(self.chunk(&original, count));
-        }
-        if original.chars().count() <= MAX_RETRIEVE_CHARS {
-            return Ok(original);
-        }
-        let head = harness_core::text::line_head(&original, MAX_RETRIEVE_CHARS);
-        Ok(format!(
-            "{}\n… [cut at {MAX_RETRIEVE_CHARS} chars; {}. Use lines, grep, or chunks for the \
-             rest]",
-            head.text,
-            head.resume_hint()
-        ))
+            harness_core::text::slice_lines(&original, from, to)
+        } else if let Some(count) = args.chunks {
+            self.chunk(&original, count)
+        } else {
+            original
+        };
+        page(
+            selection,
+            args.start_char.unwrap_or(1),
+            call.page_chars.unwrap_or(MAX_RETRIEVE_CHARS),
+        )
     }
+}
+
+/// A line range or grep can still be megabytes (a one-line JSON document).
+/// Page the selected text so even a single long line is recoverable.
+fn page(text: String, start: usize, cap: usize) -> Result<String, ToolError> {
+    let cap = cap.clamp(100, MAX_RETRIEVE_CHARS);
+    if start == 1 && text.chars().count() <= cap {
+        return Ok(text);
+    }
+    let rest = start
+        .checked_sub(1)
+        .and_then(|skip| text.char_indices().nth(skip))
+        .map(|(i, _)| &text[i..])
+        .ok_or_else(|| {
+            ToolError::InvalidArguments(
+                "start_char must be within the selected text (1-based)".into(),
+            )
+        })?;
+    if rest.chars().count() <= cap {
+        return Ok(rest.to_string());
+    }
+    let take = cap - 80;
+    let part: String = rest.chars().take(take).collect();
+    Ok(format!(
+        "{part}\n… [repeat the same selection with start_char={}]",
+        start + take
+    ))
 }
 
 impl RetrieveOriginalTool {
@@ -161,6 +203,64 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn reads_one_nested_value_without_sending_the_rest_of_the_json() {
+        let store = Arc::new(CcrStore::default());
+        let data = serde_json::json!({"issues":[{"a/b":"fixed", "body":"x".repeat(5000)}]});
+        let hash = store.put(&data.to_string());
+        let tool = RetrieveOriginalTool::new(store.clone());
+        let out = tool
+            .invoke(serde_json::json!({"hash":hash,"pointer":"/issues/0/a~1b"}))
+            .await
+            .unwrap();
+        assert_eq!(out, r#""fixed""#);
+        let missing = tool
+            .invoke(serde_json::json!({"hash":hash,"pointer":"/issues/5"}))
+            .await
+            .unwrap_err();
+        assert!(missing.to_string().contains("pointer"));
+        let other = store.put("unparseable private log");
+        let err = tool
+            .invoke(serde_json::json!({"hash":other,"pointer":"/data"}))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("JSON"));
+        assert!(!err.to_string().contains("private"));
+    }
+
+    #[tokio::test]
+    async fn wide_lines_and_grep_results_page_without_splitting_unicode_or_losing_text() {
+        let store = Arc::new(CcrStore::default());
+        let raw = format!("needle {} end", "🦀".repeat(300));
+        let hash = store.put(&raw);
+        let tool = RetrieveOriginalTool::new(store);
+        let call = CallContext {
+            page_chars: Some(190),
+            ..Default::default()
+        };
+        for mut args in [
+            serde_json::json!({"hash":hash}),
+            serde_json::json!({"hash":hash, "lines":"1-"}),
+            serde_json::json!({"hash":hash, "grep":"needle"}),
+        ] {
+            let full = tool.invoke(args.clone()).await.unwrap();
+            let mut joined = String::new();
+            for _ in 0..5 {
+                let page = tool.invoke_from(args.clone(), &call).await.unwrap();
+                assert!(page.chars().count() <= 190);
+                let Some((text, note)) = page.rsplit_once("\n… [") else {
+                    joined.push_str(&page);
+                    break;
+                };
+                joined.push_str(text);
+                let next = joined.chars().count() + 1;
+                assert!(note.contains(&format!("start_char={next}")), "{note}");
+                args["start_char"] = serde_json::json!(next);
+            }
+            assert_eq!(joined, full);
+        }
+    }
+
+    #[tokio::test]
     async fn retrieves_stored_original_by_hash_or_pasted_marker() {
         let store = Arc::new(CcrStore::default());
         let hash = store.put("the full original output");
@@ -170,9 +270,7 @@ mod tests {
             .run(
                 RetrieveArgs {
                     hash: hash.clone(),
-                    lines: None,
-                    grep: None,
-                    chunks: None,
+                    ..Default::default()
                 },
                 &CallContext::default(),
             )
@@ -185,9 +283,7 @@ mod tests {
             .run(
                 RetrieveArgs {
                     hash: format!("<<ccr:{hash} 42_rows_offloaded>>"),
-                    lines: None,
-                    grep: None,
-                    chunks: None,
+                    ..Default::default()
                 },
                 &CallContext::default(),
             )
@@ -210,6 +306,7 @@ mod tests {
             lines: lines.map(str::to_owned),
             grep: grep.map(str::to_owned),
             chunks,
+            ..Default::default()
         };
 
         assert_eq!(
@@ -259,9 +356,7 @@ mod tests {
             .run(
                 RetrieveArgs {
                     hash: "ffffffffffff".into(),
-                    lines: None,
-                    grep: None,
-                    chunks: None,
+                    ..Default::default()
                 },
                 &CallContext::default(),
             )
@@ -277,9 +372,7 @@ mod tests {
             .run(
                 RetrieveArgs {
                     hash: "  ".into(),
-                    lines: None,
-                    grep: None,
-                    chunks: None,
+                    ..Default::default()
                 },
                 &CallContext::default(),
             )

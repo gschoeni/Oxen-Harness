@@ -25,6 +25,21 @@
 
 use harness_llm::types::{ChatMessage, MessageContent};
 
+/// A reply can ask for many tools. None of their results is stale until
+/// the assistant has had a chance to see them, even if a user steers first.
+pub(crate) fn pending_results(messages: &[ChatMessage]) -> usize {
+    let mut count = 0;
+    for message in messages.iter().rev() {
+        match message.role.as_str() {
+            "assistant" if message.tool_calls.is_some() => return count,
+            "assistant" => break,
+            "tool" => count += 1,
+            _ => {}
+        }
+    }
+    0
+}
+
 /// Replace the content of all but the most recent `keep_recent_tools` `tool`
 /// messages with a short stub, returning the number of characters freed.
 ///
@@ -83,7 +98,8 @@ fn prunable_tool_results(
         .filter(|(_, m)| m.role == "tool")
         .map(|(i, _)| i)
         .collect();
-    let protect_from = tool_indices.len().saturating_sub(keep_recent_tools);
+    let keep = keep_recent_tools.max(pending_results(messages));
+    let protect_from = tool_indices.len().saturating_sub(keep);
     tool_indices[..protect_from]
         .iter()
         .filter_map(|&i| {

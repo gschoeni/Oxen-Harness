@@ -21,6 +21,25 @@ patch on its own cannot establish what the rest of the file looked like,
 so a resumed edit may need another read. Compaction treats disjoint ranges
 conservatively and never uses them as proof of a whole-file reread.
 
+## Budget parallel reads together — 2026-12-21
+
+Goose [keeps related tool calls together during compaction](https://github.com/aaif-goose/goose/blob/d7dcf763dfddd8e2fe123320fcee593c555406e6/crates/goose/src/agents/state_machine/ops_tool_pair_compaction.rs)
+and [retains both ends of shell output](https://github.com/aaif-goose/goose/blob/d7dcf763dfddd8e2fe123320fcee593c555406e6/crates/goose/src/agents/platform_extensions/developer/shell.rs).
+Oxen keeps the IDs and output order of every parallel call. Until the
+assistant answers, their results are exempt from stale-result pruning and
+compression. A shared page allowance for file reads, searches, web fetches
+and retrievals keeps a batch from spending the per-result cap many times.
+It uses 80% of estimated free space, up to the configured result cap, with
+a floor for one long source line per call. This is a sizing heuristic.
+Large batches, conventions and attachments can still exceed a small window.
+
+Source reads stop at a line boundary before recording what can be edited.
+Command previews keep both the status and the final diagnostic. Parked
+output can be queried locally by JSON Pointer or paged by character after
+selection, so returning one long line cannot bypass the retrieval limit.
+Turning off optional compression leaves the registry's overflow retrieval
+tool in place. The overflow store remains session-local and bounded.
+
 ## Research subagents — 2026-09-29
 
 Research is an opt-in per-lane allowlist, not a permission-mode shortcut or

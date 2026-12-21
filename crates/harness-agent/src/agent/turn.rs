@@ -24,13 +24,19 @@ use super::{build_user_message, Agent};
 /// a non-empty reply.
 const MAX_EMPTY_RESAMPLES: u32 = 2;
 
-/// The bookkeeping one turn carries across its rounds.
-///
-/// All of it is per-turn by design: a corrective that fired in an earlier turn
-/// must not suppress itself now, and an older incomplete plan must not hijack
-/// an unrelated follow-up question.
 /// How much of a parked tool result the model still sees inline.
-const PARKED_HEAD_CHARS: usize = 4_000;
+const PARKED_PREVIEW_CHARS: usize = 4_000;
+
+fn paged_read(tool: &str) -> bool {
+    matches!(
+        tool,
+        harness_tools::READ_FILE_TOOL
+            | harness_tools::SEARCH_FILES_TOOL
+            | harness_tools::FIND_FILES_TOOL
+            | harness_tools::WEB_FETCH_TOOL
+            | harness_tools::RETRIEVE_ORIGINAL_TOOL
+    )
+}
 
 /// Tools whose results are already cut to size by the tool itself — a
 /// retrieval the model asked for exactly, and the agent tools, whose
@@ -57,6 +63,8 @@ const ALLOWANCE_WARN_PERCENT_LEFT: u64 = 20;
 /// than the estimate assumed, by an unknown amount, so aim well under it.
 const OVERFLOW_RETRY_PERCENT: usize = 70;
 
+/// A corrective from an earlier turn must not suppress itself now, and
+/// an older incomplete plan must not hijack an unrelated follow-up.
 #[derive(Default)]
 struct TurnState {
     /// A one-shot corrective appended to the *next* request only. Never
@@ -526,23 +534,61 @@ impl Agent {
         }
     }
 
-    /// Park a tool result longer than [`AgentConfig::tool_result_cap`] in
+    /// Share one result allowance across a batch of independent reads.
+    /// Leave a fifth of the available space for message framing, path rules
+    /// and estimation error. Near the window, give each tool enough for at
+    /// least one long source line and let compaction reclaim old results.
+    fn read_page_chars(&self, calls: &[harness_llm::ToolCall]) -> Option<usize> {
+        let count = calls
+            .iter()
+            .filter(|c| paged_read(&c.function.name))
+            .count();
+        let cap = self.config.tool_result_cap;
+        if count == 0 || cap == 0 {
+            return None;
+        }
+        let budget = budget::prompt_budget(
+            self.context_window(),
+            self.config.effective_response_reserve(),
+        );
+        let free = budget.saturating_sub(self.context_tokens());
+        let chars = budget::chars_for_tokens((free as f64 / self.token_ratio) as usize);
+        Some(
+            (cap.min(chars.saturating_mul(4) / 5) / count)
+                .max(2_400)
+                .min(cap),
+        )
+    }
+
+    /// Park a tool result longer than the inline allowance in
     /// the registry's overflow store, returning its head plus the handle.
     /// Retrievals are never re-parked (the model asked for exactly that),
     /// and nothing is parked without a store to retrieve from.
-    fn park_oversized(&self, tool: &str, result: String) -> String {
-        let cap = self.config.tool_result_cap;
-        if cap == 0 || bounded_by_construction(tool) {
+    fn park_oversized(&self, tool: &str, result: String, cap: usize) -> String {
+        if cap == 0 || bounded_by_construction(tool)
+            // read_file has already paged at a line boundary. Keep any
+            // once-per-session project conventions it appended intact.
+            || (tool == harness_tools::READ_FILE_TOOL && self.tools.files().is_some())
+            || self.tools.get(harness_tools::RETRIEVE_ORIGINAL_TOOL).is_none()
+        {
             return result;
         }
         let Some(store) = self.tools.overflow_store() else {
             return result;
         };
-        if result.chars().count() <= cap {
+        if result.len() <= cap || result.chars().count() <= cap {
             return result;
         }
         let hash = store.put(&result);
-        let head = harness_core::text::line_head(&result, PARKED_HEAD_CHARS);
+        let preview = PARKED_PREVIEW_CHARS.min(cap.saturating_sub(320));
+        if super::tools::is_command_output(tool) {
+            return format!(
+                "{}\n[Full output: {}. Use retrieve_original with lines or grep for the omitted middle.]",
+                super::tools::command_preview(&result, preview),
+                harness_compress::ccr::describe(&hash, "full_output", &result)
+            );
+        }
+        let head = harness_core::text::line_head(&result, preview);
         format!(
             "{}\n… [this result is {} — over the {cap}-char cap; {}. retrieve_original with \
              lines:\"a-b\" or grep:\"pattern\" reads a slice; chunks:n splits it into pieces \
@@ -951,11 +997,20 @@ impl Agent {
         );
         let calls = &assembled.tool_calls;
 
+        let page = self.read_page_chars(calls);
         let mut prepared = Vec::with_capacity(calls.len());
         for (index, call) in calls.iter().enumerate() {
+            let page_chars = page.filter(|_| paged_read(&call.function.name));
             prepared.push(
-                self.prepare_tool(index, call, reply_truncated, turn.turn_seq, on_event)
-                    .await,
+                self.prepare_tool(
+                    index,
+                    call,
+                    reply_truncated,
+                    turn.turn_seq,
+                    page_chars,
+                    on_event,
+                )
+                .await,
             );
         }
 
@@ -1014,7 +1069,10 @@ impl Agent {
             }
             // A result past the cap is parked behind a handle: the model reads
             // its head and decides what to slice, grep, or delegate.
-            let result = self.park_oversized(&call.function.name, result);
+            let cap = page
+                .filter(|_| paged_read(&call.function.name))
+                .unwrap_or(self.config.tool_result_cap);
+            let result = self.park_oversized(&call.function.name, result, cap);
             // A tool that produced an image (e.g. the preview screenshot) marks
             // it in-band; the `tool` role is text-only, so the image rides in
             // as a user message after the round's results.
@@ -1140,6 +1198,127 @@ mod tests {
     use tokio_util::sync::CancellationToken;
 
     use super::*;
+
+    #[tokio::test]
+    async fn parallel_reads_page_at_the_source_and_fit_a_small_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut calls = Vec::new();
+        for i in 0..4 {
+            let path = format!("file{i}.txt");
+            std::fs::write(
+                dir.path().join(&path),
+                format!("start-{i}\n{}", "abcdefghij\n".repeat(650)),
+            )
+            .unwrap();
+            calls.push(serde_json::json!({
+                "index":i, "id":format!("r{i}"), "function":{
+                    "name":"read_file", "arguments":serde_json::json!({"path":path}).to_string()
+                }
+            }));
+        }
+        let mut server = mockito::Server::new_async().await;
+        let chunk = serde_json::json!({"choices":[{"index":0,"delta":{"tool_calls":calls},"finish_reason":"tool_calls"}]});
+        let first = server
+            .mock("POST", "/chat/completions")
+            .with_status(200)
+            .with_header("content-type", "text/event-stream")
+            .with_body(format!("data: {chunk}\n\ndata: [DONE]\n\n"))
+            .expect(1)
+            .create_async()
+            .await;
+        let second = server
+            .mock("POST", "/chat/completions")
+            .match_request(|req| {
+                let body: serde_json::Value = serde_json::from_slice(req.body().unwrap()).unwrap();
+                let results: Vec<_> = body["messages"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|m| m["role"] == "tool")
+                    .collect();
+                results.len() == 4
+                    && results.iter().enumerate().all(|(i, r)| {
+                        r["tool_call_id"] == format!("r{i}")
+                            && r["content"].as_str().is_some_and(|s| {
+                                s.contains(&format!("start-{i}"))
+                                    && s.contains("continue with offset=")
+                            })
+                    })
+            })
+            .with_status(200)
+            .with_header("content-type", "text/event-stream")
+            .with_body(sse_prose("all four visible"))
+            .expect(1)
+            .create_async()
+            .await;
+        let tools =
+            ToolRegistry::default_for_workspace(harness_tools::Workspace::new(dir.path()).unwrap());
+        let files = tools.files().unwrap().clone();
+        let store = Arc::new(HistoryStore::open_in_memory().unwrap());
+        let session = test_session(&store, "m");
+        let mut agent = Agent::new(
+            OxenClient::new(server.url(), "key", "m"),
+            tools,
+            store,
+            session,
+            AgentConfig {
+                model: "m".into(),
+                system_prompt: None,
+                context_window: Some(8_192),
+                response_reserve: Some(1_024),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let reply = agent.run_turn("compare the files", |_| {}).await.unwrap();
+        assert_eq!(reply, "all four visible");
+        assert!(agent.context_tokens() <= 7168);
+        for i in 0..4 {
+            let path = dir.path().join(format!("file{i}.txt"));
+            assert_eq!(files.unseen_around(&path, 1, 1), None);
+            assert!(files.unseen_around(&path, 651, 651).is_some());
+        }
+        first.assert_async().await;
+        second.assert_async().await;
+    }
+
+    #[test]
+    fn large_shell_results_keep_exit_status_and_final_diagnostic_in_both_previews() {
+        let dir = tempfile::tempdir().unwrap();
+        let tools =
+            ToolRegistry::default_for_workspace(harness_tools::Workspace::new(dir.path()).unwrap());
+        let overflow = tools.overflow_store().unwrap().clone();
+        let store = Arc::new(HistoryStore::open_in_memory().unwrap());
+        let session = test_session(&store, "m");
+        let agent = Agent::new(
+            OxenClient::new("http://localhost", "key", "m"),
+            tools,
+            store,
+            session,
+            AgentConfig::default(),
+        )
+        .unwrap();
+        let output = format!(
+            "exit_code: 1\n{}fatal: missing manifest",
+            "中".repeat(31_000)
+        );
+        let mut events = Vec::new();
+        Agent::emit_tool_end("c", "run_shell", &output, &mut |e| events.push(e.clone()));
+        let AgentEvent::ToolEnd { result, .. } = &events[0] else {
+            panic!("expected a preview")
+        };
+        let preview =
+            agent.park_oversized("run_shell", output.clone(), agent.config.tool_result_cap);
+        for shown in [result, &preview] {
+            assert!(shown.starts_with("exit_code: 1"));
+            assert!(shown.contains("fatal: missing manifest"));
+            assert!(shown.chars().count() < 4500);
+        }
+        assert_eq!(
+            overflow.get(&harness_compress::ccr::hash_content(&output)),
+            Some(output)
+        );
+    }
 
     #[tokio::test]
     async fn a_round_budget_nudges_then_stops_a_turn_that_never_converges() {

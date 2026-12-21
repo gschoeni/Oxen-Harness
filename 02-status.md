@@ -5,7 +5,7 @@
 
 ---
 
-## Focused reads — 2026-12-21
+## Focused reads and parallel tool results — 2026-12-21
 
 The shared agent can read up to 32 sections of a file in one call and
 restore partial reads after a restart. The regression fixture compares
@@ -13,6 +13,11 @@ three five-line sections with a contiguous 1,000-line read and requires
 the selected output to be less than one tenth the size. This measures
 tool output bytes. Model billing depends on the rest of the request and
 the provider cache.
+
+A mock 8,192-token turn that previously overflowed now sees all four
+parallel file results. File pages, JSON Pointer and character paging use
+the existing tools. Oversized command previews retain final diagnostics
+for the model and the UI. See `03-decisions.md` for the Goose comparison.
 
 ## Cache-aware compaction — 2026-12-11
 

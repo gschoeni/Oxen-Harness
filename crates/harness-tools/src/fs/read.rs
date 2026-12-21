@@ -68,7 +68,7 @@ impl TypedTool for ReadFileTool {
          (2000 total). Read elided lines before editing. Omit number/tab in edit_file."
     }
 
-    async fn run(&self, args: ReadFileArgs, _call: &CallContext) -> Result<String, ToolError> {
+    async fn run(&self, args: ReadFileArgs, call: &CallContext) -> Result<String, ToolError> {
         let path = self.workspace.resolve(&args.path)?;
 
         let selection = Selection::parse(&args)?;
@@ -80,7 +80,13 @@ impl TypedTool for ReadFileTool {
         }
 
         let file = path.clone();
-        let result = tokio::task::spawn_blocking(move || read_text(&file, selection))
+        // Leave room for the continuation and always make at least one
+        // line of progress, even at the end of a small context window.
+        let page = call.page_chars.map_or(MAX_READ_CHARS, |n| {
+            n.saturating_sub(160)
+                .clamp(MAX_LINE_LEN + 80, MAX_READ_CHARS)
+        });
+        let result = tokio::task::spawn_blocking(move || read_text(&file, selection, page))
             .await
             .map_err(|e| ToolError::Execution(format!("read {}: {e}", path.display())))?
             .map_err(|e| ToolError::Execution(format!("read {}: {e}", path.display())))?;
@@ -145,7 +151,7 @@ struct FileRead {
 
 /// Parse and render on a blocking worker. An outline that isn't worthwhile
 /// falls back to numbering the same bytes, even if the file grew during IO.
-fn read_text(path: &Path, selection: Selection) -> std::io::Result<FileRead> {
+fn read_text(path: &Path, selection: Selection, page: usize) -> std::io::Result<FileRead> {
     let mut file = std::fs::File::open(path)?;
     let mut prefix = Vec::new();
     if selection.outline
@@ -158,8 +164,7 @@ fn read_text(path: &Path, selection: Selection) -> std::io::Result<FileRead> {
         if prefix.len() as u64 <= outline::MAX_OUTLINE_BYTES {
             if let Ok(source) = std::str::from_utf8(&prefix) {
                 if let Some(outline) = outline::summarize(path, source).filter(|o| {
-                    o.text.lines().count() <= DEFAULT_READ_LIMIT
-                        && o.text.chars().count() <= MAX_READ_CHARS
+                    o.text.lines().count() <= DEFAULT_READ_LIMIT && o.text.chars().count() <= page
                 }) {
                     return Ok(FileRead {
                         text: format!(
@@ -176,7 +181,7 @@ fn read_text(path: &Path, selection: Selection) -> std::io::Result<FileRead> {
             }
         }
     }
-    read_numbered(prefix.as_slice().chain(file), selection)
+    read_numbered(prefix.as_slice().chain(file), selection, page)
 }
 
 /// Image extensions `read_file` shows rather than reads as text.
@@ -213,10 +218,14 @@ async fn image_summary(path: &Path, display: &str) -> Option<String> {
 
 /// One bounded pass, including skipped lines in the fingerprint so an
 /// external change between two displayed sections still invalidates an edit.
-fn read_numbered(mut reader: impl Read, selection: Selection) -> std::io::Result<FileRead> {
+fn read_numbered(
+    mut reader: impl Read,
+    selection: Selection,
+    page: usize,
+) -> std::io::Result<FileRead> {
     let mut result = FileRead::default();
     let mut ranges = selection.ranges.iter().copied().peekable();
-    let mut remaining = MAX_READ_CHARS;
+    let mut remaining = page;
     let mut shown = 0;
     let mut resume = None;
     let mut render_line = |bytes: &[u8]| {

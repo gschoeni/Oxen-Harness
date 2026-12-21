@@ -66,8 +66,8 @@ impl Agent {
     /// (e.g. from a meter toggle), registering or removing the
     /// `retrieve_original` tool to match. Turning `On` off is always safe: the
     /// transcript keeps every original, compression only ever shapes what's
-    /// sent. Markers from a previous `On` period stop being resolvable (their
-    /// store is dropped), which the retrieve tool reports gracefully.
+    /// sent. A registry's own overflow store and retrieval tool survive
+    /// mode switches because large results use them even with compression off.
     pub fn set_compression_mode(&mut self, mode: CompressionMode) {
         if mode == self.config.compression {
             return;
@@ -79,8 +79,10 @@ impl Agent {
                 self.ccr = setup_compression(&self.config, &mut self.base_tools);
             }
             CompressionMode::Audit | CompressionMode::Off => {
-                self.base_tools
-                    .remove(harness_tools::RETRIEVE_ORIGINAL_TOOL);
+                if self.base_tools.overflow_store().is_none() {
+                    self.base_tools
+                        .remove(harness_tools::RETRIEVE_ORIGINAL_TOOL);
+                }
                 self.ccr = None;
             }
         }
@@ -144,11 +146,11 @@ impl Agent {
                 }
             })
             .collect();
-        let plan = compression_plan(
-            &sizes,
-            self.compress_cfg.keep_recent_tools,
-            COMPRESS_BATCH_CHARS,
-        );
+        // Only defer the new results. Changing keep_recent for the entire
+        // replay could undo a batch that was already sent compressed.
+        let keep = self.compress_cfg.keep_recent_tools;
+        let extra = crate::compact::pending_results(&messages).saturating_sub(keep);
+        let plan = compression_plan(&sizes[..sizes.len() - extra], keep, COMPRESS_BATCH_CHARS);
 
         let apply = self.config.compression == CompressionMode::On;
         // Audit passes no store: the identical pipeline runs, nothing is kept.
@@ -399,6 +401,77 @@ mod tests {
             .filter(|m| m.content_text().is_some_and(|t| t.contains("heartbeat ok")))
             .count();
         assert_eq!(originals, 3, "in-memory transcript must stay uncompressed");
+    }
+
+    #[test]
+    fn every_result_in_a_parallel_reply_gets_one_turn_in_full() {
+        let store = Arc::new(HistoryStore::open_in_memory().unwrap());
+        let session = test_session(&store, "m");
+        let mut agent = Agent::new(
+            OxenClient::new("http://localhost", "k", "m"),
+            ToolRegistry::new(),
+            store,
+            session,
+            AgentConfig {
+                compression: CompressionMode::On,
+                system_prompt: None,
+                ..AgentConfig::default()
+            },
+        )
+        .unwrap();
+        let calls = (0..4)
+            .map(|i| harness_llm::ToolCall {
+                id: format!("r{i}"),
+                kind: "function".into(),
+                function: harness_llm::FunctionCall {
+                    name: "search_files".into(),
+                    arguments: "{}".into(),
+                },
+            })
+            .collect();
+        agent
+            .messages
+            .push(ChatMessage::assistant_with_tools(String::new(), calls));
+        for i in 0..4 {
+            agent.messages.push(ChatMessage::tool_result(
+                format!("r{i}"),
+                repetitive_json_rows(200),
+            ));
+        }
+        // Steering between rounds must not age the just-produced results.
+        agent
+            .messages
+            .push(ChatMessage::user("also check the first one"));
+        let (_, report) = agent.prepare_outbound();
+        assert_eq!(report.results_compressed, 0);
+        assert_eq!(crate::compact::prunable_tool_chars(&agent.messages, 2), 0);
+        agent.messages.push(ChatMessage::assistant("done"));
+        let (_, report) = agent.prepare_outbound();
+        assert_eq!(report.results_compressed, 2);
+        assert!(crate::compact::prunable_tool_chars(&agent.messages, 2) > 0);
+    }
+
+    #[test]
+    fn toggling_compression_preserves_the_registrys_own_retrieval_tool() {
+        let dir = tempfile::tempdir().unwrap();
+        let tools =
+            ToolRegistry::default_for_workspace(harness_tools::Workspace::new(dir.path()).unwrap());
+        let store = Arc::new(HistoryStore::open_in_memory().unwrap());
+        let session = test_session(&store, "m");
+        let mut agent = Agent::new(
+            OxenClient::new("http://localhost", "k", "m"),
+            tools,
+            store,
+            session,
+            AgentConfig::default(),
+        )
+        .unwrap();
+        agent.set_compression_mode(CompressionMode::On);
+        agent.set_compression_mode(CompressionMode::Off);
+        assert!(agent
+            .tools
+            .get(harness_tools::RETRIEVE_ORIGINAL_TOOL)
+            .is_some());
     }
 
     #[test]
