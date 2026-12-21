@@ -80,7 +80,7 @@ impl ModelStore {
 
     /// Local path of a model's speculative-decoding drafter, when it ships one.
     pub fn drafter_path(&self, id: &str) -> PathBuf {
-        self.dir.join(format!("{id}.drafter{SHARD_SUFFIX}"))
+        self.dir.join(drafter_name(id))
     }
 
     /// Local path a model's metadata sidecar occupies.
@@ -101,20 +101,31 @@ impl ModelStore {
             .map(|m| m.len())
     }
 
-    /// Bytes a model occupies on disk: its weights plus any shards and drafter.
-    /// Unlike [`Self::installed_size`], which is what loads into memory, this is
-    /// what deleting the model gives back.
+    /// Bytes a model occupies on disk — its weights, any shards, and its
+    /// drafter. This is both what deleting the model gives back and, less
+    /// anything streamed, what the memory plan counts.
     pub fn disk_bytes(&self, id: &str) -> Option<u64> {
-        let shards: u64 = shards_beside(&self.path_for(id))
+        let aux: u64 = self
+            .auxiliary_paths(id)
             .iter()
             .filter_map(|p| std::fs::metadata(p).ok())
             .map(|m| m.len())
             .sum();
-        let drafter = std::fs::metadata(self.drafter_path(id)).map_or(0, |m| m.len());
-        Some(self.installed_size(id)? + shards + drafter)
+        Some(self.installed_size(id)? + aux)
     }
 
-    /// Total bytes used by all model files (weights and shards) in the store.
+    /// The files that sit beside a model's weights: its shards and its drafter.
+    fn auxiliary_paths(&self, id: &str) -> Vec<PathBuf> {
+        let mut paths = shards_beside(&self.path_for(id));
+        let drafter = self.drafter_path(id);
+        if drafter.is_file() {
+            paths.push(drafter);
+        }
+        paths
+    }
+
+    /// Total bytes used by all model files (weights, shards, and drafters) in
+    /// the store.
     pub fn total_disk_used(&self) -> u64 {
         let Ok(entries) = std::fs::read_dir(&self.dir) else {
             return 0;
@@ -239,26 +250,20 @@ impl ModelStore {
             std::fs::remove_file(&gguf)?;
         }
         let _ = std::fs::remove_file(self.meta_path(id));
-        let mut had_part = false;
-        let drafter = self.drafter_path(id);
-        if drafter.is_file() {
-            had_part = true;
-            std::fs::remove_file(&drafter)?;
-        }
+        let mut had_aux = false;
         if let Ok(entries) = std::fs::read_dir(&self.dir) {
             for entry in entries.flatten() {
                 let path = entry.path();
                 let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
                     continue;
                 };
-                let is_shard = shard_number(id, name).is_some();
-                if is_shard || partial_owner(name) == Some(id) {
-                    had_part = true;
+                if is_auxiliary_of(id, name) || partial_owner(name) == Some(id) {
+                    had_aux = true;
                     std::fs::remove_file(&path)?;
                 }
             }
         }
-        Ok(existed || had_part)
+        Ok(existed || had_aux)
     }
 
     /// Download a model's GGUF, writing its sidecar on success. `token` is an
@@ -422,8 +427,20 @@ pub fn shards_beside(model: &Path) -> Vec<PathBuf> {
 /// directory can't be read.
 pub fn drafter_beside(model: &Path) -> Option<PathBuf> {
     let (dir, id) = (model.parent()?, model.file_stem()?.to_str()?);
-    let path = dir.join(format!("{id}.drafter{SHARD_SUFFIX}"));
+    let path = dir.join(drafter_name(id));
     path.is_file().then_some(path)
+}
+
+/// The on-disk filename of `id`'s drafter. The non-`.gguf` suffix keeps it out
+/// of every `.gguf` listing, the way a shard's does.
+fn drafter_name(id: &str) -> String {
+    format!("{id}.drafter{SHARD_SUFFIX}")
+}
+
+/// Whether `name` is a file that belongs beside model `id`'s weights — a shard
+/// or its drafter.
+fn is_auxiliary_of(id: &str, name: &str) -> bool {
+    shard_number(id, name).is_some() || name == drafter_name(id)
 }
 
 /// `n` when `name` is shard `n` of model `id` (`{id}.shard{n}.gguf_file`).
@@ -778,7 +795,7 @@ mod tests {
     }
 
     #[test]
-    fn a_drafter_is_fetched_with_the_weights_and_removed_with_them() {
+    fn a_drafter_counts_toward_disk_and_memory_and_is_removed_with_the_model() {
         let (_d, store) = store();
         let m = sample_ref("glimmer");
         let mut m = ModelRef {
@@ -874,6 +891,60 @@ mod tests {
             )
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_drafter_downloads_before_the_weights_and_lands_beside_them() {
+        let mut server = mockito::Server::new_async().await;
+        let weights = server
+            .mock("GET", "/glimmer.gguf")
+            .with_body(vec![1u8; 300])
+            .create_async()
+            .await;
+        let drafter = server
+            .mock("GET", "/dflash-glimmer.gguf")
+            .with_body(vec![9u8; 700])
+            .create_async()
+            .await;
+
+        let (_d, store) = store();
+        let mut m = sample_ref("glimmer");
+        m.size_bytes = 1000;
+        m.drafter = "dflash-glimmer.gguf".into();
+        let mut seen = Vec::new();
+        store
+            .download_from(
+                &m,
+                &DownloadUrls {
+                    weights: format!("{}/glimmer.gguf", server.url()),
+                    shards: &[],
+                    drafter: Some(format!("{}/dflash-glimmer.gguf", server.url())),
+                },
+                None,
+                None,
+                |p| seen.push((p.downloaded, p.total)),
+            )
+            .await
+            .unwrap();
+
+        // The drafter lands under its non-`.gguf` name, so it is never listed
+        // as a standalone model, and `server_args` can find it by the weights.
+        assert_eq!(
+            std::fs::read(store.drafter_path("glimmer")).unwrap(),
+            vec![9u8; 700]
+        );
+        assert_eq!(
+            crate::store::drafter_beside(&store.path_for("glimmer")),
+            Some(store.drafter_path("glimmer"))
+        );
+        assert_eq!(store.installed().len(), 1, "the drafter is not a model");
+        // Both files count toward disk use and the memory plan.
+        assert_eq!(store.disk_bytes("glimmer"), Some(1000));
+        // Progress runs across both files against the catalog's combined size.
+        assert_eq!(seen.last(), Some(&(1000, Some(1000))));
+        assert!(seen.windows(2).all(|w| w[0].0 <= w[1].0));
+        weights.assert_async().await;
+        drafter.assert_async().await;
     }
 
     #[tokio::test]
