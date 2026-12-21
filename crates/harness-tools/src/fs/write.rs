@@ -38,6 +38,31 @@ impl WriteFileTool {
     fn relative(&self, resolved: &Path) -> std::path::PathBuf {
         relative_to(&self.workspace, resolved)
     }
+
+    fn guard_overwrite(&self, display: &str, path: &Path, current: &str) -> Result<(), ToolError> {
+        self.state.guard(display, path, current)?;
+        if !self.state.requires_read() {
+            return Ok(());
+        }
+        // A fresh fingerprint covers the whole file even when the read
+        // showed only a few ranges. A rewrite touches every line.
+        let through = match self.state.seen_ranges(path).first() {
+            Some((1, end)) => *end,
+            _ => 0,
+        };
+        let Some(line) = current.lines().nth(through) else {
+            return Ok(());
+        };
+        let next = through + 1;
+        let hint = if line.chars().nth(super::MAX_LINE_LEN).is_some() {
+            format!("Line {next} exceeds the read_file line limit.")
+        } else {
+            format!("Read the missing lines with read_file starting at offset={next}.")
+        };
+        Err(ToolError::InvalidArguments(format!(
+            "Cannot overwrite {display} with unread lines. {hint} Use edit_file for a targeted change."
+        )))
+    }
 }
 
 /// Arguments to `write_file`.
@@ -60,8 +85,7 @@ impl TypedTool for WriteFileTool {
 
     fn description(&self) -> &str {
         "Create or overwrite a text file at a path relative to the workspace root. \
-         Overwriting an existing file requires having read it first (use `edit_file` \
-         for changes to part of a file)."
+         Read every line before overwriting. Use edit_file for partial changes."
     }
 
     async fn run(&self, args: WriteFileArgs, _call: &CallContext) -> Result<String, ToolError> {
@@ -82,7 +106,7 @@ impl TypedTool for WriteFileTool {
             }
         };
         if let Some(current) = &before {
-            self.state.guard(&args.path, &path, current)?;
+            self.guard_overwrite(&args.path, &path, current)?;
         }
         if let Some(parent) = path.parent() {
             tokio::fs::create_dir_all(parent).await?;
@@ -135,6 +159,50 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, ToolError::InvalidArguments(_)));
         assert_eq!(read_raw(&ws, "old.rs").await, "important\n");
+    }
+
+    #[tokio::test]
+    async fn a_partial_read_cannot_authorize_overwriting_unseen_lines() {
+        let (_dir, ws) = workspace();
+        let (read, write_tool, _, _) = gated_tools(&ws);
+        let original = "alpha\nkeep me\ngamma\n";
+        write(&ws, "old.txt", original).await;
+        read.invoke(serde_json::json!({"path":"old.txt","ranges":["1","3"]}))
+            .await
+            .unwrap();
+        let overwrite = serde_json::json!({"path":"old.txt","contents":"replacement"});
+        let error = write_tool.invoke(overwrite.clone()).await.unwrap_err();
+        let hint = error.to_string();
+        assert!(
+            hint.contains("offset=2") && hint.contains("edit_file"),
+            "{hint}"
+        );
+        assert_eq!(read_raw(&ws, "old.txt").await, original);
+
+        read.invoke(serde_json::json!({"path":"old.txt","ranges":["2"]}))
+            .await
+            .unwrap();
+        write_tool.invoke(overwrite).await.unwrap();
+        assert_eq!(read_raw(&ws, "old.txt").await, "replacement");
+    }
+
+    #[tokio::test]
+    async fn a_truncated_line_cannot_be_silently_overwritten() {
+        let (_dir, ws) = workspace();
+        let (read, write_tool, _, _) = gated_tools(&ws);
+        let original = "🦀".repeat(crate::fs::MAX_LINE_LEN + 1);
+        write(&ws, "wide.txt", &original).await;
+        let page = read
+            .invoke(serde_json::json!({"path":"wide.txt"}))
+            .await
+            .unwrap();
+        assert!(page.contains("line truncated"));
+        let err = write_tool
+            .invoke(serde_json::json!({"path":"wide.txt","contents":"x"}))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("line limit"), "{err}");
+        assert_eq!(read_raw(&ws, "wide.txt").await, original);
     }
 
     #[tokio::test]

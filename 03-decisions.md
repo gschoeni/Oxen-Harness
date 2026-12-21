@@ -20,6 +20,8 @@ file. A complete write that still matches can restore the entire file. A
 patch on its own cannot establish what the rest of the file looked like,
 so a resumed edit may need another read. Compaction treats disjoint ranges
 conservatively and never uses them as proof of a whole-file reread.
+A partial read can authorize a targeted edit to visible lines. A complete
+rewrite needs coverage of every line, including gaps between ranges.
 
 ## Budget parallel reads together — 2026-12-21
 
@@ -29,9 +31,11 @@ Oxen keeps the IDs and output order of every parallel call. Until the
 assistant answers, their results are exempt from stale-result pruning and
 compression. A shared page allowance for file reads, searches, web fetches
 and retrievals keeps a batch from spending the per-result cap many times.
-It uses 80% of estimated free space, up to the configured result cap, with
-a floor for one long source line per call. This is a sizing heuristic.
-Large batches, conventions and attachments can still exceed a small window.
+The target is 80% of estimated free space in UTF-8 bytes up to the configured
+result cap. A minimum batch of 2,400 bytes and a 512-byte minimum per call
+leave room for continuation hints, subject to the configured cap. A file page
+always advances at least one requested line. Long lines, large batches,
+conventions and attachments can still exceed a small window.
 
 Source reads stop at a line boundary before recording what can be edited.
 Command previews keep both the status and the final diagnostic. Parked

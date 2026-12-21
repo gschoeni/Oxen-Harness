@@ -23,6 +23,7 @@ use harness_tools::{CallContext, Concurrency, Tool, ToolError};
 
 use crate::event::AgentEvent;
 
+use super::results::{command_preview, is_command_output};
 use super::Agent;
 
 /// The most of a tool call's arguments carried on an event (the UI renders a
@@ -30,24 +31,6 @@ use super::Agent;
 const TOOL_ARGUMENT_EVENT_CHARS: usize = 16_000;
 /// The most of a tool result carried on an event.
 const TOOL_RESULT_EVENT_CHARS: usize = 4_000;
-
-pub(super) fn is_command_output(tool: &str) -> bool {
-    matches!(
-        tool,
-        harness_tools::RUN_SHELL_TOOL | harness_tools::TASK_OUTPUT_TOOL
-    )
-}
-
-/// Keep the status at the top and the final diagnostic at the bottom,
-/// including when a progress line is longer than the entire preview.
-pub(super) fn command_preview(output: &str, cap: usize) -> String {
-    if output.chars().count() <= cap {
-        return output.to_owned();
-    }
-    let head: String = output.chars().take(cap / 2).collect();
-    let tail = harness_core::text::tail_chars(output, cap - cap / 2);
-    format!("{head}\n… [middle omitted] …\n{tail}")
-}
 
 /// What a model sees when a tool returns nothing at all. Some providers
 /// reject an empty tool result outright, and a blank one reads as "the
@@ -207,7 +190,7 @@ impl Agent {
         call: &ToolCall,
         reply_truncated: bool,
         turn_seq: Option<i64>,
-        page_chars: Option<usize>,
+        page_bytes: Option<usize>,
         on_event: &mut F,
     ) -> PreparedCall
     where
@@ -216,7 +199,7 @@ impl Agent {
         let name = call.function.name.clone();
         let call_id = call.id.clone();
         let mut context = CallContext::new(self.session_id.clone(), turn_seq, call_id.clone());
-        context.page_chars = page_chars;
+        context.page_bytes = page_bytes;
         let resolved = |message: String| PreparedCall {
             index,
             call_id: call_id.clone(),

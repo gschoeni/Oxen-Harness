@@ -23,21 +23,47 @@
 //! Compaction mutates the agent's in-memory transcript only; the history store
 //! keeps the full record, so nothing is lost on disk.
 
-use harness_llm::types::{ChatMessage, MessageContent};
+use harness_llm::types::{ChatMessage, FunctionCall, MessageContent};
 
-/// A reply can ask for many tools. None of their results is stale until
-/// the assistant has had a chance to see them, even if a user steers first.
-pub(crate) fn pending_results(messages: &[ChatMessage]) -> usize {
-    let mut count = 0;
-    for message in messages.iter().rev() {
-        match message.role.as_str() {
-            "assistant" if message.tool_calls.is_some() => return count,
-            "assistant" => break,
-            "tool" => count += 1,
-            _ => {}
+/// Call ids are only unique within one assistant reply. Scope lookups
+/// accordingly, even if the user interjects between results.
+pub(crate) fn paired_tool_results(
+    messages: &[ChatMessage],
+) -> impl Iterator<Item = (usize, &FunctionCall, &str)> {
+    let mut calls = std::collections::HashMap::new();
+    messages.iter().enumerate().filter_map(move |(i, message)| {
+        if message.role == "assistant" {
+            calls.clear();
+            for call in message.tool_calls.iter().flatten() {
+                calls.insert(call.id.as_str(), &call.function);
+            }
         }
-    }
-    0
+        let ("tool", Some(id), Some(MessageContent::Text(text))) = (
+            message.role.as_str(),
+            message.tool_call_id.as_deref(),
+            &message.content,
+        ) else {
+            return None;
+        };
+        Some((i, calls.remove(id)?, text.as_str()))
+    })
+}
+
+/// None of a reply's results is stale until the assistant has had a
+/// chance to see them, even if a user steers first.
+fn pending_start(messages: &[ChatMessage]) -> usize {
+    messages
+        .iter()
+        .rposition(|m| m.role == "assistant")
+        .filter(|&i| messages[i].tool_calls.is_some())
+        .map_or(messages.len(), |i| i + 1)
+}
+
+pub(crate) fn pending_results(messages: &[ChatMessage]) -> usize {
+    messages[pending_start(messages)..]
+        .iter()
+        .filter(|m| m.role == "tool")
+        .count()
 }
 
 /// Replace the content of all but the most recent `keep_recent_tools` `tool`
@@ -135,35 +161,24 @@ fn prunable_tool_results(
 /// Rewrites already-sent messages, so it runs only inside compaction, where
 /// the cached prefix is being rewritten anyway.
 pub fn prune_superseded_reads(messages: &mut [ChatMessage]) -> usize {
-    // tool_call_id → (path, window) for every read_file call.
-    let mut calls: std::collections::HashMap<&str, ReadWindow> = std::collections::HashMap::new();
-    for m in messages.iter() {
-        for call in m.tool_calls.iter().flatten() {
-            if call.function.name == harness_tools::fs::READ_FILE_TOOL {
-                if let Some(window) = ReadWindow::parse(&call.function.arguments) {
-                    calls.insert(call.id.as_str(), window);
-                }
-            }
-        }
-    }
-    // (message index, window, whether the result came back whole)
-    let reads: Vec<(usize, ReadWindow, bool)> = messages
-        .iter()
-        .enumerate()
-        .filter(|(_, m)| m.role == "tool")
-        .filter_map(|(i, m)| {
-            let window = calls.get(m.tool_call_id.as_deref()?)?;
-            let text = m.content.as_ref().map(MessageContent::as_text)?;
+    let pending = pending_start(messages);
+    let reads: Vec<_> = paired_tool_results(messages)
+        .filter(|(_, call, _)| call.name == harness_tools::READ_FILE_TOOL)
+        .filter_map(|(i, call, text)| {
+            let window = ReadWindow::parse(&call.arguments)?;
             let whole = !text.starts_with("tool error")
                 && !text.contains(READ_CUT_SHORT)
                 && !text.contains(harness_compress::ccr::MARKER_PREFIX)
                 && !text.starts_with(ELIDED_PREFIX)
                 && !text.starts_with(SUPERSEDED_PREFIX);
-            Some((i, window.clone(), whole))
+            Some((i, window, whole))
         })
         .collect();
     let mut freed = 0;
     for (n, (i, window, _)) in reads.iter().enumerate() {
+        if *i >= pending {
+            break;
+        }
         let Some(later) = reads[n + 1..]
             .iter()
             .find(|(_, w, whole)| *whole && w.covers(window))
@@ -171,7 +186,7 @@ pub fn prune_superseded_reads(messages: &mut [ChatMessage]) -> usize {
             continue;
         };
         let msg = &mut messages[*i];
-        let Some(text) = msg.content.as_ref().map(MessageContent::as_text) else {
+        let Some(MessageContent::Text(text)) = &msg.content else {
             continue;
         };
         if text.starts_with(SUPERSEDED_PREFIX) {
@@ -328,7 +343,7 @@ pub fn render_for_summary(messages: &[ChatMessage]) -> String {
 
 /// `text` cut to its first `head` and last `tail` characters, with a note of
 /// how much went between them. Char-safe.
-fn head_and_tail(text: &str, head: usize, tail: usize) -> String {
+pub(crate) fn head_and_tail(text: &str, head: usize, tail: usize) -> String {
     let count = text.chars().count();
     if count <= head + tail {
         return text.to_string();
@@ -484,6 +499,39 @@ mod tests {
                 },
             }],
         )
+    }
+
+    #[test]
+    fn supersession_waits_until_the_assistant_has_seen_both_reads() {
+        let mut reply = read("a", serde_json::json!({"path":"lib.rs"}));
+        let sibling = read("b", serde_json::json!({"path":"lib.rs"}));
+        reply
+            .tool_calls
+            .as_mut()
+            .unwrap()
+            .extend(sibling.tool_calls.unwrap());
+        let body = "1\tfn main() {}\n".repeat(30);
+        let mut msgs = vec![
+            reply,
+            tool_msg("a", &format!("{body}<project-convention scope>")),
+            tool_msg("b", &body),
+            ChatMessage::user("check both"),
+        ];
+        assert_eq!(prune_superseded_reads(&mut msgs), 0);
+        msgs.push(ChatMessage::assistant("done"));
+        assert!(prune_superseded_reads(&mut msgs) > 0);
+    }
+
+    #[test]
+    fn repeated_call_ids_cannot_supersede_reads_of_unrelated_paths() {
+        let body = "1\tfn main() {}\n".repeat(30);
+        let mut msgs = vec![
+            read("r", serde_json::json!({"path":"unrelated.rs"})),
+            tool_msg("r", &body),
+            read("r", serde_json::json!({"path":"lib.rs"})),
+            tool_msg("r", &body),
+        ];
+        assert_eq!(prune_superseded_reads(&mut msgs), 0);
     }
 
     #[test]

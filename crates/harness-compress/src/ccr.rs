@@ -101,8 +101,13 @@ impl CcrStore {
         }
     }
 
-    /// Store an original, returning its marker hash. Idempotent: the same
-    /// content always maps to the same hash (and refreshes its slot).
+    /// Only issue a retrieval handle for an original the store can hold.
+    pub fn put_if_fits(&self, content: &str) -> Option<String> {
+        (content.len() <= self.max_bytes).then(|| self.put(content))
+    }
+
+    /// Return the content hash even when the original exceeds capacity.
+    /// Use `put_if_fits` when showing a handle to the model.
     pub fn put(&self, content: &str) -> String {
         let hash = hash_content(content);
         let mut inner = self.inner.lock().expect("ccr store lock");
@@ -217,6 +222,9 @@ mod tests {
         let hash = store.put("1234");
         assert!(store.get(&hash).is_none());
         assert_eq!(store.bytes_len(), 0);
+        assert_eq!(store.put_if_fits("🦀"), None);
+        let key = store.put_if_fits("中").unwrap();
+        assert_eq!(store.get(&key).as_deref(), Some("中"));
     }
 
     #[test]

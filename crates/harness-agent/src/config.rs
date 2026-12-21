@@ -305,10 +305,10 @@ pub struct AgentConfig {
     /// [`crate::checkpoint`]), shared with its lanes. `None` (the default)
     /// takes none: a host opts a session in.
     pub checkpoints: Option<Arc<crate::checkpoint::TurnCheckpoints>>,
-    /// A tool result longer than this (in characters) is parked in the
-    /// registry's overflow store and the model sees its head plus a
-    /// `<<ccr:HASH>>` handle it can slice, grep, chunk, or hand to agents —
-    /// the context stays for decisions. `0` disables parking.
+    /// Inline result limit in characters. Parallel reads share this limit
+    /// in UTF-8 bytes, scaled to fit the remaining prompt. Reads page at
+    /// the source when possible. Other large results get a preview and a
+    /// `<<ccr:HASH>>` retrieval handle. Zero disables both policies.
     pub tool_result_cap: usize,
     /// Why a local model was stopped by the memory guard, if the host knows:
     /// asked with the model id when a loopback endpoint refuses a connection,

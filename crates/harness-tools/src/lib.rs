@@ -189,10 +189,10 @@ pub struct CallContext {
     /// message's `tool_calls` and the `ToolStart` / `ToolEnd` events.
     #[serde(default)]
     pub call_id: Option<String>,
-    /// A page size for tools that can stop at a useful boundary before
-    /// the agent would have to truncate their output.
+    /// Target UTF-8 bytes for tools that page their own output. This uses
+    /// the same units as the prompt estimator, including for non-ASCII text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub page_chars: Option<usize>,
+    pub page_bytes: Option<usize>,
 }
 
 impl CallContext {
@@ -206,7 +206,7 @@ impl CallContext {
             session: Some(session.into()),
             turn_seq,
             call_id: Some(call_id.into()),
-            page_chars: None,
+            page_bytes: None,
         }
     }
 }

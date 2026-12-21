@@ -5,6 +5,7 @@
 //!
 //! - [`turn`] — the model/tool loop from a user message to a final reply.
 //! - [`call`] — one model call: streaming, retry/fallback, usage, request log.
+//! - [`results`] — budgeting, previewing and parking tool output.
 //! - [`tools`] — running a single tool call, and the permission gate.
 //! - [`compaction`] — keeping the transcript inside the context window.
 //! - [`compression`] — the reversible outbound compression wiring.
@@ -14,6 +15,7 @@ mod compaction;
 mod compression;
 mod fork;
 mod repair;
+mod results;
 mod tools;
 mod turn;
 
@@ -566,24 +568,7 @@ impl Agent {
             last: usize,
         }
         let mut touched = HashMap::new();
-        let mut calls = HashMap::new();
-        for (i, message) in self.messages.iter().enumerate() {
-            if message.role == "assistant" {
-                calls.clear();
-                for call in message.tool_calls.iter().flatten() {
-                    calls.insert(call.id.as_str(), &call.function);
-                }
-            }
-            let ("tool", Some(id), Some(MessageContent::Text(text))) = (
-                message.role.as_str(),
-                message.tool_call_id.as_deref(),
-                &message.content,
-            ) else {
-                continue;
-            };
-            let Some(call) = calls.remove(id) else {
-                continue;
-            };
+        for (i, call, text) in crate::compact::paired_tool_results(&self.messages) {
             if !matches!(call.name.as_str(), READ_FILE_TOOL | WRITE_FILE_TOOL)
                 || text.starts_with("tool error:")
             {

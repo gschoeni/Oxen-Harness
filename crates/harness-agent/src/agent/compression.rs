@@ -120,12 +120,11 @@ impl Agent {
 
         // Results of `retrieve_original` calls are exempt: they exist because
         // the model asked for the full data back.
-        let retrieve_ids: std::collections::HashSet<String> = messages
-            .iter()
-            .flat_map(|m| m.tool_calls.iter().flatten())
-            .filter(|c| c.function.name == harness_tools::RETRIEVE_ORIGINAL_TOOL)
-            .map(|c| c.id.clone())
-            .collect();
+        let retrievals: std::collections::HashSet<usize> =
+            crate::compact::paired_tool_results(&messages)
+                .filter(|(_, call, _)| call.name == harness_tools::RETRIEVE_ORIGINAL_TOOL)
+                .map(|(i, _, _)| i)
+                .collect();
 
         let tool_indices: Vec<usize> = messages
             .iter()
@@ -135,15 +134,9 @@ impl Agent {
             .collect();
         let sizes: Vec<Option<usize>> = tool_indices
             .iter()
-            .map(|&i| {
-                let exempt = messages[i]
-                    .tool_call_id
-                    .as_ref()
-                    .is_some_and(|id| retrieve_ids.contains(id));
-                match &messages[i].content {
-                    Some(MessageContent::Text(text)) if !exempt => Some(text.len()),
-                    _ => None,
-                }
+            .map(|&i| match &messages[i].content {
+                Some(MessageContent::Text(text)) if !retrievals.contains(&i) => Some(text.len()),
+                _ => None,
             })
             .collect();
         // Only defer the new results. Changing keep_recent for the entire

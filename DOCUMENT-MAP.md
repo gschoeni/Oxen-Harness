@@ -46,7 +46,7 @@ oxen-harness/
                                  lane_profile.rs (persisted full/research tool allowlist), fleet_research_tests.rs (profile lifecycle, dispatch, preferences and request-overhead regressions);
                                  worktree.rs (per-lane git checkouts for editing fleets); config.rs ModelRoles (route work to cheaper models) + RetryPolicy fallback chains;
                                  rules.rs (stream rules: regex corrections that watch the reply and fire only on a match, plus DRAFT_SYSTEM/DraftedRule — model-written rules, self-verified). agent/ splits the loop: turn (the cycle),
-                                 call (one model call), tools (gate → waves: shared calls together, exclusive alone; live ToolProgress), repair (heal cut-off JSON, coerce args to the schema), fork (session forks), compaction.
+                                 call (one model call), results (shared read budget, command previews, parked output), tools (gate → waves: shared calls together, exclusive alone; live ToolProgress), repair (heal cut-off JSON, coerce args to the schema), fork (session forks), compaction.
                                  Background tasks that finish are delivered to the model as messages (never polled); every re-call with a corrective emits Nudged; side agents run under a RoundBudget.
                                  throughput.rs (ThroughputMeter: per-call time-to-first-token + decode tok/s, live readings then the exact final one, learned chars-per-token).
                                  examples/context_cost.rs compares prompt and result sizes and times cache diagnostics on synthetic data offline.

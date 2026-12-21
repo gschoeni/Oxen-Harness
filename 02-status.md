@@ -14,8 +14,8 @@ the selected output to be less than one tenth the size. This measures
 tool output bytes. Model billing depends on the rest of the request and
 the provider cache.
 
-A mock 8,192-token turn that previously overflowed now sees all four
-parallel file results. File pages, JSON Pointer and character paging use
+Mock 8,192-token turns that previously overflowed now see all the results
+of four and twelve parallel Unicode file reads. File pages, JSON Pointer and character paging use
 the existing tools. Oversized command previews retain final diagnostics
 for the model and the UI. See `03-decisions.md` for the Goose comparison.
 

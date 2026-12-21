@@ -42,8 +42,7 @@ pub struct RetrieveArgs {
     pub start_char: Option<usize>,
 }
 
-/// Most characters a whole retrieval hands back; past this the model is
-/// steered to a slice, a grep, or chunks.
+/// Character limit per page, applied after any selection.
 pub const MAX_RETRIEVE_CHARS: usize = 60_000;
 
 /// Most pieces `chunks` will cut.
@@ -104,14 +103,13 @@ impl TypedTool for RetrieveOriginalTool {
                     "parked output is not a JSON document ({e}); use lines or grep"
                 ))
             })?;
-            value
-                .pointer(pointer)
-                .ok_or_else(|| {
-                    ToolError::InvalidArguments(
-                "JSON pointer did not match; use /key/0/field with zero-based array indices".into()
-            )
-                })?
-                .to_string()
+            let Some(selected) = value.pointer(pointer) else {
+                return Err(ToolError::InvalidArguments(
+                    "JSON pointer did not match. Use /key/0/field with zero-based array indices"
+                        .into(),
+                ));
+            };
+            selected.to_string()
         } else if let Some(needle) = args
             .grep
             .as_deref()
@@ -136,38 +134,43 @@ impl TypedTool for RetrieveOriginalTool {
         } else {
             original
         };
-        page(
-            selection,
-            args.start_char.unwrap_or(1),
-            call.page_chars.unwrap_or(MAX_RETRIEVE_CHARS),
-        )
+        page(selection, args.start_char.unwrap_or(1), call.page_bytes)
     }
 }
 
 /// A line range or grep can still be megabytes (a one-line JSON document).
 /// Page the selected text so even a single long line is recoverable.
-fn page(text: String, start: usize, cap: usize) -> Result<String, ToolError> {
-    let cap = cap.clamp(100, MAX_RETRIEVE_CHARS);
-    if start == 1 && text.chars().count() <= cap {
-        return Ok(text);
+fn page(text: String, start: usize, page_bytes: Option<usize>) -> Result<String, ToolError> {
+    let rest = if start == 1 {
+        text.as_str()
+    } else {
+        let offset = start
+            .checked_sub(1)
+            .and_then(|skip| text.char_indices().nth(skip))
+            .map(|(i, _)| i)
+            .ok_or_else(|| {
+                ToolError::InvalidArguments(
+                    "start_char must be within the selected text (1-based)".into(),
+                )
+            })?;
+        &text[offset..]
+    };
+    // Preserve the character limit for standalone requests. Agent pages
+    // can stop sooner to fit the available UTF-8 bytes in the prompt.
+    let limit = match page_bytes {
+        Some(bytes) => bytes.clamp(100, MAX_RETRIEVE_CHARS),
+        None => rest
+            .char_indices()
+            .nth(MAX_RETRIEVE_CHARS)
+            .map_or(rest.len(), |(i, _)| i),
+    };
+    if rest.len() <= limit {
+        return Ok(if start == 1 { text } else { rest.to_owned() });
     }
-    let rest = start
-        .checked_sub(1)
-        .and_then(|skip| text.char_indices().nth(skip))
-        .map(|(i, _)| &text[i..])
-        .ok_or_else(|| {
-            ToolError::InvalidArguments(
-                "start_char must be within the selected text (1-based)".into(),
-            )
-        })?;
-    if rest.chars().count() <= cap {
-        return Ok(rest.to_string());
-    }
-    let take = cap - 80;
-    let part: String = rest.chars().take(take).collect();
+    let part = &rest[..rest.floor_char_boundary(limit - 80)];
     Ok(format!(
         "{part}\n… [repeat the same selection with start_char={}]",
-        start + take
+        start + part.chars().count()
     ))
 }
 
@@ -234,7 +237,7 @@ mod tests {
         let hash = store.put(&raw);
         let tool = RetrieveOriginalTool::new(store);
         let call = CallContext {
-            page_chars: Some(190),
+            page_bytes: Some(190),
             ..Default::default()
         };
         for mut args in [
@@ -244,9 +247,9 @@ mod tests {
         ] {
             let full = tool.invoke(args.clone()).await.unwrap();
             let mut joined = String::new();
-            for _ in 0..5 {
+            for _ in 0..15 {
                 let page = tool.invoke_from(args.clone(), &call).await.unwrap();
-                assert!(page.chars().count() <= 190);
+                assert!(page.len() <= 190, "page was {} bytes", page.len());
                 let Some((text, note)) = page.rsplit_once("\n… [") else {
                     joined.push_str(&page);
                     break;

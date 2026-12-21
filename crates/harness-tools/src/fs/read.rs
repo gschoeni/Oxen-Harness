@@ -82,10 +82,9 @@ impl TypedTool for ReadFileTool {
         let file = path.clone();
         // Leave room for the continuation and always make at least one
         // line of progress, even at the end of a small context window.
-        let page = call.page_chars.map_or(MAX_READ_CHARS, |n| {
-            n.saturating_sub(160)
-                .clamp(MAX_LINE_LEN + 80, MAX_READ_CHARS)
-        });
+        let page = call
+            .page_bytes
+            .map(|n| n.saturating_sub(160).min(MAX_READ_CHARS));
         let result = tokio::task::spawn_blocking(move || read_text(&file, selection, page))
             .await
             .map_err(|e| ToolError::Execution(format!("read {}: {e}", path.display())))?
@@ -151,7 +150,7 @@ struct FileRead {
 
 /// Parse and render on a blocking worker. An outline that isn't worthwhile
 /// falls back to numbering the same bytes, even if the file grew during IO.
-fn read_text(path: &Path, selection: Selection, page: usize) -> std::io::Result<FileRead> {
+fn read_text(path: &Path, selection: Selection, page: Option<usize>) -> std::io::Result<FileRead> {
     let mut file = std::fs::File::open(path)?;
     let mut prefix = Vec::new();
     if selection.outline
@@ -161,27 +160,39 @@ fn read_text(path: &Path, selection: Selection, page: usize) -> std::io::Result<
         file.by_ref()
             .take(outline::MAX_OUTLINE_BYTES + 1)
             .read_to_end(&mut prefix)?;
-        if prefix.len() as u64 <= outline::MAX_OUTLINE_BYTES {
-            if let Ok(source) = std::str::from_utf8(&prefix) {
-                if let Some(outline) = outline::summarize(path, source).filter(|o| {
-                    o.text.lines().count() <= DEFAULT_READ_LIMIT && o.text.chars().count() <= page
-                }) {
-                    return Ok(FileRead {
-                        text: format!(
-                            "{}… [{} of {} lines shown; bodies elided as marked]\n",
-                            outline.text,
-                            outline.total_lines - outline.elided_lines(),
-                            outline.total_lines
-                        ),
-                        hash: state::fingerprint(&prefix),
-                        lines: outline.total_lines,
-                        seen: outline.seen,
-                    });
-                }
-            }
+        if let Some(result) = read_outline(path, &prefix, page) {
+            return Ok(result);
         }
     }
     read_numbered(prefix.as_slice().chain(file), selection, page)
+}
+
+fn read_outline(path: &Path, bytes: &[u8], page: Option<usize>) -> Option<FileRead> {
+    if bytes.len() as u64 > outline::MAX_OUTLINE_BYTES {
+        return None;
+    }
+    // Invalid UTF-8 still has a useful numbered, lossy rendering.
+    let Ok(source) = std::str::from_utf8(bytes) else {
+        return None;
+    };
+    let outline = outline::summarize(path, source)?;
+    if outline.text.lines().count() > DEFAULT_READ_LIMIT
+        || page.is_some_and(|cap| outline.text.len() > cap)
+        || outline.text.chars().count() > MAX_READ_CHARS
+    {
+        return None;
+    }
+    Some(FileRead {
+        text: format!(
+            "{}… [{} of {} lines shown; bodies elided as marked]\n",
+            outline.text,
+            outline.total_lines - outline.elided_lines(),
+            outline.total_lines
+        ),
+        hash: state::fingerprint(bytes),
+        lines: outline.total_lines,
+        seen: outline.seen,
+    })
 }
 
 /// Image extensions `read_file` shows rather than reads as text.
@@ -221,11 +232,11 @@ async fn image_summary(path: &Path, display: &str) -> Option<String> {
 fn read_numbered(
     mut reader: impl Read,
     selection: Selection,
-    page: usize,
+    page: Option<usize>,
 ) -> std::io::Result<FileRead> {
     let mut result = FileRead::default();
     let mut ranges = selection.ranges.iter().copied().peekable();
-    let mut remaining = page;
+    let mut remaining = page.unwrap_or(MAX_READ_CHARS);
     let mut shown = 0;
     let mut resume = None;
     let mut render_line = |bytes: &[u8]| {
@@ -247,16 +258,25 @@ fn read_numbered(
             None => (text.as_ref(), ""),
         };
         let rendered = format!("{number:>6}\t{visible}{note}\n");
-        let cost = rendered.chars().count();
-        if shown >= DEFAULT_READ_LIMIT || cost > remaining {
+        // A standalone read has a character limit. An agent also asks
+        // for a byte budget. Let the first line through so paging advances.
+        let cost = if page.is_some() {
+            rendered.len()
+        } else {
+            rendered.chars().count()
+        };
+        if shown >= DEFAULT_READ_LIMIT || (shown > 0 && cost > remaining) {
             resume = Some(number);
             return;
         }
-        remaining -= cost;
+        remaining = remaining.saturating_sub(cost);
         shown += 1;
         result.text.push_str(&rendered);
         if cut.is_none() {
-            result.seen.push((number, number));
+            match result.seen.last_mut() {
+                Some((_, end)) if *end == number - 1 => *end = number,
+                _ => result.seen.push((number, number)),
+            }
         }
     };
     let mut line = Vec::new();

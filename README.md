@@ -496,6 +496,9 @@ with `{"path":"src/lib.rs","ranges":["1-12","92","210-235"]}`. It sees
 numbered lines in file order, with duplicates removed. Up to 32 ranges
 share the usual read limits. If a page fills, the result gives the next
 offset. An edit inside a skipped section still requires reading it first.
+A whole-file overwrite requires seeing every line. If a line exceeds
+the 2,000-character display limit, the guard blocks a whole-file overwrite.
+Use `edit_file` for changes to the other lines.
 
 Parallel file reads, searches, fetches and retrievals share space in the
 next prompt. Long command previews show both the exit status and the

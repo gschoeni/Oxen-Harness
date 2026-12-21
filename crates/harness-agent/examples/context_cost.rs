@@ -33,31 +33,41 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let defs = tools.definitions();
     let chars = budget::tool_definition_chars(&defs);
     println!("Default tool schemas: {chars} bytes");
-    for (name, args) in [
-        ("contiguous", json!({"path":"settings.txt"})),
+    let separate =
+        [10, 411, 990].map(|offset| json!({"path":"settings.txt", "offset":offset, "limit":5}));
+    for (name, requests) in [
+        ("whole file", vec![json!({"path":"settings.txt"})]),
+        ("three windows", separate.to_vec()),
         (
-            "selected",
-            json!({"path":"settings.txt","ranges":["10-14","411-415","990-994"]}),
+            "one range list",
+            vec![json!({"path":"settings.txt","ranges":["10-14","411-415","990-994"]})],
         ),
     ] {
-        let result = tools
-            .invoke("read_file", args.clone(), &CallContext::default())
-            .await?;
-        let bytes = result.len();
-        let call = ToolCall {
-            id: "r".into(),
-            kind: "function".into(),
-            function: FunctionCall {
-                name: "read_file".into(),
-                arguments: args.to_string(),
-            },
-        };
-        let messages = [
+        let mut bytes = 0;
+        let mut calls = Vec::new();
+        let mut results = Vec::new();
+        for (index, args) in requests.into_iter().enumerate() {
+            let id = format!("r{index}");
+            calls.push(ToolCall {
+                id: id.clone(),
+                kind: "function".into(),
+                function: FunctionCall {
+                    name: "read_file".into(),
+                    arguments: args.to_string(),
+                },
+            });
+            let result = tools
+                .invoke("read_file", args, &CallContext::default())
+                .await?;
+            bytes += result.len();
+            results.push(ChatMessage::tool_result(id, result));
+        }
+        let mut messages = vec![
             ChatMessage::system(default_system_prompt(true)),
             ChatMessage::user("Compare settings 12, 413, and 992 with their neighbors."),
-            ChatMessage::assistant_with_tools(String::new(), vec![call]),
-            ChatMessage::tool_result("r", result),
+            ChatMessage::assistant_with_tools(String::new(), calls),
         ];
+        messages.extend(results);
         let tokens = budget::estimate_prompt_tokens_with_tool_chars(&messages, chars);
         println!("{name}: {bytes} result bytes, ~{tokens} total prompt tokens");
     }
