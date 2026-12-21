@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 /// Serializing text-only messages as a bare JSON string keeps the wire format
 /// byte-identical to before multimodal support; only messages that actually
 /// carry attachments serialize as the OpenAI-style content-part array.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(untagged)]
 pub enum MessageContent {
@@ -91,7 +91,7 @@ impl From<&str> for MessageContent {
 }
 
 /// One part of a multimodal message body (OpenAI-compatible content parts).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ContentPart {
@@ -127,7 +127,7 @@ impl ContentPart {
 }
 
 /// The `image_url` payload of an image content part.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct ImageUrl {
     /// An `http(s)` URL or a `data:<mime>;base64,<...>` URI.
@@ -135,7 +135,7 @@ pub struct ImageUrl {
 }
 
 /// The `file` payload of a document content part.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct FileData {
     pub filename: String,
@@ -145,7 +145,7 @@ pub struct FileData {
 
 /// A message in a chat transcript. Supports plain text, multimodal content
 /// (text + images/files), assistant tool calls, and `tool` result messages.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct ChatMessage {
     pub role: String,
@@ -230,7 +230,7 @@ impl ChatMessage {
 }
 
 /// A tool call requested by the assistant.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct ToolCall {
     pub id: String,
@@ -244,7 +244,7 @@ fn default_tool_type() -> String {
 }
 
 /// The function name + JSON-string arguments of a tool call.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct FunctionCall {
     pub name: String,

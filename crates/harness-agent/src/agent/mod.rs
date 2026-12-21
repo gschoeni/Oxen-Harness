@@ -61,6 +61,32 @@ pub(crate) fn subagent_tools(mut tools: ToolRegistry) -> ToolRegistry {
     tools
 }
 
+/// One source of truth for the request, context meter and compaction.
+/// Every change to the enabled registry invalidates the entire block.
+struct ToolBlock {
+    definitions: Vec<serde_json::Value>,
+    chars: usize,
+    fingerprint: OnceLock<u64>,
+}
+
+impl ToolBlock {
+    fn new(tools: &ToolRegistry) -> Self {
+        let definitions = tools.definitions();
+        let chars = budget::tool_definition_chars(&definitions);
+        Self {
+            definitions,
+            chars,
+            fingerprint: OnceLock::new(),
+        }
+    }
+
+    fn fingerprint(&self) -> u64 {
+        *self
+            .fingerprint
+            .get_or_init(|| crate::cache::hash_tools(&self.definitions))
+    }
+}
+
 /// A running agent bound to a model, tool set, and history session.
 pub struct Agent {
     client: OxenClient,
@@ -121,13 +147,7 @@ pub struct Agent {
     /// In-memory only — diagnostics, not state.
     prev_request_hashes: Vec<u64>,
     prev_tools_hash: Option<u64>,
-    /// Character weight of the advertised tool definitions (see
-    /// [`budget::tool_definition_chars`]), computed lazily and reused by
-    /// [`Agent::context_tokens`] so a `session_info` doesn't re-stringify
-    /// every tool schema. Reset by [`Agent::invalidate_tool_cache`] whenever
-    /// `tools` changes after construction (today: only a compression-mode
-    /// switch, which registers/removes `retrieve_original`).
-    tool_def_chars: OnceLock<usize>,
+    tool_block: OnceLock<ToolBlock>,
     /// Cooperative stop signal for the in-flight turn. Replaced per turn (see
     /// [`Agent::set_cancel_token`]) so the host can cancel a streaming response
     /// without holding the agent's lock; a fresh token each turn keeps a prior
@@ -319,7 +339,7 @@ impl Agent {
             output_chars_per_token: None,
             prev_request_hashes: Vec::new(),
             prev_tools_hash: None,
-            tool_def_chars: OnceLock::new(),
+            tool_block: OnceLock::new(),
             cancel: CancellationToken::new(),
             token_ratio: 1.0,
             ccr,
@@ -368,7 +388,9 @@ impl Agent {
         let tools = lane_profile.filter(base_tools.clone());
         // Seed the cumulative count from the loaded transcript so a resumed
         // session's dashboard reflects prior usage instead of starting at 0.
-        let tokens_used = budget::estimate_prompt_tokens(&messages, &tools.definitions());
+        let tool_block = ToolBlock::new(&tools);
+        let tokens_used =
+            budget::estimate_prompt_tokens_with_tool_chars(&messages, tool_block.chars);
         let rule_history = store
             .session_state(&session_id, RULE_HISTORY_STATE)?
             .unwrap_or_default();
@@ -403,7 +425,7 @@ impl Agent {
             output_chars_per_token: None,
             prev_request_hashes: Vec::new(),
             prev_tools_hash: None,
-            tool_def_chars: OnceLock::new(),
+            tool_block: OnceLock::from(tool_block),
             cancel: CancellationToken::new(),
             token_ratio: 1.0,
             ccr,
@@ -721,25 +743,19 @@ impl Agent {
     /// i.e. how full the context window is right now, calibrated by the latest
     /// real usage so the meter and budget reflect actual consumption.
     pub fn context_tokens(&self) -> usize {
-        self.calibrated(budget::estimate_prompt_tokens_with_tool_chars(
-            &self.messages,
-            self.tool_def_chars(),
-        ))
+        self.calibrated(self.raw_context_tokens())
     }
 
-    /// The cached character weight of the current tool definitions, computed
-    /// on first use (see the `tool_def_chars` field).
-    fn tool_def_chars(&self) -> usize {
-        *self
-            .tool_def_chars
-            .get_or_init(|| budget::tool_definition_chars(&self.tools.definitions()))
+    fn raw_context_tokens(&self) -> usize {
+        budget::estimate_prompt_tokens_with_tool_chars(&self.messages, self.tool_block().chars)
     }
 
-    /// Forget the cached tool-definition weight. Must follow any mutation of
-    /// `self.tools` after construction, or [`Agent::context_tokens`] keeps
-    /// counting the old tool set.
+    fn tool_block(&self) -> &ToolBlock {
+        self.tool_block.get_or_init(|| ToolBlock::new(&self.tools))
+    }
+
     pub(super) fn invalidate_tool_cache(&mut self) {
-        self.tool_def_chars = OnceLock::new();
+        self.tool_block = OnceLock::new();
     }
 
     /// Scale a raw client-side token estimate by the learned calibration factor.
@@ -748,8 +764,8 @@ impl Agent {
     }
 
     /// Whether the current transcript (+ tools) is within `budget`, calibrated.
-    fn fits_budget(&self, budget: usize, tool_defs: &[serde_json::Value]) -> bool {
-        self.calibrated(budget::estimate_prompt_tokens(&self.messages, tool_defs)) <= budget
+    fn fits_budget(&self, budget: usize) -> bool {
+        self.context_tokens() <= budget
     }
 
     /// How fast the last timed model call generated: its final speed
@@ -872,7 +888,7 @@ impl Agent {
     /// The tool definitions (JSON schemas) advertised to the model on every
     /// call this turn — i.e. the tools the agent currently has available.
     pub fn tool_definitions(&self) -> Vec<serde_json::Value> {
-        self.tools.definitions()
+        self.tool_block().definitions.clone()
     }
 
     /// The session's permission gate, if one is configured — for the host's
@@ -1728,6 +1744,59 @@ mod tests {
             .await;
         assert_eq!(agent.run_turn("hi", |_| {}).await.unwrap(), "turn");
         plain.assert_async().await;
+    }
+
+    #[test]
+    fn repeated_context_checks_and_requests_share_one_schema_build() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct CountSchemas(Arc<AtomicUsize>);
+        #[async_trait::async_trait]
+        impl harness_tools::Tool for CountSchemas {
+            fn name(&self) -> &str {
+                "count"
+            }
+            fn description(&self) -> &str {
+                "count schemas"
+            }
+            fn parameters_schema(&self) -> serde_json::Value {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                serde_json::json!({"type":"object"})
+            }
+            async fn invoke(
+                &self,
+                _: serde_json::Value,
+                _: &harness_tools::CallContext,
+            ) -> Result<String, harness_tools::ToolError> {
+                Ok("ok".into())
+            }
+        }
+        let count = Arc::new(AtomicUsize::new(0));
+        let tools = ToolRegistry::new().with(Arc::new(CountSchemas(count.clone())));
+        let store = Arc::new(HistoryStore::open_in_memory().unwrap());
+        let session = test_session(&store, "m");
+        let mut agent = Agent::new(
+            OxenClient::new("http://localhost", "k", "m"),
+            tools,
+            store,
+            session,
+            AgentConfig::default(),
+        )
+        .unwrap();
+        for _ in 0..5 {
+            let defs = agent.tool_definitions();
+            assert_eq!(defs.len(), 1);
+            assert_eq!(
+                agent.context_tokens(),
+                budget::estimate_prompt_tokens(agent.messages(), &defs)
+            );
+        }
+        assert_eq!(count.load(Ordering::Relaxed), 1);
+        agent.make_tool_less("brief");
+        assert!(agent.tool_definitions().is_empty());
+        assert_eq!(
+            agent.context_tokens(),
+            budget::estimate_prompt_tokens(agent.messages(), &[])
+        );
     }
 
     #[test]

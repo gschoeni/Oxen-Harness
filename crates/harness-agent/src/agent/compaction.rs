@@ -77,7 +77,6 @@ impl Agent {
         &mut self,
         budget: usize,
         window: usize,
-        tool_defs: &[serde_json::Value],
         on_event: &mut F,
     ) -> Result<usize, AgentError>
     where
@@ -85,16 +84,16 @@ impl Agent {
     {
         let target = self.compaction_target(budget);
         if self.prompt_cache_is_cold() {
-            self.compact_while_cold(target, tool_defs, on_event).await;
+            self.compact_while_cold(target, on_event).await;
         }
-        let mut raw = budget::estimate_prompt_tokens(&self.messages, tool_defs);
+        let mut raw = self.raw_context_tokens();
         if self.calibrated(raw) > target {
             // Best effort: a single long turn may legitimately outgrow the
             // target. The provider's window remains authoritative.
-            self.compact_to_fit(target, Pressure::Soft, tool_defs, on_event)
+            self.compact_to_fit(target, Pressure::Soft, on_event)
                 .await?;
             // Only a compaction changes the transcript; re-estimate just then.
-            raw = budget::estimate_prompt_tokens(&self.messages, tool_defs);
+            raw = self.raw_context_tokens();
         }
         if self.calibrated(raw) <= budget {
             // Nearing the line: start preparing the summary in the background
@@ -104,14 +103,14 @@ impl Agent {
             if self.calibrated(raw).saturating_mul(100)
                 >= target.saturating_mul(PREFIRE_THRESHOLD_PERCENT)
             {
-                self.maybe_prefire(tool_defs);
+                self.maybe_prefire();
             }
             return Ok(raw);
         }
         let fit = self
-            .compact_to_fit(budget, Pressure::Hard, tool_defs, on_event)
+            .compact_to_fit(budget, Pressure::Hard, on_event)
             .await?;
-        let raw = budget::estimate_prompt_tokens(&self.messages, tool_defs);
+        let raw = self.raw_context_tokens();
         if !fit || self.calibrated(raw) > budget {
             return Err(AgentError::ContextWindowExceeded {
                 used: self.calibrated(raw),
@@ -140,18 +139,17 @@ impl Agent {
         &mut self,
         budget: usize,
         pressure: Pressure,
-        tool_defs: &[serde_json::Value],
         on_event: &mut F,
     ) -> Result<bool, AgentError>
     where
         F: FnMut(&AgentEvent),
     {
         let band = budget.saturating_mul(PRUNE_RECOVERY_PERCENT) / 100;
-        let margin = self.raw_chars(budget.saturating_sub(band), tool_defs);
+        let margin = self.raw_chars(budget.saturating_sub(band));
         let prunable = compact::prunable_tool_chars(&self.messages, KEEP_RECENT_TOOLS);
         if prunable >= margin {
-            self.prune_to(band, tool_defs, on_event);
-            return Ok(self.fits_budget(budget, tool_defs));
+            self.prune_to(band, on_event);
+            return Ok(self.fits_budget(budget));
         }
 
         // Pruning has run dry. A summary of the oldest turns, with whatever
@@ -167,23 +165,23 @@ impl Agent {
                 span.saturating_add(kept) >= margin
             });
         if recovers {
-            self.summarize_to_fit(budget, tool_defs, on_event).await?;
+            self.summarize_to_fit(budget, on_event).await?;
             // The prefix is rewritten now: what pruning offers toward the
             // band comes in the same rewrite.
-            self.prune_to(band, tool_defs, on_event);
+            self.prune_to(band, on_event);
         } else if pressure == Pressure::Soft {
             return Ok(false);
         }
         // Whatever it takes to fit: every stale result, then a summary even
         // though it frees little.
-        if !self.fits_budget(budget, tool_defs) {
+        if !self.fits_budget(budget) {
             let freed = compact::prune_tool_results(&mut self.messages, KEEP_RECENT_TOOLS);
             self.note_pruned(freed, on_event);
         }
-        if !recovers && !self.fits_budget(budget, tool_defs) {
-            self.summarize_to_fit(budget, tool_defs, on_event).await?;
+        if !recovers && !self.fits_budget(budget) {
+            self.summarize_to_fit(budget, on_event).await?;
         }
-        Ok(self.fits_budget(budget, tool_defs))
+        Ok(self.fits_budget(budget))
     }
 
     /// Summarize the oldest turns into a single message. A summary prepared
@@ -198,19 +196,18 @@ impl Agent {
     async fn summarize_to_fit<F>(
         &mut self,
         budget: usize,
-        tool_defs: &[serde_json::Value],
         on_event: &mut F,
     ) -> Result<(), AgentError>
     where
         F: FnMut(&AgentEvent),
     {
-        if self.consume_prefire(on_event).await && self.fits_budget(budget, tool_defs) {
+        if self.consume_prefire(on_event).await && self.fits_budget(budget) {
             return Ok(());
         }
         let Some(cut) = compact::summary_cut_index(&self.messages, KEEP_RECENT_TURNS) else {
             return Ok(());
         };
-        let job = self.summary_job(cut, tool_defs);
+        let job = self.summary_job(cut);
         let _slot = self
             .tree_call_slot(&tokio_util::sync::CancellationToken::new())
             .await?;
@@ -224,12 +221,12 @@ impl Agent {
 
     /// Stub stale tool output, oldest first, until the transcript is down to
     /// `band`. Reads a later read already covers go first: pure duplication.
-    fn prune_to<F>(&mut self, band: usize, tool_defs: &[serde_json::Value], on_event: &mut F)
+    fn prune_to<F>(&mut self, band: usize, on_event: &mut F)
     where
         F: FnMut(&AgentEvent),
     {
         let mut freed = compact::prune_superseded_reads(&mut self.messages);
-        let target = self.chars_over_budget(band, tool_defs);
+        let target = self.chars_over_budget(band);
         freed += compact::prune_tool_results_to_free(&mut self.messages, KEEP_RECENT_TOOLS, target);
         self.note_pruned(freed, on_event);
     }
@@ -261,17 +258,13 @@ impl Agent {
     /// prepared before the wait (see [`Agent::prepare_for_idle`]) is spliced
     /// in, and stale tool output goes down to the band. Best effort: no
     /// model call is made here, and nothing fails the turn.
-    async fn compact_while_cold<F>(
-        &mut self,
-        target: usize,
-        tool_defs: &[serde_json::Value],
-        on_event: &mut F,
-    ) where
+    async fn compact_while_cold<F>(&mut self, target: usize, on_event: &mut F)
+    where
         F: FnMut(&AgentEvent),
     {
         self.consume_prefire(on_event).await;
         let band = target.saturating_mul(PRUNE_RECOVERY_PERCENT) / 100;
-        self.prune_to(band, tool_defs, on_event);
+        self.prune_to(band, on_event);
     }
 
     /// Get ready for a wait that may outlast the provider's prompt cache: a
@@ -282,31 +275,31 @@ impl Agent {
     /// spliced in only if the wake-up does arrive cold (see
     /// [`Agent::compact_while_cold`]); a quick return finds the
     /// conversation untouched.
-    pub(super) fn prepare_for_idle(&mut self, budget: usize, tool_defs: &[serde_json::Value]) {
+    pub(super) fn prepare_for_idle(&mut self, budget: usize) {
         let floor = self
             .compaction_target(budget)
             .saturating_mul(IDLE_PREFIRE_PERCENT)
             / 100;
-        let resident = self.calibrated(budget::estimate_prompt_tokens(&self.messages, tool_defs));
+        let resident = self.context_tokens();
         if resident >= floor {
-            self.maybe_prefire(tool_defs);
+            self.maybe_prefire();
         }
     }
 
     /// How many transcript characters must go for the prompt to fit `budget`
     /// (with a little slack, since the estimate is a heuristic), in the raw
     /// units the pruner counts.
-    fn chars_over_budget(&self, budget: usize, tool_defs: &[serde_json::Value]) -> usize {
-        let raw = budget::estimate_prompt_tokens(&self.messages, tool_defs);
+    fn chars_over_budget(&self, budget: usize) -> usize {
+        let raw = self.raw_context_tokens();
         let over = self.calibrated(raw).saturating_sub(budget);
-        self.raw_chars(over, tool_defs).saturating_mul(11) / 10
+        self.raw_chars(over).saturating_mul(11) / 10
     }
 
     /// `tokens` of calibrated prompt as transcript characters: the
     /// calibration undone, so the figure is in the raw units the pruner
     /// counts.
-    fn raw_chars(&self, tokens: usize, tool_defs: &[serde_json::Value]) -> usize {
-        let raw = budget::estimate_prompt_tokens(&self.messages, tool_defs);
+    fn raw_chars(&self, tokens: usize) -> usize {
+        let raw = self.raw_context_tokens();
         let calibrated = self.calibrated(raw).max(1);
         budget::chars_for_tokens(tokens.saturating_mul(raw) / calibrated)
     }
@@ -379,11 +372,7 @@ impl Agent {
     /// and the only call when a cheaper summary model is configured or the
     /// conversation is too big to resend, is a compact rendering of just the
     /// span.
-    pub(super) fn summary_job(
-        &mut self,
-        cut: usize,
-        tool_defs: &[serde_json::Value],
-    ) -> SummaryJob {
+    pub(super) fn summary_job(&mut self, cut: usize) -> SummaryJob {
         let start = self.transcript_start();
         let rendered = compact::render_for_summary(&self.messages[start..cut]);
         let fallback = SummaryCall {
@@ -404,8 +393,7 @@ impl Agent {
             accept_truncated: true,
         };
 
-        let live_tokens =
-            self.calibrated(budget::estimate_prompt_tokens(&self.messages, tool_defs));
+        let live_tokens = self.context_tokens();
         // A size the provider already refused is over its real window.
         let window = self
             .refused_prompt_tokens
@@ -431,7 +419,7 @@ impl Agent {
             // Same model, tools, tier and anchors as the turn's requests, so
             // the prefix is byte-for-byte the one the provider has cached.
             request: ChatRequest::new(&self.config.model, outbound)
-                .with_tools(tool_defs.to_vec())
+                .with_tools(self.tool_definitions())
                 .max_tokens(SUMMARY_MAX_TOKENS)
                 .streaming(true)
                 .with_service_tier(self.config.service_tier.clone())
@@ -483,7 +471,7 @@ impl Agent {
     /// the result is consumed by [`Agent::consume_prefire`] when compaction
     /// actually triggers. Costs one speculative model call; if compaction
     /// never triggers the result is simply dropped.
-    pub(super) fn maybe_prefire(&mut self, tool_defs: &[serde_json::Value]) {
+    pub(super) fn maybe_prefire(&mut self) {
         if self.prefire.is_some() {
             return;
         }
@@ -494,7 +482,7 @@ impl Agent {
         if cut <= start {
             return;
         }
-        let job = self.summary_job(cut, tool_defs);
+        let job = self.summary_job(cut);
         // The first call's approximate input cost, kept so its spend is
         // accounted if the task is dropped before it reports.
         let prompt_estimate = job.calls.first().map_or(0, |c| c.prompt_estimate);
@@ -833,7 +821,7 @@ mod tests {
         let limit = before - 10;
 
         let fit = agent
-            .compact_to_fit(limit, Pressure::Hard, &[], &mut |_| {})
+            .compact_to_fit(limit, Pressure::Hard, &mut |_| {})
             .await
             .unwrap();
 
@@ -897,14 +885,14 @@ mod tests {
         let limit = budget::estimate_prompt_tokens(&agent.messages, &[]) - 10;
 
         let fit = agent
-            .compact_to_fit(limit, Pressure::Soft, &[], &mut |_| {})
+            .compact_to_fit(limit, Pressure::Soft, &mut |_| {})
             .await
             .unwrap();
 
         assert!(fit);
         assert!(has_summary(&agent), "summarized: {:?}", agent.messages);
         assert!(
-            agent.fits_budget(limit * PRUNE_RECOVERY_PERCENT / 100, &[]),
+            agent.fits_budget(limit * PRUNE_RECOVERY_PERCENT / 100),
             "one rewrite recovers the band"
         );
         summary.expect(1).assert_async().await;
@@ -945,7 +933,7 @@ mod tests {
 
         let mut events = 0;
         let fit = agent
-            .compact_to_fit(limit, Pressure::Soft, &[], &mut |_| events += 1)
+            .compact_to_fit(limit, Pressure::Soft, &mut |_| events += 1)
             .await
             .unwrap();
         assert!(!fit);
@@ -953,7 +941,7 @@ mod tests {
         assert_eq!(events, 0);
 
         let fit = agent
-            .compact_to_fit(limit, Pressure::Hard, &[], &mut |_| {})
+            .compact_to_fit(limit, Pressure::Hard, &mut |_| {})
             .await
             .unwrap();
         assert!(fit);
@@ -991,7 +979,7 @@ mod tests {
                 .push(ChatMessage::tool_result(format!("t{i}"), "x".repeat(1000)));
             let before = agent.messages.clone();
             agent
-                .compact_to_fit(limit, Pressure::Soft, &[], &mut |_| {})
+                .compact_to_fit(limit, Pressure::Soft, &mut |_| {})
                 .await
                 .unwrap();
             if agent.messages != before {
@@ -1014,7 +1002,7 @@ mod tests {
         let resident = budget::estimate_prompt_tokens(&agent.messages, &[]);
 
         agent
-            .fit_context(1_000_000, 1_048_576, &[], &mut |_| {})
+            .fit_context(1_000_000, 1_048_576, &mut |_| {})
             .await
             .unwrap();
         assert!(agent.prefire.is_none(), "nowhere near the default cap");
@@ -1022,7 +1010,7 @@ mod tests {
         // The transcript sits at ~90% of this cap.
         agent.config.max_resident_context_chars = budget::chars_for_tokens(resident * 10 / 9);
         agent
-            .fit_context(1_000_000, 1_048_576, &[], &mut |_| {})
+            .fit_context(1_000_000, 1_048_576, &mut |_| {})
             .await
             .unwrap();
         assert!(agent.prefire.is_some());
@@ -1042,11 +1030,11 @@ mod tests {
         let budget = resident * 3;
         agent.last_model_call = Some(std::time::Instant::now());
 
-        agent.prepare_for_idle(budget, &[]);
+        agent.prepare_for_idle(budget);
         assert!(agent.prefire.is_some(), "prepared for the wait");
 
         agent
-            .fit_context(budget, budget, &[], &mut |_| {})
+            .fit_context(budget, budget, &mut |_| {})
             .await
             .unwrap();
         assert_eq!(agent.messages, sent, "back within the cache's lifetime");
@@ -1054,7 +1042,7 @@ mod tests {
         agent.config.prompt_cache_ttl = std::time::Duration::ZERO;
         let mut details = Vec::new();
         agent
-            .fit_context(budget, budget, &[], &mut |e| {
+            .fit_context(budget, budget, &mut |e| {
                 if let AgentEvent::Compacted { detail } = e {
                     details.push(detail.clone());
                 }
@@ -1073,7 +1061,7 @@ mod tests {
         let mut agent = prose_agent("http://127.0.0.1:1/api/ai", Default::default());
         let resident = budget::estimate_prompt_tokens(&agent.messages, &[]);
 
-        agent.prepare_for_idle(resident * 5, &[]);
+        agent.prepare_for_idle(resident * 5);
 
         assert!(agent.prefire.is_none());
     }
@@ -1109,18 +1097,18 @@ mod tests {
         agent.last_model_call = Some(std::time::Instant::now());
 
         agent
-            .fit_context(budget, budget, &[], &mut |_| {})
+            .fit_context(budget, budget, &mut |_| {})
             .await
             .unwrap();
         assert_eq!(stubbed(&agent), 0, "warm: the cached prefix is left alone");
 
         agent.config.prompt_cache_ttl = std::time::Duration::ZERO;
         agent
-            .fit_context(budget, budget, &[], &mut |_| {})
+            .fit_context(budget, budget, &mut |_| {})
             .await
             .unwrap();
         assert!(stubbed(&agent) > 0);
-        assert!(agent.fits_budget(budget * PRUNE_RECOVERY_PERCENT / 100, &[]));
+        assert!(agent.fits_budget(budget * PRUNE_RECOVERY_PERCENT / 100));
     }
 
     /// The turn loop is what notices the wait: a reply that ends the turn
@@ -1345,7 +1333,7 @@ mod tests {
         let sent_by_a_turn = agent.prepare_outbound().0;
 
         agent
-            .compact_to_fit(4_000, Pressure::Hard, &[], &mut |_| {})
+            .compact_to_fit(4_000, Pressure::Hard, &mut |_| {})
             .await
             .unwrap();
 
@@ -1384,9 +1372,9 @@ mod tests {
     fn a_refused_prompt_size_skips_the_live_summary() {
         let mut agent = prose_agent("http://127.0.0.1:1", Default::default());
         let cut = compact::summary_cut_index(&agent.messages, KEEP_RECENT_TURNS).unwrap();
-        assert_eq!(agent.summary_job(cut, &[]).calls.len(), 2);
+        assert_eq!(agent.summary_job(cut).calls.len(), 2);
         agent.refused_prompt_tokens = Some(agent.context_tokens());
-        assert_eq!(agent.summary_job(cut, &[]).calls.len(), 1);
+        assert_eq!(agent.summary_job(cut).calls.len(), 1);
     }
 
     /// The live summary re-reads the cached prefix, so it asks for the
@@ -1397,7 +1385,7 @@ mod tests {
         let mut agent = prose_agent("http://127.0.0.1:1", Default::default());
         agent.config.efforts.summary = Some("low".into());
         let cut = compact::summary_cut_index(&agent.messages, KEEP_RECENT_TURNS).unwrap();
-        let job = agent.summary_job(cut, &[]);
+        let job = agent.summary_job(cut);
         let efforts: Vec<_> = job
             .calls
             .iter()
@@ -1406,7 +1394,7 @@ mod tests {
         assert_eq!(efforts, vec![None, Some("low")]);
 
         agent.config.reasoning_effort = Some("high".into());
-        let job = agent.summary_job(cut, &[]);
+        let job = agent.summary_job(cut);
         assert_eq!(
             job.calls[0].request.reasoning_effort.as_deref(),
             Some("high")
@@ -1435,7 +1423,7 @@ mod tests {
         let mut agent = prose_agent(&server.url(), roles);
 
         agent
-            .compact_to_fit(4_000, Pressure::Hard, &[], &mut |_| {})
+            .compact_to_fit(4_000, Pressure::Hard, &mut |_| {})
             .await
             .unwrap();
 

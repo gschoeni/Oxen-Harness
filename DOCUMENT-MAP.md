@@ -49,6 +49,7 @@ oxen-harness/
                                  call (one model call), tools (gate → waves: shared calls together, exclusive alone; live ToolProgress), repair (heal cut-off JSON, coerce args to the schema), fork (session forks), compaction.
                                  Background tasks that finish are delivered to the model as messages (never polled); every re-call with a corrective emits Nudged; side agents run under a RoundBudget.
                                  throughput.rs (ThroughputMeter: per-call time-to-first-token + decode tok/s, live readings then the exact final one, learned chars-per-token).
+                                 examples/context_cost.rs compares prompt and result sizes and times cache diagnostics on synthetic data offline.
     harness-protocol/        — The transport-neutral wire types every UI speaks: the tagged ProtocolEvent enum + command DTOs (serde + JSON Schema); tests/wire.rs is the spec.
     harness-host/            — The transport-agnostic host layer: SessionService (multi-session agent cache, turn driving, question/approval round-trips, model swaps, review/loop runners), generic over an EventSink; the Tauri app and HTTP server are both thin adapters over it.
     harness-server/          — The agent backend as a standalone HTTP server (axum): REST commands + an SSE protocol-event stream with Last-Event-ID replay; bearer-token auth; see PROTOCOL.md.

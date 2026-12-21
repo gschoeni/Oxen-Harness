@@ -232,18 +232,12 @@ impl Agent {
     where
         F: FnMut(&AgentEvent),
     {
-        // Tool definitions are fixed for the turn; compute once.
-        let tool_defs = self.tools.definitions();
-        // Request fingerprinting feeds only the request log's cache
-        // diagnostics; when no log is configured (fleet/review subagents, the
-        // default config) skip the per-round transcript serialization entirely
-        // — an image-bearing transcript is megabytes of JSON per hash pass.
-        // Tool defs are fixed for the turn, so their hash is too.
+        // Skip even hashing large attachments when diagnostics are disabled.
         let tools_hash = self
             .config
             .request_log
-            .is_some()
-            .then(|| cache::hash_tools(&tool_defs));
+            .as_ref()
+            .map(|_| self.tool_block().fingerprint());
         let window = self.context_window();
         let budget = budget::prompt_budget(window, self.config.effective_response_reserve());
 
@@ -285,9 +279,7 @@ impl Agent {
 
             // Make room for the next request, then send it and fold the round's
             // token usage back into the running totals.
-            let raw_prompt_tokens = self
-                .fit_context(budget, window, &tool_defs, &mut on_event)
-                .await?;
+            let raw_prompt_tokens = self.fit_context(budget, window, &mut on_event).await?;
             let prompt_tokens = self.calibrated(raw_prompt_tokens);
 
             // Stop gracefully at the session's spend ceiling rather than
@@ -391,7 +383,13 @@ impl Agent {
                 }
             }
             let reply = self
-                .stream_reply(outbound, &tool_defs, nudge.as_ref(), &cancel, &mut on_event)
+                .stream_reply(
+                    outbound,
+                    &self.tool_block().definitions,
+                    nudge.as_ref(),
+                    &cancel,
+                    &mut on_event,
+                )
                 .await;
             self.last_model_call = Some(std::time::Instant::now());
             let (assembled, mut outcome, rule_hits) = match reply {
@@ -418,13 +416,8 @@ impl Agent {
                              context window; compacting and retrying"
                         ),
                     });
-                    self.compact_to_fit(
-                        target,
-                        super::compaction::Pressure::Hard,
-                        &tool_defs,
-                        &mut on_event,
-                    )
-                    .await?;
+                    self.compact_to_fit(target, super::compaction::Pressure::Hard, &mut on_event)
+                        .await?;
                     continue;
                 }
                 reply => reply?,
@@ -511,7 +504,7 @@ impl Agent {
                     true => continue,
                     false => {
                         if waiting_on_background {
-                            self.prepare_for_idle(budget, &tool_defs);
+                            self.prepare_for_idle(budget);
                         }
                         return Ok(assembled.content);
                     }

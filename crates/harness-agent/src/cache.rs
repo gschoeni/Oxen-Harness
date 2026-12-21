@@ -96,17 +96,15 @@ fn model_honors_cache_control(model: &str) -> bool {
 }
 
 /// A stable per-message fingerprint of the outbound transcript, for prefix
-/// diffing between consecutive requests. Hashes each message's serialized
-/// form; stability is only needed within one process (the comparison never
-/// persists).
+/// diffing between consecutive requests. Hash the fields directly: serializing
+/// a second copy of every message (including inline images) just for
+/// diagnostics is expensive. The comparison never leaves this process.
 pub fn fingerprints(messages: &[ChatMessage]) -> Vec<u64> {
     messages
         .iter()
         .map(|m| {
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            serde_json::to_string(m)
-                .unwrap_or_default()
-                .hash(&mut hasher);
+            m.hash(&mut hasher);
             hasher.finish()
         })
         .collect()
@@ -226,6 +224,43 @@ mod tests {
         assert_eq!(
             PromptCacheMode::Auto.anchors_for("claude-fable-5", &answered),
             vec![2, 5]
+        );
+    }
+
+    #[test]
+    fn fingerprints_distinguish_tool_arguments_ids_and_multimodal_parts() {
+        use harness_llm::types::ContentPart;
+        let call = |args: &str| {
+            ChatMessage::assistant_with_tools(
+                String::new(),
+                vec![harness_llm::ToolCall {
+                    id: "a".into(),
+                    kind: "function".into(),
+                    function: harness_llm::FunctionCall {
+                        name: "inspect".into(),
+                        arguments: args.into(),
+                    },
+                }],
+            )
+        };
+        let messages = [
+            call("{}"),
+            call("{ \"n\": 2 }"),
+            ChatMessage::tool_result("a", "same"),
+            ChatMessage::tool_result("b", "same"),
+            ChatMessage::user_parts(vec![ContentPart::image("first")]),
+            ChatMessage::user_parts(vec![ContentPart::image("second")]),
+            ChatMessage::user_parts(vec![ContentPart::file("a", "data")]),
+            ChatMessage::user_parts(vec![ContentPart::file("b", "data")]),
+        ];
+        let hashes = fingerprints(&messages);
+        assert_eq!(hashes, fingerprints(&messages));
+        assert_eq!(
+            hashes
+                .iter()
+                .collect::<std::collections::HashSet<_>>()
+                .len(),
+            messages.len()
         );
     }
 

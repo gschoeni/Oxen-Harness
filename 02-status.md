@@ -19,6 +19,11 @@ parallel file results. File pages, JSON Pointer and character paging use
 the existing tools. Oversized command previews retain final diagnostics
 for the model and the UI. See `03-decisions.md` for the Goose comparison.
 
+The context meter, budget checks and summary requests reuse the agent's
+tool definitions. Cache diagnostics hash message fields directly. Run
+`cargo run -p harness-agent --example context_cost` for an offline comparison
+of range selection and fingerprinting with the original JSON pass.
+
 ## Cache-aware compaction — 2026-12-11
 
 Compaction is planned around the provider's prompt cache, after a $134
