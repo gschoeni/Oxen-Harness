@@ -346,6 +346,9 @@ impl SdCppEngine {
             if let Ok(caps) = self.get(&server.base, "/sdcpp/v1/capabilities").await {
                 let modes = caps.get("preview_modes").and_then(Value::as_array);
                 server.previews = modes.is_some_and(|m| m.iter().any(|v| v == "proj"));
+                if let Some(dog) = &server.watchdog {
+                    dog.mark_loaded();
+                }
                 return Ok(server);
             }
             if started.elapsed() > STARTUP_TIMEOUT {

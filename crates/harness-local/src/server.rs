@@ -309,6 +309,9 @@ impl LocalServer {
                 None => e,
             });
         }
+        if let Some(dog) = &server.watchdog {
+            dog.mark_loaded();
+        }
         on_status(LoadPhase::Ready);
         Ok(server)
     }

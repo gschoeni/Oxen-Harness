@@ -483,13 +483,62 @@ pub struct Limits {
     /// kernel counts a model's memory-mapped weights as in use although it
     /// can drop them, so loading an image model alone moves this a lot.
     pub min_free_percent: u8,
-    /// Stop when swap has grown this much since the server started.
+    /// Stop when swap grows past this much while loading (before
+    /// [`Watchdog::mark_loaded`]) — generous enough for macOS to page idle
+    /// browser tabs out once so a large model fits in unified memory.
+    pub load_max_swap_growth: u64,
+    /// Stop under `Warn` pressure when swap grows past this much while loading.
+    pub load_warn_swap_growth: u64,
+    /// Stop when swap grows past this much *after* the model has loaded
+    /// (steady-state serving). Kept tighter so runaway KV/runtime growth
+    /// mid-turn still trips quickly.
     pub max_swap_growth: u64,
-    /// Stop when the kernel reports memory pressure *and* swap has grown
-    /// this much: the machine is paging the user's apps out to keep up.
+    /// Stop under `Warn` pressure when swap grows past this much after loading.
     pub warn_swap_growth: u64,
     /// Consecutive bad samples before stopping (one blip is not a trend).
     pub strikes: u32,
+}
+
+impl Limits {
+    /// Build limits from explicit env overrides (used by [`Self::default`] and
+    /// tests without mutating the process environment).
+    ///
+    /// `max_swap_gb` raises both the steady-state and load-time swap caps (and
+    /// keeps `warn_swap_growth` proportional at half the cap) so raising
+    /// `OXEN_HARNESS_MEMORY_MAX_SWAP_GB` actually moves the `Warn` trip too.
+    fn from_overrides(min_free: Option<f64>, max_swap_gb: Option<f64>) -> Self {
+        let min_free_percent = min_free.map(|p| p.clamp(0.0, 101.0) as u8).unwrap_or(5);
+        let (max_swap_growth, warn_swap_growth, load_max_swap_growth, load_warn_swap_growth) =
+            match max_swap_gb {
+                Some(g) => {
+                    let cap = (g.max(0.0) * GIB as f64) as u64;
+                    let half = cap / 2;
+                    // An explicit user cap applies directly to both phases so
+                    // lowering it makes load stricter and raising it gives
+                    // load-time paging room too.
+                    (cap, half, cap, half)
+                }
+                None => (6 * GIB, 2 * GIB, 12 * GIB, 6 * GIB),
+            };
+        Self {
+            min_free_percent,
+            load_max_swap_growth,
+            load_warn_swap_growth,
+            max_swap_growth,
+            warn_swap_growth,
+            strikes: 2,
+        }
+    }
+
+    /// The `(max_swap_growth, warn_swap_growth)` pair active for the current
+    /// phase: wider while the weights are loading, tighter once serving.
+    fn swap_caps(&self, loaded: bool) -> (u64, u64) {
+        if loaded {
+            (self.max_swap_growth, self.warn_swap_growth)
+        } else {
+            (self.load_max_swap_growth, self.load_warn_swap_growth)
+        }
+    }
 }
 
 impl Default for Limits {
@@ -503,24 +552,26 @@ impl Default for Limits {
                 .ok()
                 .and_then(|v| v.trim().parse::<f64>().ok())
         };
-        Self {
-            min_free_percent: env("OXEN_HARNESS_MEMORY_MIN_FREE")
-                .map(|p| p.clamp(0.0, 101.0) as u8)
-                .unwrap_or(5),
-            // Loading a model that is bigger than what's free pushes a few
-            // GB of idle apps out by design (the pre-load warning says so);
-            // growth well past that is the machine starting to thrash.
-            max_swap_growth: env("OXEN_HARNESS_MEMORY_MAX_SWAP_GB")
-                .map(|g| (g.max(0.0) * GIB as f64) as u64)
-                .unwrap_or(6 * GIB),
-            warn_swap_growth: 2 * GIB,
-            strikes: 2,
-        }
+        Self::from_overrides(
+            env("OXEN_HARNESS_MEMORY_MIN_FREE"),
+            env("OXEN_HARNESS_MEMORY_MAX_SWAP_GB"),
+        )
     }
 }
 
-/// Why a sample is bad, if it is.
+/// Why a sample is bad under steady-state (post-load) limits, if it is.
 pub fn breach(snap: &MemorySnapshot, swap_at_start: u64, limits: &Limits) -> Option<String> {
+    breach_for_phase(snap, swap_at_start, limits, true)
+}
+
+/// Why a sample is bad in the given phase (`loaded = false` during initial
+/// model load; `loaded = true` once serving).
+fn breach_for_phase(
+    snap: &MemorySnapshot,
+    swap_baseline: u64,
+    limits: &Limits,
+    loaded: bool,
+) -> Option<String> {
     let gb = |b: u64| b as f64 / GIB as f64;
     if snap.pressure == MemoryPressure::Critical {
         return Some(format!(
@@ -537,14 +588,15 @@ pub fn breach(snap: &MemorySnapshot, swap_at_start: u64, limits: &Limits) -> Opt
             gb(snap.total_bytes)
         ));
     }
-    let grown = snap.swap_used_bytes.saturating_sub(swap_at_start);
-    if grown > limits.max_swap_growth {
+    let (max_swap, warn_swap) = limits.swap_caps(loaded);
+    let grown = snap.swap_used_bytes.saturating_sub(swap_baseline);
+    if grown > max_swap {
         return Some(format!(
             "it pushed {:.1} GB of your apps into swap",
             gb(grown)
         ));
     }
-    if snap.pressure == MemoryPressure::Warn && grown > limits.warn_swap_growth {
+    if snap.pressure == MemoryPressure::Warn && grown > warn_swap {
         return Some(format!(
             "macOS is under memory pressure and has pushed {:.1} GB of your apps into swap",
             gb(grown)
@@ -659,6 +711,7 @@ impl Drop for Live {
 pub struct Watchdog {
     task: tokio::task::JoinHandle<()>,
     tripped: Arc<Mutex<Option<String>>>,
+    loaded: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Watchdog {
@@ -672,6 +725,8 @@ impl Watchdog {
     ) -> Self {
         let tripped = Arc::new(Mutex::new(None));
         let record = tripped.clone();
+        let loaded = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let loaded_flag = loaded.clone();
         let label = label.to_string();
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -686,6 +741,7 @@ impl Watchdog {
             let Some(start) = sampled().await else { return };
             reset_swap_baseline(start.swap_used_bytes);
             let mut strikes = 0;
+            let mut was_loaded = false;
             loop {
                 tokio::time::sleep(Duration::from_millis(500)).await;
                 if !crate::server::process_alive(pid) {
@@ -694,12 +750,21 @@ impl Watchdog {
                 let Some(snap) = sampled().await else {
                     continue;
                 };
+                let is_loaded = loaded_flag.load(std::sync::atomic::Ordering::Acquire);
+                if is_loaded && !was_loaded {
+                    // Weights are in memory now; re-baseline swap so one-time
+                    // eviction of idle apps during load isn't charged against
+                    // steady-state serving, and tighten to the serving caps.
+                    reset_swap_baseline(snap.swap_used_bytes);
+                    strikes = 0;
+                    was_loaded = true;
+                }
                 let baseline = swap_baseline()
                     .lock()
                     .ok()
                     .and_then(|b| *b)
                     .unwrap_or(start.swap_used_bytes);
-                match breach(&snap, baseline, &limits) {
+                match breach_for_phase(&snap, baseline, &limits, is_loaded) {
                     Some(why) => {
                         strikes += 1;
                         if !may_stop(id, strikes, &limits) {
@@ -732,7 +797,19 @@ impl Watchdog {
                 }
             }
         });
-        Self { task, tripped }
+        Self {
+            task,
+            tripped,
+            loaded,
+        }
+    }
+
+    /// Signal that the server has finished loading its weights and is now
+    /// serving. On the next sample the watchdog re-baselines swap and switches
+    /// from the wider load-time swap caps to the tighter steady-state ones.
+    pub fn mark_loaded(&self) {
+        self.loaded
+            .store(true, std::sync::atomic::Ordering::Release);
     }
 
     /// Why the server was stopped, if it was.
@@ -1059,7 +1136,7 @@ garbage line
 
     #[test]
     fn breaches_are_critical_pressure_low_free_or_swap_growth() {
-        let limits = Limits::default();
+        let limits = Limits::from_overrides(None, None);
         let ok = snap(20, MemoryPressure::Normal);
         assert_eq!(breach(&ok, 10 * GIB, &limits), None);
         assert!(breach(&snap(20, MemoryPressure::Critical), 10 * GIB, &limits).is_some());
@@ -1092,6 +1169,64 @@ garbage line
         assert!(breach(&swapping, 10 * GIB, &limits)
             .unwrap_or_default()
             .contains("swap"));
+    }
+
+    #[test]
+    fn loading_allows_one_time_paging_that_steady_state_stops() {
+        let limits = Limits::from_overrides(None, None);
+        let ok = snap(20, MemoryPressure::Normal);
+        // 4 GB of idle-app paging under Warn pressure is fine while weights
+        // are loading, but trips once the server is serving.
+        let load_paging = MemorySnapshot {
+            pressure: MemoryPressure::Warn,
+            swap_used_bytes: 14 * GIB,
+            ..ok.clone()
+        };
+        assert_eq!(
+            breach_for_phase(&load_paging, 10 * GIB, &limits, false),
+            None
+        );
+        assert!(breach_for_phase(&load_paging, 10 * GIB, &limits, true)
+            .unwrap_or_default()
+            .contains("under memory pressure"));
+
+        // Past the wider load cap (6 GB under Warn, 12 GB overall) still trips
+        // during load, as do Critical pressure and low free memory.
+        let heavy_load_warn = MemorySnapshot {
+            pressure: MemoryPressure::Warn,
+            swap_used_bytes: 17 * GIB,
+            ..ok.clone()
+        };
+        assert!(breach_for_phase(&heavy_load_warn, 10 * GIB, &limits, false).is_some());
+        let heavy_load_swap = MemorySnapshot {
+            swap_used_bytes: 23 * GIB,
+            ..ok.clone()
+        };
+        assert!(breach_for_phase(&heavy_load_swap, 10 * GIB, &limits, false).is_some());
+        assert!(breach_for_phase(
+            &snap(20, MemoryPressure::Critical),
+            10 * GIB,
+            &limits,
+            false
+        )
+        .is_some());
+    }
+
+    #[test]
+    fn max_swap_override_moves_both_hard_and_warn_caps() {
+        let limits = Limits::from_overrides(None, Some(16.0));
+        assert_eq!(limits.max_swap_growth, 16 * GIB);
+        assert_eq!(limits.warn_swap_growth, 8 * GIB);
+        assert_eq!(limits.load_max_swap_growth, 16 * GIB);
+        assert_eq!(limits.load_warn_swap_growth, 8 * GIB);
+
+        let ok = snap(20, MemoryPressure::Normal);
+        let paging = MemorySnapshot {
+            pressure: MemoryPressure::Warn,
+            swap_used_bytes: 15 * GIB, // +5 GB: used to trip hardcoded 2 GB warn cap
+            ..ok
+        };
+        assert_eq!(breach(&paging, 10 * GIB, &limits), None);
     }
 
     #[test]
@@ -1143,6 +1278,8 @@ garbage line
             "the test model",
             Limits {
                 min_free_percent: 101,
+                load_max_swap_growth: u64::MAX,
+                load_warn_swap_growth: u64::MAX,
                 max_swap_growth: u64::MAX,
                 warn_swap_growth: u64::MAX,
                 strikes: 1,

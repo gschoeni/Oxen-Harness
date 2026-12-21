@@ -1610,11 +1610,17 @@ still run (idle apps page out); the user hears the cost in GB. Refusal is for
 critical pressure or a model larger than ~85% of the machine.
 
 **Stop the newest model, with a reason.** The watchdog's signals are critical
-pressure, warn pressure while swap grows (>2 GB), large swap growth (>6 GB),
-or <5% kernel-free (kept low: memory-mapped weights read as used). When it
-trips, the newest load is stopped first and the others re-measure from there,
-so an image render that doesn't fit beside a chat model loses, not the chat.
-The reason is recorded and published *before* the signal.
+pressure, warn pressure while swap grows, large swap growth, or <5% kernel-free
+(kept low: memory-mapped weights read as used). Swap caps are wider while a
+model is loading (>6 GB under warn pressure, >12 GB overall) so macOS can do a
+one-time eviction of idle browser tabs to fit a large model into unified memory,
+then re-baseline and tighten (>2 GB under warn pressure, >6 GB overall) once
+the server reports healthy so runaway runtime growth still trips quickly.
+`OXEN_HARNESS_MEMORY_MAX_SWAP_GB` scales both the hard cap and the warn-pressure
+cap (at half) across both phases. When it trips, the newest load is stopped
+first and the others re-measure from there, so an image render that doesn't fit
+beside a chat model loses, not the chat. The reason is recorded and published
+*before* the signal.
 
 **Local chat models are text-only.** We never start llama-server with a vision
 projector, so image parts are replaced by notes; otherwise one generated image
