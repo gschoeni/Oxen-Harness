@@ -1622,6 +1622,17 @@ first and the others re-measure from there, so an image render that doesn't fit
 beside a chat model loses, not the chat. The reason is recorded and published
 *before* the signal.
 
+**A dead local server fails the turn at once, with the reason** (Dec 2026).
+When the guard stops a model mid-turn, its port refuses connections. Retrying
+there only burns the backoff against a closed port and buries the cause under
+"error sending request for url (…): Connection refused". So a connect failure
+(`LlmError::is_connect_failure`) on a loopback endpoint
+(`is_loopback_base_url`) skips the retry wait entirely and ends the turn with
+`AgentError::LocalServerGone`, carrying the guard's stop reason when there was
+one (supplied by the host through `AgentConfig::local_stop_reason` — a
+newtype, since `AgentConfig` derives `Debug`). A remote endpoint that can't be
+reached keeps the normal backoff: that is a network blip, not a dead server.
+
 **Local chat models are text-only.** We never start llama-server with a vision
 projector, so image parts are replaced by notes; otherwise one generated image
 breaks every later request in the chat.

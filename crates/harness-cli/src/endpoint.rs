@@ -542,6 +542,11 @@ pub(crate) fn agent_config(
             workspace.root(),
             Arc::new(crate::approve::CliApprover::new(ui.clone())),
         ))),
+        // A local model whose server has exited (the memory guard stopped it)
+        // reports why instead of a bare connection error.
+        local_stop_reason: Some(harness_agent::LocalStopReason::new(|model| {
+            harness_local::memory::recent_stop(model).map(|n| n.message)
+        })),
         ..AgentConfig::default()
     }
 }

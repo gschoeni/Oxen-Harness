@@ -80,6 +80,18 @@ pub fn host_from_base_url(base_url: &str) -> String {
         .to_string()
 }
 
+/// Whether `base_url` points at this machine — a local model server rather
+/// than a remote endpoint. A connection refused there means the server has
+/// exited, not that the network blipped.
+pub fn is_loopback_base_url(base_url: &str) -> bool {
+    let host = host_from_base_url(base_url);
+    let bare = host
+        .strip_prefix('[')
+        .and_then(|rest| rest.split(']').next())
+        .unwrap_or_else(|| host.split(':').next().unwrap_or(&host));
+    matches!(bare, "localhost" | "127.0.0.1" | "::1")
+}
+
 fn is_local_host(host: &str) -> bool {
     let bare = host.split(':').next().unwrap_or(host);
     // An explicit port (other than 443) strongly implies a local/dev server.

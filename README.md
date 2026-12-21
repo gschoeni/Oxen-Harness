@@ -359,7 +359,8 @@ watches it for you:
 - **You can see it.** The terminal meter shows `🧠 used/total GB · local
   models` while one runs, and the desktop shows a memory meter beside the
   token count (click it for the breakdown) plus a banner when a model is
-  stopped.
+  stopped. If the guard stops a model mid-turn, the turn fails at once with
+  that reason — it does not sit retrying a closed port.
 - **Nothing is left behind.** A model server stops within seconds of the
   app or CLI exiting, however it exits.
 

@@ -310,6 +310,40 @@ pub struct AgentConfig {
     /// `<<ccr:HASH>>` handle it can slice, grep, chunk, or hand to agents —
     /// the context stays for decisions. `0` disables parking.
     pub tool_result_cap: usize,
+    /// Why a local model was stopped by the memory guard, if the host knows:
+    /// asked with the model id when a loopback endpoint refuses a connection,
+    /// so the failure can say the memory guard stopped it instead of
+    /// surfacing a bare connection error. `None` leaves the generic message.
+    pub local_stop_reason: Option<LocalStopReason>,
+}
+
+/// The lookup a [`LocalStopReason`] wraps: model id → the guard's reason.
+pub type StopReasonLookup = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+
+/// Why a local model was stopped by the memory guard, if the host knows:
+/// asked with the model id when a loopback endpoint refuses a connection, so
+/// the failure can say the memory guard stopped it instead of surfacing a
+/// bare connection error. `None` leaves the generic message.
+///
+/// A newtype so [`AgentConfig`] keeps its `Debug` derive.
+#[derive(Clone)]
+pub struct LocalStopReason(StopReasonLookup);
+
+impl std::fmt::Debug for LocalStopReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("LocalStopReason(..)")
+    }
+}
+
+impl LocalStopReason {
+    pub fn new(lookup: impl Fn(&str) -> Option<String> + Send + Sync + 'static) -> Self {
+        Self(Arc::new(lookup))
+    }
+
+    /// The guard's reason for stopping `model`, if it stopped it recently.
+    pub fn get(&self, model: &str) -> Option<String> {
+        (self.0)(model)
+    }
 }
 
 /// A soft cap on how many model rounds one turn may take.
@@ -460,6 +494,7 @@ impl Default for AgentConfig {
             tree: None,
             checkpoints: None,
             tool_result_cap: DEFAULT_TOOL_RESULT_CAP,
+            local_stop_reason: None,
         }
     }
 }

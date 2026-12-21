@@ -62,7 +62,8 @@ pub use ask_tool::{AskModelTool, ASK_MODEL_TOOL};
 pub use cache::PromptCacheMode;
 pub use checkpoint::TurnCheckpoints;
 pub use config::{
-    AgentConfig, ModelRoles, RetryPolicy, Role, RoleEfforts, RoundBudget, SessionBudget,
+    AgentConfig, LocalStopReason, ModelRoles, RetryPolicy, Role, RoleEfforts, RoundBudget,
+    SessionBudget,
 };
 pub use error::AgentError;
 pub use event::AgentEvent;

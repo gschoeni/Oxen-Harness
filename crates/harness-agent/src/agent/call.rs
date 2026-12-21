@@ -56,6 +56,36 @@ where
     }
 }
 
+/// Whether this failure means a *local* model server has exited: a connect
+/// failure (nothing listening) on a loopback endpoint. Retrying that only
+/// burns the backoff against a closed port, so the call fails at once instead.
+/// A remote endpoint that can't be reached is a network blip and still
+/// retries.
+fn is_dead_local_server(error: &harness_llm::LlmError, base_url: &str) -> bool {
+    error.is_connect_failure() && harness_llm::is_loopback_base_url(base_url)
+}
+
+/// The error a call ends on when its local model server has exited. The
+/// memory guard's reason is carried when the host supplied one, so the user
+/// hears why the model stopped instead of a bare connection error.
+fn local_server_gone(
+    agent: &Agent,
+    request: &ChatRequest,
+    error: harness_llm::LlmError,
+) -> AgentError {
+    let reason = agent
+        .config
+        .local_stop_reason
+        .as_ref()
+        .and_then(|lookup| lookup.get(&request.model));
+    AgentError::LocalServerGone {
+        model: request.model.clone(),
+        endpoint: agent.client.base_url().to_string(),
+        reason,
+        source: Box::new(error),
+    }
+}
+
 /// The error a call ends on. After at least one retry it reports the full
 /// picture (attempts, model, endpoint, last error) so the failure is
 /// debuggable rather than a bare status code; a first-try failure — a
@@ -234,6 +264,13 @@ impl Agent {
                     return Ok((assembled, outcome, hits));
                 }
                 Err(e) if e.is_transient() => {
+                    // A local model server that has exited (the memory guard
+                    // stopped it, or it crashed) refuses connections on its
+                    // port. Retrying cannot bring it back: the backoff would
+                    // just knock on a closed port until the budget ran out,
+                    // burying the real reason under "error sending request".
+                    // Skip the wait, so the failure surfaces at once.
+                    let local_gone = is_dead_local_server(&e, self.client.base_url());
                     // The budget is fixed by the first failure on this model:
                     // a run of 502s that turns into a 429 keeps the blip
                     // budget it announced, so "attempt N of M" never flips
@@ -246,7 +283,7 @@ impl Agent {
                     // once don't all knock again in unison. No wait means the
                     // retries are done: the budget is spent, or the server
                     // asked for a longer nap than the policy will take.
-                    let wait = (attempt < max_attempts)
+                    let wait = (!local_gone && attempt < max_attempts)
                         .then(|| retry.wait_after(attempt, &e))
                         .flatten();
                     let Some(delay) = wait else {
@@ -257,7 +294,11 @@ impl Agent {
                         // endpoint is a fresh chance, not a repeat of the one
                         // that just failed.
                         let Some(next) = fallbacks.next().cloned() else {
-                            return Err(retries_exhausted(self, attempt, &request, e));
+                            return Err(if local_gone {
+                                local_server_gone(self, &request, e)
+                            } else {
+                                retries_exhausted(self, attempt, &request, e)
+                            });
                         };
                         crate::errlog::record(
                             self.config.error_log.as_deref(),
@@ -493,6 +534,7 @@ pub(super) fn error_kind(e: &AgentError) -> &'static str {
         AgentError::AttachmentsTooLarge { .. } => "attachments_too_large",
         AgentError::ContextWindowExceeded { .. } => "context_window_exceeded",
         AgentError::RetriesExhausted { .. } => "retries_exhausted",
+        AgentError::LocalServerGone { .. } => "local_server_gone",
         AgentError::TimedOut { .. } => "timed_out",
         AgentError::EmptyReply { .. } => "empty_reply",
     }
@@ -506,10 +548,89 @@ mod tests {
     use harness_store::HistoryStore;
     use harness_tools::ToolRegistry;
 
+    use crate::agent::call::is_dead_local_server;
     use crate::test_support::{
         fast_retry, retry_test_agent, sse_prose, sse_snap_call, test_session,
     };
     use crate::{Agent, AgentConfig, AgentError, AgentEvent, RetryPolicy};
+
+    #[tokio::test]
+    async fn a_dead_local_server_fails_at_once_instead_of_retrying_a_closed_port() {
+        // Nothing listens on this port: the shape of a llama-server the memory
+        // guard stopped, or one that crashed. Retrying cannot bring it back,
+        // so the call must fail on the first attempt with no backoff, and say
+        // the server is gone rather than "error sending request".
+        let mut agent = retry_test_agent("http://127.0.0.1:1".to_string(), fast_retry(4));
+        let mut retries = 0;
+        let err = agent
+            .run_turn("hello", |e| {
+                if matches!(e, AgentEvent::Retrying { .. }) {
+                    retries += 1;
+                }
+            })
+            .await
+            .expect_err("a dead local server ends the turn");
+        assert_eq!(retries, 0, "no backoff against a closed port");
+        assert!(
+            matches!(err, AgentError::LocalServerGone { .. }),
+            "got: {err:?}"
+        );
+        assert!(err.to_string().contains("no longer running"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_dead_local_server_carries_the_memory_guards_reason() {
+        let mut agent = retry_test_agent("http://127.0.0.1:1".to_string(), fast_retry(4));
+        agent.config.local_stop_reason = Some(crate::LocalStopReason::new(|model| {
+            (model == "claude-opus-4-8").then(|| {
+                "Stopped it to protect your computer: macOS is under memory pressure".to_string()
+            })
+        }));
+        let err = agent
+            .run_turn("hello", |_| {})
+            .await
+            .expect_err("a dead local server ends the turn");
+        let message = err.to_string();
+        assert!(
+            message.contains("under memory pressure"),
+            "the guard's reason is the headline, got: {message}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_remote_endpoint_refusing_a_connection_still_retries() {
+        // A cloud endpoint that can't be reached is a network blip, not a dead
+        // local server: it keeps the normal backoff budget. The decision is
+        // tested directly — a real connect to an unroutable address would hang
+        // on the OS timeout for minutes.
+        let refused = connect_failure().await;
+        assert!(!is_dead_local_server(
+            &refused,
+            "https://hub.oxen.ai/api/ai"
+        ));
+        assert!(is_dead_local_server(&refused, "http://127.0.0.1:61514/v1"));
+        assert!(is_dead_local_server(&refused, "http://localhost:8080/v1"));
+        // An answered request is not a dead server, whatever the endpoint.
+        let answered = harness_llm::LlmError::api(502, "boom");
+        assert!(!is_dead_local_server(
+            &answered,
+            "http://127.0.0.1:61514/v1"
+        ));
+    }
+
+    /// A connect failure: nothing listening on the port.
+    async fn connect_failure() -> harness_llm::LlmError {
+        use harness_llm::ChatRequest;
+        let client = OxenClient::new("http://127.0.0.1:1", "key", "claude-opus-4-8");
+        let req = ChatRequest::new(
+            "claude-opus-4-8",
+            vec![harness_llm::ChatMessage::user("hi")],
+        );
+        client
+            .stream_chat(&req, &tokio_util::sync::CancellationToken::new(), |_| {})
+            .await
+            .expect_err("nothing listens on port 1")
+    }
 
     #[tokio::test]
     async fn transient_provider_errors_are_retried_until_the_call_lands() {

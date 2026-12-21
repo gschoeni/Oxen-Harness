@@ -98,6 +98,18 @@ pub(crate) fn turn_failure_lines(
             ui.dim("Free some memory and start the model again, or switch to a smaller or cloud model with /model.")
         ));
     }
+    // The local server exited under the request: the reason (when the guard
+    // stopped it) is the headline, not a connection error the user can't act on.
+    if let harness_agent::AgentError::LocalServerGone { reason, .. } = err {
+        if let Some(why) = reason {
+            lines.push(format!("  {}", ui.brown(&format!("⚠ {why}"))));
+        }
+        lines.push(format!(
+            "  {}",
+            ui.dim("Start the model again to continue, or switch to a smaller or cloud model with /model.")
+        ));
+        return lines;
+    }
     // Retries exhausted is the "endpoint is down" case: break the report into
     // what failed, the last error, and where — a headline the eye can't skip,
     // instead of one long dim line.

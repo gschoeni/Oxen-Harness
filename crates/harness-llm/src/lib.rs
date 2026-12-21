@@ -20,7 +20,7 @@ pub use attachment_store::{
     settle_media_window, AttachmentStore, MAX_OUTBOUND_ATTACHMENT_BYTES,
     MAX_OUTBOUND_ATTACHMENT_PARTS,
 };
-pub use auth::{base_url_from_host, host_from_base_url, resolve_base_url};
+pub use auth::{base_url_from_host, host_from_base_url, is_loopback_base_url, resolve_base_url};
 pub use client::OxenClient;
 /// The retry schedule lives in its own leaf crate so tools can share it
 /// without linking the client; it keeps its old path here.
@@ -234,6 +234,16 @@ impl LlmError {
         self.transient_kind().is_some()
     }
 
+    /// Whether the request never reached the endpoint at all (connection
+    /// refused, DNS failure, no route) — as opposed to a failure once
+    /// connected. A local model server that has exited reports exactly this,
+    /// so a host can tell "the server is gone" from "the server answered
+    /// badly": retrying the former only burns the backoff, because the port
+    /// stays closed.
+    pub fn is_connect_failure(&self) -> bool {
+        matches!(self, LlmError::Http(e) if e.is_connect())
+    }
+
     /// Whether the provider refused the request because the prompt is
     /// larger than the model's context window. Retrying as-is can't help,
     /// but a compacted transcript can: the window our estimate assumed was
@@ -377,6 +387,22 @@ mod tests {
         assert!(!api(402).is_transient());
         assert!(!api(400).is_transient());
         assert!(!LlmError::Auth("no key".into()).is_transient());
+    }
+
+    #[tokio::test]
+    async fn a_closed_port_is_a_connect_failure_and_an_answered_request_is_not() {
+        // A closed port: the request never reached a server. This is exactly
+        // what a local `llama-server` that has exited looks like.
+        let err = reqwest::Client::new()
+            .post("http://127.0.0.1:1/chat/completions")
+            .send()
+            .await
+            .expect_err("nothing listens on port 1");
+        assert!(LlmError::Http(err).is_connect_failure());
+        // An answered request is not one, whatever its status or failure.
+        assert!(!LlmError::api(502, "boom").is_connect_failure());
+        assert!(!LlmError::Stream("cut off".into()).is_connect_failure());
+        assert!(!LlmError::Auth("no key".into()).is_connect_failure());
     }
 
     #[test]

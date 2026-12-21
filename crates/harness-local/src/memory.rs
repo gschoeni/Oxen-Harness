@@ -476,6 +476,19 @@ pub fn last_notice() -> Option<MemoryNotice> {
     last_slot().lock().ok().and_then(|n| n.clone())
 }
 
+/// The memory guard's stop of `model` in the last few minutes, if there was
+/// one — what a failed call on it should be explained by. (An image model
+/// being stopped doesn't explain a chat model's failure.)
+pub fn recent_stop(model: &str) -> Option<MemoryNotice> {
+    const RECENT: i64 = 180;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or_default();
+    last_notice()
+        .filter(|n| n.level == NoticeLevel::Stopped && n.model == model && now - n.at < RECENT)
+}
+
 /// When the watchdog stops a server.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Limits {

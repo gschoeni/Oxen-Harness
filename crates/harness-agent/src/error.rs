@@ -48,6 +48,17 @@ pub enum AgentError {
         endpoint: String,
         source: Box<LlmError>,
     },
+    /// A local model's server has exited (the memory guard stopped it, or it
+    /// crashed), so its port refuses connections. Retrying cannot help, so
+    /// this fails at once instead of spending the backoff on a closed port.
+    #[error("{}]", local_gone_message(model, reason.as_deref()))]
+    LocalServerGone {
+        model: String,
+        endpoint: String,
+        /// The memory guard's stop reason, when it was what stopped it.
+        reason: Option<String>,
+        source: Box<LlmError>,
+    },
     #[error("{}", empty_reply_message(model, *attempts, *output_cap))]
     EmptyReply {
         attempts: u32,
@@ -69,6 +80,18 @@ fn empty_reply_message(model: &str, attempts: u32, output_cap: Option<usize>) ->
     }
 }
 
+fn local_gone_message(model: &str, reason: Option<&str>) -> String {
+    match reason {
+        Some(why) => {
+            format!("{model}'s local server was stopped, so the turn could not finish: {why}")
+        }
+        None => format!(
+            "{model}'s local server is no longer running, so the turn could not finish \
+             (it exited or was stopped while the request was in flight)"
+        ),
+    }
+}
+
 impl AgentError {
     /// The model-endpoint failure behind this error, whether it surfaced
     /// directly or as the last of an exhausted retry run — so a host or log
@@ -78,6 +101,7 @@ impl AgentError {
         match self {
             AgentError::Llm(e) => Some(e),
             AgentError::RetriesExhausted { source, .. } => Some(source),
+            AgentError::LocalServerGone { source, .. } => Some(source),
             _ => None,
         }
     }
