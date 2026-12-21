@@ -183,6 +183,37 @@ impl FileState {
         );
     }
 
+    /// Resume from numbered read results, ignoring gaps, changed lines,
+    /// truncation notes, and any conventions appended to the result.
+    pub fn restore_reads(&self, path: &Path, current: &str, reads: &[&str]) {
+        let mut displayed = std::collections::HashMap::new();
+        for read in reads {
+            for line in read
+                .lines()
+                .take_while(|l| !l.starts_with("<project-convention "))
+            {
+                if let Some((number, text)) = line.split_once('\t') {
+                    if let Ok(n) = number.trim().parse::<usize>() {
+                        displayed.insert(n, text);
+                    }
+                }
+            }
+        }
+        let mut seen = Vec::new();
+        let mut lines = 0;
+        for line in current.lines() {
+            lines += 1;
+            if displayed.get(&lines) == Some(&line) {
+                seen.push((lines, lines));
+            }
+        }
+        if !seen.is_empty()
+            || (current.is_empty() && reads.iter().any(|s| s.starts_with("(file is empty)")))
+        {
+            self.record_parts(path, fingerprint(current.as_bytes()), lines, seen);
+        }
+    }
+
     /// Record a fingerprint computed elsewhere — `read_file` streams the file
     /// to count its lines anyway, so it hashes as it goes rather than reading
     /// the whole thing a second time. `seen` is the part of the file that
@@ -407,12 +438,14 @@ pub fn remap_seen(seen: &[(usize, usize)], edits: &[AppliedEdit]) -> Vec<(usize,
 /// Sort and merge line ranges into the shape `unseen_around` relies on:
 /// disjoint, sorted, and never adjacent (adjacent windows are one span, so
 /// an edit across their seam counts as seen).
-fn coalesce(mut ranges: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
+pub(super) fn coalesce(mut ranges: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
     ranges.sort();
     let mut merged: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
     for (start, end) in ranges {
         match merged.last_mut() {
-            Some((_, prev_end)) if start <= *prev_end + 1 => *prev_end = (*prev_end).max(end),
+            Some((_, prev_end)) if start <= prev_end.saturating_add(1) => {
+                *prev_end = (*prev_end).max(end)
+            }
             _ => merged.push((start, end)),
         }
     }

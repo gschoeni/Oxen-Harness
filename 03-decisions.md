@@ -1,9 +1,25 @@
 # Working Decisions & Rationale
 
 **Purpose:** Currently relevant decisions with enough "why" to be useful during implementation. For full deep-dive analysis, cite the source in each entry.
-**Updated:** 2026-09-18
+**Updated:** 2026-12-21
 
 ---
+
+## Focused reads — 2026-12-21
+
+[Goose Code Mode](https://goose.vcorp.ai/docs/guides/managing-tools/code-mode/)
+lets a model batch operations and select the useful part of their results
+locally. Oxen already schedules independent reads in parallel. For several
+sections of one file, `read_file` now takes a list of ranges. This keeps
+one schema, one permission check, one file scan and one consistent
+fingerprint for all the lines. No script runtime or additional model is
+needed. The tool skips gaps and merges overlap before rendering.
+
+On resume, restore numbered lines only where their text still matches the
+file. A complete write that still matches can restore the entire file. A
+patch on its own cannot establish what the rest of the file looked like,
+so a resumed edit may need another read. Compaction treats disjoint ranges
+conservatively and never uses them as proof of a whole-file reread.
 
 ## Research subagents — 2026-09-29
 

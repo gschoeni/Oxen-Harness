@@ -1,9 +1,18 @@
 # Project Status & Roadmap
 
 **Purpose:** Where we are, what's next, what's done. Pull this in for any working session.
-**Updated:** 2026-12-11
+**Updated:** 2026-12-21
 
 ---
+
+## Focused reads — 2026-12-21
+
+The shared agent can read up to 32 sections of a file in one call and
+restore partial reads after a restart. The regression fixture compares
+three five-line sections with a contiguous 1,000-line read and requires
+the selected output to be less than one tenth the size. This measures
+tool output bytes. Model billing depends on the rest of the request and
+the provider cache.
 
 ## Cache-aware compaction — 2026-12-11
 

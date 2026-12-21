@@ -6,6 +6,7 @@
 //! [`super::state`], which is what later lets an edit tell "you have seen
 //! this" from "you are guessing".
 
+use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -52,6 +53,8 @@ pub struct ReadFileArgs {
     pub offset: Option<usize>,
     /// Maximum number of lines to read.
     pub limit: Option<usize>,
+    /// Up to 32 line ranges, e.g. ["2-9","70","92-"]. Replaces offset/limit.
+    pub ranges: Option<Vec<String>>,
 }
 
 #[async_trait]
@@ -60,18 +63,15 @@ impl TypedTool for ReadFileTool {
     type Args = ReadFileArgs;
 
     fn description(&self) -> &str {
-        "Read a UTF-8 text file relative to the workspace root, line-numbered `cat -n` \
-         style (number, tab, content); up to 2000 lines from the start by default. \
-         `offset` (1-based) and `limit` return that window verbatim; a whole-file read of \
-         a large source file returns an outline with function bodies elided, each marker \
-         naming the offset to re-read — and you cannot edit inside an elided range without \
-         reading it. NOTE: never include the line-number/tab prefix in `edit_file` \
-         arguments — match only the content after the tab."
+        "Read workspace text (number, tab, content). Large source files default to an \
+         outline. Use offset/limit or batch distant sections with ranges for exact lines \
+         (2000 total). Read elided lines before editing. Omit number/tab in edit_file."
     }
 
     async fn run(&self, args: ReadFileArgs, _call: &CallContext) -> Result<String, ToolError> {
         let path = self.workspace.resolve(&args.path)?;
 
+        let selection = Selection::parse(&args)?;
         // A picture is shown, not dumped: the result carries an attach marker
         // the agent turns into an image part right after it, so a model that
         // can see gets the pixels and one that can't still learns the size.
@@ -79,72 +79,104 @@ impl TypedTool for ReadFileTool {
             return Ok(summary);
         }
 
-        // A whole-file read of a big source file gets its shape rather than
-        // every line. An explicit window is never outlined: the model asked
-        // for those lines, so it gets exactly those lines.
-        if args.offset.is_none() && args.limit.is_none() {
-            if let Some((outline, hash)) = try_outline(&path).await {
-                self.state
-                    .record_parts(&path, hash, outline.total_lines, outline.seen.clone());
-                let rules = self.state.take_rules_for(&self.relative(&path));
-                return Ok(format!(
-                    "{}… [{} of {} lines shown; bodies elided as marked]\n{rules}",
-                    outline.text,
-                    outline.total_lines - outline.elided_lines(),
-                    outline.total_lines,
-                ));
-            }
-        }
+        let file = path.clone();
+        let result = tokio::task::spawn_blocking(move || read_text(&file, selection))
+            .await
+            .map_err(|e| ToolError::Execution(format!("read {}: {e}", path.display())))?
+            .map_err(|e| ToolError::Execution(format!("read {}: {e}", path.display())))?;
 
-        let (rendered, stats) = read_numbered(
-            &path,
-            args.offset.unwrap_or(1).max(1),
-            args.limit
+        self.state
+            .record_parts(&path, result.hash, result.lines, result.seen);
+        Ok(result.text + &self.state.take_rules_for(&self.relative(&path)))
+    }
+}
+
+struct Selection {
+    ranges: Vec<(usize, usize)>,
+    outline: bool,
+    sparse: bool,
+}
+
+impl Selection {
+    fn parse(args: &ReadFileArgs) -> Result<Self, ToolError> {
+        let Some(specs) = &args.ranges else {
+            let start = args.offset.unwrap_or(1).max(1);
+            let limit = args
+                .limit
                 .unwrap_or(DEFAULT_READ_LIMIT)
-                .min(DEFAULT_READ_LIMIT),
-        )
-        .await?;
-        // Fingerprint the whole file, not the window: the point is to notice
-        // that the file moved under the model before it edits, whichever part
-        // of it was displayed.
-        self.state.record_parts(
-            &path,
-            stats.hash,
-            stats.lines,
-            stats.shown.into_iter().collect(),
-        );
-        // Consumed only now: a read that failed shouldn't burn a rule that
-        // fires once per session.
-        Ok(rendered + &self.state.take_rules_for(&self.relative(&path)))
-    }
-}
-
-/// Parse `path` into an outline, when it's a language we ship a grammar for
-/// and small enough to hold in memory. Returns the outline and the file's
-/// fingerprint (computed from the same read, so no second pass).
-async fn try_outline(path: &Path) -> Option<(outline::Outline, u64)> {
-    let size = tokio::fs::metadata(path).await.ok()?.len();
-    if size > outline::MAX_OUTLINE_BYTES {
-        return None;
-    }
-    let source = tokio::fs::read_to_string(path).await.ok()?;
-    let hash = state::fingerprint(source.as_bytes());
-    outline::summarize(path, &source)
-        .filter(|outline| {
-            outline.text.lines().count() <= DEFAULT_READ_LIMIT
-                && outline.text.chars().count() <= MAX_READ_CHARS
+                .min(DEFAULT_READ_LIMIT);
+            return Ok(Self {
+                ranges: vec![(start, (start - 1).saturating_add(limit))],
+                outline: args.offset.is_none() && args.limit.is_none(),
+                sparse: false,
+            });
+        };
+        if args.offset.is_some() || args.limit.is_some() || !(1..=32).contains(&specs.len()) {
+            return Err(ToolError::InvalidArguments(
+                "use 1-32 ranges without offset or limit".into(),
+            ));
+        }
+        let mut ranges = Vec::with_capacity(specs.len());
+        for spec in specs {
+            let (start, end) = harness_core::text::parse_line_range(spec)
+                .filter(|(start, end)| end.is_none_or(|end| *start <= end) && spec.trim() != "-")
+                .ok_or_else(|| {
+                    ToolError::InvalidArguments(
+                        "ranges must be ascending line numbers like 4, 7-12 or 20-".into(),
+                    )
+                })?;
+            ranges.push((start, end.unwrap_or(usize::MAX)));
+        }
+        Ok(Self {
+            ranges: state::coalesce(ranges),
+            outline: false,
+            sparse: true,
         })
-        .map(|outline| (outline, hash))
+    }
 }
 
-/// What one read learned about the file: its whole-file identity, its length,
-/// and which lines actually reached the model.
-struct ReadStats {
+#[derive(Default)]
+struct FileRead {
+    text: String,
     hash: u64,
     lines: usize,
-    /// 1-based inclusive range displayed; `None` when the read rendered no
-    /// lines at all (an offset past the end of the file).
-    shown: Option<(usize, usize)>,
+    seen: Vec<(usize, usize)>,
+}
+
+/// Parse and render on a blocking worker. An outline that isn't worthwhile
+/// falls back to numbering the same bytes, even if the file grew during IO.
+fn read_text(path: &Path, selection: Selection) -> std::io::Result<FileRead> {
+    let mut file = std::fs::File::open(path)?;
+    let mut prefix = Vec::new();
+    if selection.outline
+        && outline::language_for(path).is_some()
+        && file.metadata()?.len() <= outline::MAX_OUTLINE_BYTES
+    {
+        file.by_ref()
+            .take(outline::MAX_OUTLINE_BYTES + 1)
+            .read_to_end(&mut prefix)?;
+        if prefix.len() as u64 <= outline::MAX_OUTLINE_BYTES {
+            if let Ok(source) = std::str::from_utf8(&prefix) {
+                if let Some(outline) = outline::summarize(path, source).filter(|o| {
+                    o.text.lines().count() <= DEFAULT_READ_LIMIT
+                        && o.text.chars().count() <= MAX_READ_CHARS
+                }) {
+                    return Ok(FileRead {
+                        text: format!(
+                            "{}… [{} of {} lines shown; bodies elided as marked]\n",
+                            outline.text,
+                            outline.total_lines - outline.elided_lines(),
+                            outline.total_lines
+                        ),
+                        hash: state::fingerprint(&prefix),
+                        lines: outline.total_lines,
+                        seen: outline.seen,
+                    });
+                }
+            }
+        }
+    }
+    read_numbered(prefix.as_slice().chain(file), selection)
 }
 
 /// Image extensions `read_file` shows rather than reads as text.
@@ -179,137 +211,94 @@ async fn image_summary(path: &Path, display: &str) -> Option<String> {
     ))
 }
 
-async fn read_numbered(
-    path: &Path,
-    offset: usize,
-    limit: usize,
-) -> Result<(String, ReadStats), ToolError> {
-    use tokio::io::AsyncReadExt;
-
-    let mut file = tokio::fs::File::open(path)
-        .await
-        .map_err(|e| ToolError::Execution(format!("read {}: {e}", path.display())))?;
-    let mut chunk = [0u8; 8192];
-    let mut line = Vec::with_capacity(MAX_LINE_LEN.min(8192));
-    let mut out = String::new();
-    let mut line_no = 1usize;
-    let mut total = 0usize;
-    let mut saw_bytes = false;
-    let mut truncated_line = false;
-    let mut output_truncated = false;
-    let mut last_was_newline = false;
+/// One bounded pass, including skipped lines in the fingerprint so an
+/// external change between two displayed sections still invalidates an edit.
+fn read_numbered(mut reader: impl Read, selection: Selection) -> std::io::Result<FileRead> {
+    let mut result = FileRead::default();
+    let mut ranges = selection.ranges.iter().copied().peekable();
+    let mut remaining = MAX_READ_CHARS;
+    let mut shown = 0;
+    let mut resume = None;
+    let mut render_line = |bytes: &[u8]| {
+        result.lines += 1;
+        let number = result.lines;
+        if resume.is_some() {
+            return;
+        }
+        while ranges.peek().is_some_and(|&(_, end)| end < number) {
+            ranges.next();
+        }
+        if !ranges.peek().is_some_and(|&(start, _)| start <= number) {
+            return;
+        }
+        let text = String::from_utf8_lossy(bytes);
+        let cut = text.char_indices().nth(MAX_LINE_LEN).map(|(i, _)| i);
+        let (visible, note) = match cut {
+            Some(i) => (&text[..i], "… [line truncated]"),
+            None => (text.as_ref(), ""),
+        };
+        let rendered = format!("{number:>6}\t{visible}{note}\n");
+        let cost = rendered.chars().count();
+        if shown >= DEFAULT_READ_LIMIT || cost > remaining {
+            resume = Some(number);
+            return;
+        }
+        remaining -= cost;
+        shown += 1;
+        result.text.push_str(&rendered);
+        if cut.is_none() {
+            result.seen.push((number, number));
+        }
+    };
+    let mut line = Vec::new();
     let mut hasher = state::StreamingFingerprint::default();
-    // The last line actually written into `out`, which is what the model sees.
-    let mut last_shown: Option<usize> = None;
-
+    let mut chunk = [0u8; 32768];
     loop {
-        let n = file
-            .read(&mut chunk)
-            .await
-            .map_err(|e| ToolError::Execution(format!("read {}: {e}", path.display())))?;
+        let n = reader.read(&mut chunk)?;
+        hasher.update(&chunk[..n]);
+        for part in chunk[..n].split_inclusive(|b| *b == b'\n') {
+            let bytes = part.strip_suffix(b"\n").unwrap_or(part);
+            let space = (MAX_LINE_LEN * 4 + 1).saturating_sub(line.len());
+            line.extend_from_slice(&bytes[..space.min(bytes.len())]);
+            if bytes.len() == part.len() {
+                continue;
+            }
+            render_line(&line);
+            line.clear();
+        }
         if n == 0 {
+            if !line.is_empty() {
+                render_line(&line);
+            }
             break;
         }
-        saw_bytes = true;
-        hasher.update(&chunk[..n]);
-        for &byte in &chunk[..n] {
-            last_was_newline = byte == b'\n';
-            if byte == b'\n' {
-                append_numbered_line(
-                    &mut out,
-                    line_no,
-                    offset,
-                    limit,
-                    &line,
-                    truncated_line,
-                    &mut output_truncated,
-                    &mut last_shown,
-                );
-                line.clear();
-                truncated_line = false;
-                total += 1;
-                line_no += 1;
-            } else if line.len() < MAX_LINE_LEN * 4 {
-                line.push(byte);
-            } else {
-                truncated_line = true;
-            }
-        }
     }
-    if saw_bytes && !last_was_newline {
-        append_numbered_line(
-            &mut out,
-            line_no,
-            offset,
-            limit,
-            &line,
-            truncated_line,
-            &mut output_truncated,
-            &mut last_shown,
+    result.hash = hasher.finish();
+    let total = result.lines;
+    let first = selection.ranges.first().map_or(1, |r| r.0);
+    if total == 0 {
+        result.text = "(file is empty)".into();
+    } else if first > total {
+        result.text = format!(
+            "(offset {first} is past the end of the file, which has {total} line{})",
+            if total == 1 { "" } else { "s" }
         );
-        total += 1;
-    }
-    let shown_end = (offset.saturating_sub(1) + limit).min(total);
-    let stats = ReadStats {
-        hash: hasher.finish(),
-        lines: total,
-        // What was *rendered*, not what was requested: a read past the end of
-        // the file, or one cut short by the character cap, displays fewer
-        // lines than the window asked for, and claiming otherwise would let an
-        // edit land on content the model never saw.
-        shown: last_shown.map(|last| (offset, last)),
-    };
-    if !saw_bytes {
-        return Ok(("(file is empty)".to_string(), stats));
-    }
-    if offset > total {
-        return Ok((
-            format!(
-                "(offset {offset} is past the end of the file, which has {total} line{})",
-                if total == 1 { "" } else { "s" }
-            ),
-            stats,
+    } else if let Some(next) = resume {
+        result.text.push_str(&format!("… [showing lines from {first} of {total}; output capped, continue with offset={next}]\n"));
+    } else if selection.sparse {
+        result
+            .text
+            .push_str(&format!("… [{shown} of {total} lines selected]\n"));
+    } else if shown == 0 {
+        result.text = format!("(no lines requested; file has {total} lines)");
+    } else if first - 1 + shown < total {
+        result.text.push_str(&format!(
+            "… [showing lines {first}-{} of {total}; continue with offset={}]\n",
+            first - 1 + shown,
+            first + shown
         ));
     }
-    if shown_end < total || output_truncated {
-        out.push_str(&format!(
-            "… [showing lines {offset}-{shown_end} of {total}{}]\n",
-            if output_truncated {
-                "; output capped"
-            } else {
-                "; pass offset to read more"
-            }
-        ));
-    }
-    Ok((out, stats))
-}
-
-#[allow(clippy::too_many_arguments)]
-fn append_numbered_line(
-    out: &mut String,
-    line_no: usize,
-    offset: usize,
-    limit: usize,
-    bytes: &[u8],
-    truncated_line: bool,
-    output_truncated: &mut bool,
-    last_shown: &mut Option<usize>,
-) {
-    if line_no < offset || line_no >= offset.saturating_add(limit) || *output_truncated {
-        return;
-    }
-    let text = String::from_utf8_lossy(bytes);
-    let mut shown: String = text.chars().take(MAX_LINE_LEN).collect();
-    if truncated_line || text.chars().count() > MAX_LINE_LEN {
-        shown.push_str("… [line truncated]");
-    }
-    let rendered = format!("{line_no:>6}\t{shown}\n");
-    if out.chars().count() + rendered.chars().count() > MAX_READ_CHARS {
-        *output_truncated = true;
-    } else {
-        out.push_str(&rendered);
-        *last_shown = Some(line_no);
-    }
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -319,6 +308,104 @@ mod tests {
     use crate::fs::testkit::*;
     use crate::fs::PathRule;
     use crate::{ToolError, TypedTool};
+
+    #[tokio::test]
+    async fn sparse_reads_merge_overlaps_and_only_unlock_the_lines_shown() {
+        let (_dir, ws) = workspace();
+        write(&ws, "f.rs", &long_source()).await;
+        let (read, _, edit, state) = gated_tools(&ws);
+        let out = read
+            .invoke(serde_json::json!({
+                "path":"f.rs", "ranges":["106-108", "6", "105-107", "109"]
+            }))
+            .await
+            .unwrap();
+        assert_eq!(
+            state.seen_ranges(&ws.resolve("f.rs").unwrap()),
+            [(6, 6), (105, 109)]
+        );
+        assert_eq!(out.matches("let step_100 = 100;").count(), 1);
+        assert!(out.starts_with("     6\t"), "{out}");
+        assert!(!out.contains("step_50"));
+        let change = |i| {
+            serde_json::json!({
+                "path":"f.rs", "old_string":format!("let step_{i} = {i};"), "new_string":"let answer = 42;"
+            })
+        };
+        let err = edit.invoke(change(50)).await.unwrap_err();
+        assert!(err.to_string().contains("read_file"), "{err}");
+        edit.invoke(change(100)).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn invalid_selections_do_not_fall_back_to_a_full_read() {
+        let (_dir, ws) = workspace();
+        write(&ws, "a.txt", "private\n").await;
+        let (read, _, _, state) = gated_tools(&ws);
+        for args in [
+            serde_json::json!({"path":"a.txt","ranges":[]}),
+            serde_json::json!({"path":"a.txt","ranges":["5-3"]}),
+            serde_json::json!({"path":"a.txt","ranges":["oops"]}),
+            serde_json::json!({"path":"a.txt","ranges":["2-"],"offset":1}),
+            serde_json::json!({"path":"a.txt","ranges":["2"],"limit":3}),
+        ] {
+            let err = read.invoke(args).await.unwrap_err();
+            assert!(err.to_string().contains("ranges"), "{err}");
+        }
+        assert!(state.tracked_paths().is_empty());
+    }
+
+    #[tokio::test]
+    async fn sparse_reads_bound_total_output_and_report_the_real_continuation() {
+        let (_dir, ws) = workspace();
+        let body = format!("{}\n", "🦀".repeat(1000)).repeat(110);
+        write(&ws, "a.txt", &body).await;
+        let (read, _, _, state) = gated_tools(&ws);
+        let out = read
+            .invoke(serde_json::json!({"path":"a.txt", "ranges":["1", "10-"]}))
+            .await
+            .unwrap();
+        let path = ws.resolve("a.txt").unwrap();
+        let last = state.seen_ranges(&path).last().unwrap().1;
+        assert!(last < 110);
+        assert!(
+            out.contains(&format!("offset={}", last + 1)),
+            "{}",
+            out.lines().last().unwrap()
+        );
+        assert_eq!(state.verify(&path, &body), crate::Freshness::Fresh);
+        assert!(state.unseen_around(&path, 2, 9).is_some());
+        assert!(state.unseen_around(&path, last + 1, last + 1).is_some());
+    }
+
+    #[tokio::test]
+    async fn three_distant_settings_cost_less_than_a_tenth_of_a_contiguous_read() {
+        let (_dir, ws) = workspace();
+        let body = (1..=1000)
+            .map(|n| format!("setting.{n} = value-{n}\n"))
+            .collect::<String>();
+        write(&ws, "settings.txt", &body).await;
+        let read = ReadFileTool::new(ws);
+        let all = read
+            .invoke(serde_json::json!({"path":"settings.txt"}))
+            .await
+            .unwrap();
+        let selected = read
+            .invoke(serde_json::json!({
+                "path":"settings.txt","ranges":["10-14","411-415","990-994"]
+            }))
+            .await
+            .unwrap();
+        for n in [10, 14, 411, 415, 990, 994] {
+            assert!(selected.contains(&format!("{n:>6}\tsetting.{n} = value-{n}\n")));
+        }
+        assert!(
+            selected.len() * 10 < all.len(),
+            "{} vs {}",
+            selected.len(),
+            all.len()
+        );
+    }
 
     #[tokio::test]
     async fn read_returns_numbered_lines() {

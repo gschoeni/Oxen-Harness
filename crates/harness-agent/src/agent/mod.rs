@@ -530,65 +530,77 @@ impl Agent {
         Ok(())
     }
 
-    /// Re-teach the read-before-edit guard what this transcript already read.
-    ///
-    /// `FileState` lives on the tool registry and dies with the evicted
-    /// agent, but the reads it recorded are right there in the transcript —
-    /// and in the resumed model's context. Without this, a resume turns every
-    /// remembered file into a false "read it before editing" refusal (seen in
-    /// the wild: README.md read at seq 4 and 21, refused at seq 40). Each
-    /// file a *successful* fs-tool call touched is re-recorded against its
-    /// current on-disk content; staleness between the original read and now
-    /// is what `edit_file`'s exact-match already guards structurally.
+    /// Restore only evidence still present in the working transcript. A
+    /// partial read, outline, or patch is never proof of a whole file.
     fn rehydrate_file_state(&self) {
+        use harness_tools::{READ_FILE_TOOL, WRITE_FILE_TOOL};
         let (Some(files), Some(workspace)) = (self.tools.files(), self.tools.workspace()) else {
             return;
         };
-        // First pass: which tool_call ids errored — a refused edit must not
-        // count as having touched (or seen) anything.
-        let failed: std::collections::HashSet<&str> = self
-            .messages
-            .iter()
-            .filter(|m| m.role == "tool")
-            .filter(|m| {
-                m.content
-                    .as_ref()
-                    .map(|c| c.as_text().starts_with("tool error:"))
-                    .unwrap_or(false)
-            })
-            .filter_map(|m| m.tool_call_id.as_deref())
-            .collect();
-        let mut touched: Vec<String> = Vec::new();
-        for message in &self.messages {
-            for call in message.tool_calls.iter().flatten() {
-                if !matches!(
-                    call.function.name.as_str(),
-                    harness_tools::fs::READ_FILE_TOOL
-                        | harness_tools::fs::EDIT_FILE_TOOL
-                        | harness_tools::fs::WRITE_FILE_TOOL
-                ) || failed.contains(call.id.as_str())
-                {
-                    continue;
-                }
-                let Ok(args) = serde_json::from_str::<serde_json::Value>(&call.function.arguments)
-                else {
-                    continue;
-                };
-                if let Some(path) = args.get("path").and_then(|p| p.as_str()) {
-                    touched.push(path.to_string());
+        #[derive(Default)]
+        struct Evidence<'a> {
+            reads: Vec<&'a str>,
+            written: Option<String>,
+            last: usize,
+        }
+        let mut touched = HashMap::new();
+        let mut calls = HashMap::new();
+        for (i, message) in self.messages.iter().enumerate() {
+            if message.role == "assistant" {
+                calls.clear();
+                for call in message.tool_calls.iter().flatten() {
+                    calls.insert(call.id.as_str(), &call.function);
                 }
             }
+            let ("tool", Some(id), Some(MessageContent::Text(text))) = (
+                message.role.as_str(),
+                message.tool_call_id.as_deref(),
+                &message.content,
+            ) else {
+                continue;
+            };
+            let Some(call) = calls.remove(id) else {
+                continue;
+            };
+            if !matches!(call.name.as_str(), READ_FILE_TOOL | WRITE_FILE_TOOL)
+                || text.starts_with("tool error:")
+            {
+                continue;
+            }
+            let Ok(args) = call.parsed_arguments() else {
+                continue;
+            };
+            let Some(path) = args.get("path").and_then(|p| p.as_str()) else {
+                continue;
+            };
+            let Ok(abs) = workspace.resolve(path) else {
+                continue;
+            };
+            let entry = touched.entry(abs).or_insert_with(Evidence::default);
+            entry.last = i;
+            if call.name == READ_FILE_TOOL {
+                entry.reads.push(text);
+            } else if text.starts_with("wrote ") {
+                entry.written = args
+                    .get("contents")
+                    .and_then(|c| c.as_str())
+                    .map(str::to_owned);
+            }
         }
-        for path in touched {
-            // Resolve exactly as the tools would; skip anything that no
-            // longer resolves (deleted, or outside the workspace).
-            let Ok(abs) = workspace.resolve(&path) else {
+
+        // One disk read per path, in touch order for FileState's bounded history.
+        let mut touched: Vec<_> = touched.into_iter().collect();
+        touched.sort_unstable_by_key(|(_, e)| e.last);
+        for (path, evidence) in touched {
+            // A deleted or unreadable file stays untrusted until a fresh read.
+            let Ok(current) = std::fs::read_to_string(&path) else {
                 continue;
             };
-            let Ok(contents) = std::fs::read_to_string(&abs) else {
-                continue;
-            };
-            files.record(&abs, &contents);
+            if evidence.written.as_deref() == Some(&current) {
+                files.record(&path, &current);
+            } else {
+                files.restore_reads(&path, &current, &evidence.reads);
+            }
         }
     }
 
@@ -1716,6 +1728,36 @@ mod tests {
             .await;
         assert_eq!(agent.run_turn("hi", |_| {}).await.unwrap(), "turn");
         plain.assert_async().await;
+    }
+
+    #[test]
+    fn resume_only_restores_ranges_that_still_match_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = harness_tools::Workspace::new(dir.path()).unwrap();
+        let path = workspace.resolve("src.txt").unwrap();
+        std::fs::write(&path, "alpha\nunseen\nchanged\ndelta\n").unwrap();
+        let tools = ToolRegistry::default_for_workspace(workspace);
+        let files = tools.files().unwrap().clone();
+        let store = Arc::new(HistoryStore::open_in_memory().unwrap());
+        let session = test_session(&store, "m");
+        let call = serde_json::json!({
+            "role":"assistant", "tool_calls":[{"id":"r","type":"function","function":{
+                "name":"read_file", "arguments":r#"{"path":"src.txt","ranges":["1","3-4"]}"#
+            }}]
+        });
+        store.append_message(&session, &call).unwrap();
+        store
+            .append_message(
+                &session,
+                &ChatMessage::tool_result(
+                    "r",
+                    "     1\talpha\n     3\told\n     4\tdelta\n… [3 of 4 lines selected]\n",
+                ),
+            )
+            .unwrap();
+        let client = OxenClient::new("http://localhost", "key", "m");
+        Agent::resume_from_store(client, tools, store, session, AgentConfig::default()).unwrap();
+        assert_eq!(files.seen_ranges(&path), [(1, 1), (4, 4)]);
     }
 
     /// A cold resume must re-teach the read-before-edit guard everything this

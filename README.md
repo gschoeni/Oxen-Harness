@@ -491,6 +491,12 @@ turn and runs alone. A `spawn_agents` fleet started with `wait: false` runs
 in the background too, and its report is delivered to the model when it
 finishes.
 
+For distant sections of one file, the agent can send one `read_file` call
+with `{"path":"src/lib.rs","ranges":["1-12","92","210-235"]}`. It sees
+numbered lines in file order, with duplicates removed. Up to 32 ranges
+share the usual read limits. If a page fills, the result gives the next
+offset. An edit inside a skipped section still requires reading it first.
+
 ### Images
 
 Drop a screenshot onto the terminal, paste one with **Ctrl+V**, or type

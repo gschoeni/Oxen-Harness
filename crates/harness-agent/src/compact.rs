@@ -138,7 +138,11 @@ pub fn prune_superseded_reads(messages: &mut [ChatMessage]) -> usize {
         .filter_map(|(i, m)| {
             let window = calls.get(m.tool_call_id.as_deref()?)?;
             let text = m.content.as_ref().map(MessageContent::as_text)?;
-            let whole = !text.starts_with("tool error") && !text.contains(READ_CUT_SHORT);
+            let whole = !text.starts_with("tool error")
+                && !text.contains(READ_CUT_SHORT)
+                && !text.contains(harness_compress::ccr::MARKER_PREFIX)
+                && !text.starts_with(ELIDED_PREFIX)
+                && !text.starts_with(SUPERSEDED_PREFIX);
             Some((i, window.clone(), whole))
         })
         .collect();
@@ -187,6 +191,10 @@ struct ReadWindow {
 impl ReadWindow {
     fn parse(arguments: &str) -> Option<Self> {
         let args: serde_json::Value = serde_json::from_str(arguments).ok()?;
+        // A disjoint selection cannot be treated as a contiguous window.
+        if args.get("ranges").is_some_and(|r| !r.is_null()) {
+            return None;
+        }
         let path = args.get("path")?.as_str()?;
         let path = path.strip_prefix("./").unwrap_or(path).to_string();
         let offset = args.get("offset").and_then(serde_json::Value::as_u64);
@@ -195,7 +203,7 @@ impl ReadWindow {
             (None, None) => None,
             (offset, limit) => {
                 let start = offset.unwrap_or(1).max(1) as usize;
-                Some((start, limit.map(|l| start + l as usize)))
+                Some((start, limit.map(|l| start.saturating_add(l as usize))))
             }
         };
         Some(Self { path, lines })
@@ -460,6 +468,23 @@ mod tests {
                 },
             }],
         )
+    }
+
+    #[test]
+    fn a_sparse_or_parked_read_cannot_replace_a_whole_file() {
+        let body = "1\tfn main() {}\n".repeat(30);
+        let mut msgs = vec![
+            read("a", serde_json::json!({"path":"lib.rs"})),
+            tool_msg("a", &body),
+            read(
+                "b",
+                serde_json::json!({"path":"lib.rs","ranges":["1","7-9"]}),
+            ),
+            tool_msg("b", "     1\tfn main() {}\n"),
+            read("c", serde_json::json!({"path":"lib.rs"})),
+            tool_msg("c", "     1\tfn main() {}\n… [<<ccr:123 full_output>>]"),
+        ];
+        assert_eq!(prune_superseded_reads(&mut msgs), 0);
     }
 
     #[test]
