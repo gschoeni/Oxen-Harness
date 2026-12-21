@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 use anyhow::{bail, Context, Result};
 use harness_local::{
     catalog, detect_hardware, format_bytes, install_hint, llama_server_path, resolve_runnable,
-    LocalServer, ModelRef, ModelStore, Runnable,
+    runtime, LocalServer, ModelRef, ModelStore, Runnable,
 };
 
 use crate::theme::{self, Ui};
@@ -54,7 +54,12 @@ pub async fn run_models(action: ModelsAction, ui: &Ui) -> Result<()> {
     let store = ModelStore::open().context("opening the local model store")?;
     match action {
         ModelsAction::List => list(&store, ui),
-        ModelsAction::Pull { id } => pull(&store, &id, ui).await.map(|_| ()),
+        ModelsAction::Pull { id } => {
+            // Pull the managed runtime too when none is present yet, so a user
+            // who runs `models pull` is ready to run offline afterwards.
+            ensure_runtime(ui).await?;
+            pull(&store, &id, ui).await.map(|_| ())
+        }
         ModelsAction::Remove { id } => remove(&store, &id, ui),
         ModelsAction::Path => {
             println!("{}", store.dir().display());
@@ -264,15 +269,110 @@ async fn pull(store: &ModelStore, id: &str, ui: &Ui) -> Result<(ModelRef, std::p
     Ok((model, path))
 }
 
+/// Ensure a usable `llama-server` exists: keep any already-available binary
+/// (`LLAMA_SERVER`, the pinned managed build, or `PATH`/Homebrew), and
+/// otherwise download and verify the pinned managed runtime on platforms we
+/// support (Apple Silicon).
+async fn ensure_runtime(ui: &Ui) -> Result<()> {
+    ensure_runtime_with(llama_server_path, runtime::can_manage, || {
+        install_managed_runtime(ui)
+    })
+    .await
+}
+
+/// Decision core of [`ensure_runtime`], with seams so tests can drive every
+/// branch without touching the network or the real filesystem.
+async fn ensure_runtime_with<Find, CanManage, Install, Fut>(
+    find: Find,
+    can_manage: CanManage,
+    install: Install,
+) -> Result<()>
+where
+    Find: FnOnce() -> Option<std::path::PathBuf>,
+    CanManage: FnOnce() -> bool,
+    Install: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<()>>,
+{
+    if find().is_some() {
+        return Ok(());
+    }
+    if !can_manage() {
+        bail!("llama-server isn't installed. {}", install_hint());
+    }
+    install().await
+}
+
+/// Download, verify, and unpack the pinned managed `llama.cpp` runtime with a
+/// live progress bar on a TTY.
+async fn install_managed_runtime(ui: &Ui) -> Result<()> {
+    say!(
+        "  {} {}",
+        ui.brown("Fetching the engine:"),
+        ui.cream(&format!("llama.cpp {}", runtime::PINNED_VERSION)),
+    );
+
+    let animate = ui.animates();
+    let mut last_draw = Instant::now() - Duration::from_secs(1);
+    let mut drew_bar = false;
+    let mut stdout = std::io::stdout();
+
+    let result = runtime::install(|event| match event {
+        runtime::RuntimeInstallEvent::Progress { downloaded, total } => {
+            if !animate {
+                return;
+            }
+            let done = total == Some(downloaded);
+            if done || last_draw.elapsed() >= Duration::from_millis(120) {
+                let fraction = total
+                    .filter(|&t| t > 0)
+                    .map(|t| (downloaded as f64 / t as f64).clamp(0.0, 1.0));
+                let detail = match total {
+                    Some(t) => format!("{} / {}", format_bytes(downloaded), format_bytes(t)),
+                    None => format_bytes(downloaded),
+                };
+                let _ = write!(
+                    stdout,
+                    "\r{}\x1b[K",
+                    theme::progress_bar(ui, fraction, &detail)
+                );
+                let _ = stdout.flush();
+                drew_bar = true;
+                last_draw = Instant::now();
+            }
+        }
+        runtime::RuntimeInstallEvent::Log { .. } => {}
+    })
+    .await;
+
+    if drew_bar {
+        say!();
+    }
+    let bin = result.with_context(|| {
+        format!(
+            "installing the managed llama.cpp {} runtime",
+            runtime::PINNED_VERSION
+        )
+    })?;
+    say!(
+        "  {} {}",
+        ui.green("Engine ready:"),
+        ui.cream(&format!(
+            "llama.cpp {} at {}",
+            runtime::PINNED_VERSION,
+            bin.display()
+        )),
+    );
+    Ok(())
+}
+
 /// Ensure a model's weights are available and launch `llama-server` for it,
 /// returning the running server (kept alive for the session). Anything already
 /// downloaded starts without touching the network; a catalog model with
-/// nothing on disk is downloaded first.
+/// nothing on disk is downloaded first, and on managed platforms the pinned
+/// `llama-server` runtime is fetched automatically when absent.
 pub async fn start_for(id: &str, ui: &Ui) -> Result<(LocalServer, String)> {
-    // Fail fast if llama-server isn't installed — before any big download.
-    if llama_server_path().is_none() {
-        bail!("llama-server isn't installed. {}", install_hint());
-    }
+    // Make sure we have a working runtime before pulling multi-GB weights.
+    ensure_runtime(ui).await?;
 
     let store = ModelStore::open().context("opening the local model store")?;
     let (model, path) = match resolve(&store, id)? {
@@ -368,4 +468,72 @@ pub(crate) fn is_local(id: &str) -> bool {
         cache.insert(id.to_string(), local);
     }
     local
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[tokio::test]
+    async fn ensure_runtime_skips_install_when_binary_already_exists() {
+        let called = AtomicBool::new(false);
+        ensure_runtime_with(
+            || Some(PathBuf::from("/existing/llama-server")),
+            || true,
+            || async {
+                called.store(true, Ordering::SeqCst);
+                Ok(())
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!called.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn ensure_runtime_auto_installs_when_missing_and_platform_is_managed() {
+        let called = AtomicBool::new(false);
+        ensure_runtime_with(
+            || None,
+            || true,
+            || async {
+                called.store(true, Ordering::SeqCst);
+                Ok(())
+            },
+        )
+        .await
+        .unwrap();
+        assert!(called.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn ensure_runtime_bails_with_hint_when_platform_is_unmanaged() {
+        let called = AtomicBool::new(false);
+        let err = ensure_runtime_with(
+            || None,
+            || false,
+            || async {
+                called.store(true, Ordering::SeqCst);
+                Ok(())
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(!called.load(Ordering::SeqCst));
+        assert!(err.to_string().contains("llama-server isn't installed"));
+    }
+
+    #[tokio::test]
+    async fn ensure_runtime_surfaces_install_failures() {
+        let err = ensure_runtime_with(
+            || None,
+            || true,
+            || async { anyhow::bail!("network unreachable") },
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("network unreachable"));
+    }
 }
