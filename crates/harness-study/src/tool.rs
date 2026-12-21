@@ -62,11 +62,9 @@ impl TypedTool for UnderstandingTool {
     }
 
     async fn run(&self, args: UnderstandingArgs, _call: &CallContext) -> Result<String, ToolError> {
-        let profile = self
-            .service()
-            .and_then(|s| s.profile())
-            .map_err(|e| ToolError::Execution(e.to_string()))?;
-        if profile.answered == 0 {
+        let failed = |e: crate::StudyError| ToolError::Execution(e.to_string());
+        let service = self.service().map_err(failed)?;
+        if !service.has_answers().map_err(failed)? {
             return Ok(
                 "The user hasn't answered any study questions for this project yet, so \
                        there is no understanding profile. Assume they know it as well as any \
@@ -74,6 +72,7 @@ impl TypedTool for UnderstandingTool {
                     .into(),
             );
         }
+        let profile = service.profile().map_err(failed)?;
         let pct = |m: f32| format!("{:.0}%", m * 100.0);
         if let Some(want) = args.territory.as_deref().map(|t| t.trim_matches('/')) {
             let Some(t) = profile
