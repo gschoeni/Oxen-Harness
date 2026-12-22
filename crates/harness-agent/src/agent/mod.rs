@@ -10,6 +10,7 @@
 //! - [`compaction`] — keeping the transcript inside the context window.
 //! - [`compression`] — the reversible outbound compression wiring.
 
+pub mod advice;
 mod call;
 mod compaction;
 mod compression;

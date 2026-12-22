@@ -175,6 +175,12 @@ pub enum ProtocolEvent {
         kind: String,
         text: String,
     },
+    /// Only the saved revision IDs, so the host can open its own local copies.
+    #[serde(rename = "agent.memories_used")]
+    MemoriesUsed {
+        session: String,
+        revisions: Vec<String>,
+    },
     /// The transcript was compacted to fit the context window.
     #[serde(rename = "agent.compacted")]
     Compacted { session: String, detail: String },
@@ -479,6 +485,7 @@ impl ProtocolEvent {
             Self::ToolProgress { .. } => "agent.tool_progress",
             Self::Usage { .. } => "agent.usage",
             Self::Throughput { .. } => "agent.throughput",
+            Self::MemoriesUsed { .. } => "agent.memories_used",
             Self::Compacted { .. } => "agent.compacted",
             Self::Retry { .. } => "agent.retry",
             Self::Compression { .. } => "agent.compression",
@@ -533,6 +540,7 @@ impl ProtocolEvent {
             | Self::Notice { session, .. }
             | Self::Usage { session, .. }
             | Self::Throughput { session, .. }
+            | Self::MemoriesUsed { session, .. }
             | Self::Compacted { session, .. }
             | Self::Retry { session, .. }
             | Self::Compression { session, .. }

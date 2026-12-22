@@ -224,6 +224,18 @@ pub(crate) fn cue_for(ui: &Ui, event: &AgentEvent) -> Cue {
             )],
             then: NextSpinner::Thinking,
         },
+        AgentEvent::MemoriesUsed { revisions } => Cue::Block {
+            lines: vec![ui.dim(&format!(
+                "  Used {} project {} · /memories to review",
+                revisions.len(),
+                if revisions.len() == 1 {
+                    "memory"
+                } else {
+                    "memories"
+                }
+            ))],
+            then: NextSpinner::Thinking,
+        },
         AgentEvent::Compacted { detail } => Cue::Block {
             lines: vec![format!(
                 "  {} {}",

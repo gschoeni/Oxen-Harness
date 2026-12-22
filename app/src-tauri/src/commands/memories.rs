@@ -54,13 +54,51 @@ pub(crate) async fn review_memories(
     selected: Vec<String>,
     seen: Vec<String>,
     forget: Vec<String>,
+    edits: Option<std::collections::HashMap<String, String>>,
 ) -> Result<(), String> {
     let (store, root) = resolve(&state, target).await?;
     tokio::task::spawn_blocking(move || {
         store
-            .review_memories(&root, &selected, &seen, &forget)
+            .review_copies(&root, &selected, &seen, &forget, &edits.unwrap_or_default())
             .map_err(|e| format!("Updating project memories: {e}"))
     })
     .await
     .map_err(|e| format!("Saving project memories: {e}"))?
+}
+
+async fn reviewer(
+    state: &AppState,
+    target: Target,
+) -> Result<tokio::sync::OwnedMutexGuard<harness_agent::Agent>, String> {
+    let session = target
+        .session
+        .clone()
+        .ok_or("Open a chat to review notes with a model.")?;
+    resolve(state, target).await?;
+    state
+        .agent_or_build(&session)
+        .await?
+        .try_lock_owned()
+        .map_err(|_| "Wait for this chat to finish before reviewing memories.".into())
+}
+
+#[tauri::command]
+pub(crate) async fn memory_destination(
+    state: State<'_, AppState>,
+    target: Target,
+) -> Result<String, String> {
+    Ok(reviewer(&state, target).await?.memory_destination())
+}
+
+#[tauri::command]
+pub(crate) async fn advise_memories(
+    state: State<'_, AppState>,
+    target: Target,
+    destination: String,
+    notes: Vec<harness_agent::ReviewNote>,
+) -> Result<Vec<harness_agent::MemoryAdvice>, String> {
+    reviewer(&state, target)
+        .await?
+        .advise_memories(&destination, &notes)
+        .await
 }

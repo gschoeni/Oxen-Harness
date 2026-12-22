@@ -320,6 +320,12 @@ impl Agent {
             // Account for what is sent. The transcript used for fitting
             // still has uncompressed results and no one-shot reminder.
             let (mut outbound, report) = self.prepare_outbound();
+            if turn.rounds == 1 {
+                let revisions = self.memory_revisions();
+                if !revisions.is_empty() {
+                    on_event(&AgentEvent::MemoriesUsed { revisions });
+                }
+            }
             let nudge = turn.nudge.take();
             outbound.extend(nudge.clone());
             let raw_prompt_tokens =

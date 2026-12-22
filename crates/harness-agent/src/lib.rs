@@ -57,6 +57,7 @@ pub mod tree;
 #[cfg(test)]
 mod test_support;
 
+pub use agent::advice::{memory_sensitive, MemoryAdvice, ReviewNote};
 pub use agent::{Agent, TurnStop};
 pub use ask_tool::{AskModelTool, ASK_MODEL_TOOL};
 pub use cache::PromptCacheMode;

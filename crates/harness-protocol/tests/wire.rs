@@ -608,6 +608,13 @@ fn legacy_channel_names() {
             "agent://usage",
         ),
         (
+            ProtocolEvent::MemoriesUsed {
+                session: "s".into(),
+                revisions: vec!["rev".into()],
+            },
+            "agent://memories-used",
+        ),
+        (
             ProtocolEvent::Compacted {
                 session: "s".into(),
                 detail: "d".into(),

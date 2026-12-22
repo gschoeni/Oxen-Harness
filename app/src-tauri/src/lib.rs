@@ -226,6 +226,8 @@ pub fn run() -> Result<(), tauri::Error> {
                 commands::connection::get_compression_mode,
                 commands::connection::set_compression_mode,
                 commands::session::total_tokens_saved,
+                commands::memories::memory_destination,
+                commands::memories::advise_memories,
                 commands::memories::memory_inbox,
                 commands::memories::review_memories,
                 commands::skills::list_skills,

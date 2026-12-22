@@ -122,6 +122,17 @@ impl WorkingMemory {
 }
 
 impl Agent {
+    /// The picker can mark the same saved copies as the turn indicator.
+    pub fn memory_revisions(&self) -> Vec<String> {
+        let mut revisions = Vec::new();
+        for (_, revision, _) in &self.working_memory.notes {
+            if !revisions.contains(revision) {
+                revisions.push(revision.clone());
+            }
+        }
+        revisions
+    }
+
     pub(super) fn recall(&mut self, user_turn: bool) -> Result<(), AgentError> {
         if self.config.depth > 0
             || !self.persist_transcript
