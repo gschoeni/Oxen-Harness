@@ -50,3 +50,40 @@ with this run. It cannot establish why a warm prefix sometimes loses its
 hit or how much of that cost the harness can avoid. Reproduce with
 `cargo test -p harness-agent --test live_cache_probe large_prefix -- --ignored --nocapture`.
 This uses real credits.
+
+## Cross-session memory
+
+Run `cargo build --workspace` and `scripts/bench-memory.py --check` from the
+repository root. To compare another build, use `scripts/bench-memory.py
+/path/to/oxen-harness` without the regression thresholds. The script creates
+a temporary home and SQLite database and starts a fresh CLI process for each
+prompt. A local streaming server checks the context sent to the model and
+replies with fixed text. All notes and prompts are synthetic.
+
+| Measure | Before (`6fba0a3`) | Local learning (`4464e8d`) |
+| --- | ---: | ---: |
+| Exact topic recalled | 100/100 | 100/100 |
+| Paraphrase recalled | 0/100 | 70/100 |
+| Explicit save recalled in a fresh process | 0/10 | 10/10 |
+| Correction recalled in a fresh process | 0/10 | 10/10 |
+| Correction recalled for an install question | 0/10 | 10/10 |
+| Unrelated prompts with a memory | 0/10 | 0/10 |
+| Cross-project probes with a memory | 0/10 | 0/10 |
+| Requests / CLI processes | 271/271 | 271/271 |
+| Mean estimated tokens added by memory | 11.8 | 23.6 |
+| Peak estimated tokens added by memory | 33 | 33 |
+| Median CLI process time on the test machine | 20.3 ms | 21.6 ms |
+
+The ten topic pairs repeat across ten project directories with distinct
+markers. Seven paraphrase patterns matched. The remaining three involve
+telemetry, caching and migrations. No new save echoed its own text as a
+memory, no tested correction retrieved the old note, and no extra imported
+excerpt was attached to the topic queries. The 33-token peak reflects these
+short fixtures. Token estimates use four characters per token. The latency
+measurement includes process startup and varies with machine load.
+
+This measures retrieval and isolation on a small fixed vocabulary. It
+cannot establish general semantic recall, answer quality, model-assisted
+selection quality or live provider cost. Hosted spend for this comparison
+was $0. The assisted path has separate mocked tests for consent, redaction,
+model choice, call count and revision-bound replacement.
