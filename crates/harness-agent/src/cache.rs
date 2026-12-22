@@ -21,6 +21,37 @@ use std::hash::{Hash, Hasher};
 
 use harness_llm::types::ChatMessage;
 
+use std::time::Duration;
+
+/// Session and model specific observations. Never shorten the configured
+/// lifetime on a miss. Providers can evict entries for unrelated reasons.
+#[derive(Debug, Default)]
+pub(crate) struct CacheState {
+    pub gap: Option<Duration>,
+    pub rewrite: Option<&'static str>,
+    pub prior_reminder: bool,
+    pub operation: Option<&'static str>,
+    observed: Duration,
+}
+
+impl CacheState {
+    pub fn ttl(&self, base: Duration) -> Duration {
+        base.max(self.observed)
+    }
+
+    pub fn observe(&mut self, base: Duration, full: usize, cached: usize) {
+        let Some(gap) = self.gap else { return };
+        if full < 4096 || base.is_zero() || gap < base {
+            return;
+        }
+        if cached >= full * 4 / 5 {
+            self.observed = self.observed.max(gap.min(base.saturating_mul(4)));
+        } else if cached == 0 {
+            self.observed = Duration::ZERO;
+        }
+    }
+}
+
 /// Whether (and when) outbound requests carry prompt-cache breakpoints.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum PromptCacheMode {
@@ -154,6 +185,20 @@ pub fn diff_prefix(prev: &[u64], cur: &[u64]) -> PrefixDiff {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cache_survival_is_learned_only_from_substantial_hits() {
+        use std::time::Duration;
+        let ttl = Duration::from_secs(300);
+        let mut state = super::CacheState::default();
+        state.gap = Some(Duration::from_secs(600));
+        state.observe(ttl, 20_000, 18_000);
+        assert_eq!(state.ttl(ttl), Duration::from_secs(600));
+        state.observe(ttl, 20_000, 0);
+        assert_eq!(state.ttl(ttl), ttl);
+        state.observe(ttl, 100, 100);
+        assert_eq!(state.ttl(ttl), ttl);
+    }
 
     #[test]
     fn auto_mode_anchors_only_cache_control_families() {

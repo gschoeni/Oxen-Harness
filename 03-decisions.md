@@ -5,6 +5,17 @@
 
 ---
 
+## Cold resumes — 2026-12-22
+
+Use the latest turn ledger entry to restore idle age across process
+restarts. A large append-only cache hit after the configured lifetime
+extends that estimate to the observed gap, up to four times the base
+lifetime in this session. Reset on a miss or a model change. While cold,
+prune stale tool outputs even below the normal recovery band if a
+quarter of the resident budget is already occupied. Keep the latest
+three user turns during this additional prune. Record suspected sources
+of prefix changes for diagnosis, without logging message contents.
+
 ## Sharing reads — 2026-12-22
 
 Group explicit windows for the same file after gating within one shared

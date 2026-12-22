@@ -332,6 +332,23 @@ impl Agent {
             self.report_compression(&report, &mut on_event);
 
             let (prefix_diff, tools_changed) = self.classify_prefix(&outbound, tools_hash);
+            self.cache_state.gap = self.last_model_call.map(|t| t.elapsed());
+            self.cache_state.operation = if tools_changed {
+                Some("tools")
+            } else if let Some(change) = self.cache_state.rewrite.take() {
+                Some(change)
+            } else if matches!(prefix_diff, cache::PrefixDiff::Diverged { .. }) {
+                Some(if self.cache_state.prior_reminder {
+                    "reminder"
+                } else if report.results_compressed > 0 {
+                    "compression"
+                } else {
+                    "messages"
+                })
+            } else {
+                None
+            };
+            self.cache_state.prior_reminder = nudge.is_some();
             let outbound_len = outbound.len();
 
             if let Some(reason) = turn.nudge_reason.take() {
@@ -396,6 +413,19 @@ impl Agent {
                     prompt_tokens,
                     outcome,
                 );
+            }
+
+            if matches!(prefix_diff, cache::PrefixDiff::AppendOnly { .. })
+                && !tools_changed
+                && outcome.model_or(&self.config.model) == self.config.model
+            {
+                if let Some(usage) = &assembled.usage {
+                    self.cache_state.observe(
+                        self.config.prompt_cache_ttl,
+                        budget::reported_full_prompt(usage),
+                        usage.cached_prompt_tokens() as usize,
+                    );
+                }
             }
 
             // A stream rule matched. An interrupting one abandons what was

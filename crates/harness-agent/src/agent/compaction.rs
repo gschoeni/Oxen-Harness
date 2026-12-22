@@ -239,6 +239,7 @@ impl Agent {
         if freed == 0 {
             return;
         }
+        self.cache_state.rewrite.get_or_insert("prune");
         self.save_context_snapshot();
         on_event(&AgentEvent::Compacted {
             detail: format!("pruned ~{freed} chars of older tool output"),
@@ -249,7 +250,7 @@ impl Agent {
     /// prefix: nothing was sent for longer than its cache keeps one.
     fn prompt_cache_is_cold(&self) -> bool {
         self.last_model_call
-            .is_some_and(|at| at.elapsed() >= self.config.prompt_cache_ttl)
+            .is_some_and(|at| at.elapsed() >= self.cache_state.ttl(self.config.prompt_cache_ttl))
     }
 
     /// Compact while the provider's cache is cold. The next request is
@@ -264,7 +265,29 @@ impl Agent {
     {
         self.consume_prefire(on_event).await;
         let band = target.saturating_mul(PRUNE_RECOVERY_PERCENT) / 100;
-        self.prune_to(band, on_event);
+        let resident = self.context_tokens();
+        if resident > band {
+            self.prune_to(band, on_event);
+            return;
+        }
+        // A long session can be expensive to reload well below its cap.
+        // Only reclaim old tools outside the three latest user turns.
+        if resident >= target.saturating_mul(IDLE_PREFIRE_PERCENT) / 100 {
+            if let Some(cut) = compact::summary_cut_index(&self.messages, KEEP_RECENT_TURNS) {
+                let keep = self.messages[cut..]
+                    .iter()
+                    .filter(|m| m.role == "tool")
+                    .count();
+                let goal =
+                    self.chars_over_budget(resident.saturating_mul(PRUNE_RECOVERY_PERCENT) / 100);
+                let freed = compact::prune_tool_results_to_free(
+                    &mut self.messages,
+                    keep.max(KEEP_RECENT_TOOLS),
+                    goal,
+                );
+                self.note_pruned(freed, on_event);
+            }
+        }
     }
 
     /// Get ready for a wait that may outlast the provider's prompt cache: a
@@ -460,6 +483,7 @@ impl Agent {
         let note = ChatMessage::user(format!("{}\n{}{}", compact::SUMMARY_MARKER, summary, files));
         self.messages.splice(start..cut, std::iter::once(note));
         self.invalidate_prefire();
+        self.cache_state.rewrite = Some("summary");
         self.save_context_snapshot();
         on_event(&AgentEvent::Compacted {
             detail: detail.to_string(),
@@ -1064,6 +1088,65 @@ mod tests {
         agent.prepare_for_idle(resident * 5);
 
         assert!(agent.prefire.is_none());
+    }
+
+    #[tokio::test]
+    async fn idle_resume_reclaims_old_reads_below_the_regular_prune_threshold() {
+        let store = Arc::new(HistoryStore::open_in_memory().unwrap());
+        let session = test_session(&store, "m");
+        for i in 0..10 {
+            store
+                .append_message(&session, &ChatMessage::user(format!("q{i}")))
+                .unwrap();
+            store
+                .append_message(
+                    &session,
+                    &ChatMessage::tool_result(format!("t{i}"), "x".repeat(8000)),
+                )
+                .unwrap();
+        }
+        store
+            .record_model_usage_detailed(
+                "m",
+                "test",
+                1000,
+                1,
+                &harness_store::UsageDetail {
+                    session_id: &session,
+                    kind: "turn",
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let mut agent = Agent::resume_from_store(
+            OxenClient::new("http://127.0.0.1:1", "k", "m"),
+            ToolRegistry::new(),
+            store,
+            session,
+            AgentConfig {
+                system_prompt: None,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let start = agent.context_tokens();
+        let budget = start * 2;
+        agent
+            .fit_context(budget, budget, &mut |_| {})
+            .await
+            .unwrap();
+        assert_eq!(agent.context_tokens(), start);
+        agent.config.prompt_cache_ttl = std::time::Duration::ZERO;
+        agent
+            .fit_context(budget, budget, &mut |_| {})
+            .await
+            .unwrap();
+        assert!(agent.context_tokens() * 10 <= start * 7);
+        for msg in &agent.messages[14..] {
+            if msg.role == "tool" {
+                assert_eq!(msg.content_text().unwrap().len(), 8000);
+            }
+        }
     }
 
     /// With the cache cold the rewrite a prune costs is free, so stale tool

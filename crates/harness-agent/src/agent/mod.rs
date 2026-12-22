@@ -181,9 +181,9 @@ pub struct Agent {
     /// when nothing is in flight.
     prefire: Option<PrefireSummary>,
     /// When the last turn request went to the model, for judging whether the
-    /// provider still holds the prefix in its prompt cache. `None` until
-    /// this process has sent one.
+    /// provider still holds the prefix in its prompt cache.
     last_model_call: Option<std::time::Instant>,
+    cache_state: crate::cache::CacheState,
     /// Messages the user sent mid-turn, drained by the turn loop at safe
     /// points (see [`crate::interject`]). Hosts push through a handle cloned
     /// via [`Agent::interjections`] before the turn takes the agent.
@@ -352,6 +352,7 @@ impl Agent {
             refused_prompt_tokens: None,
             prefire: None,
             last_model_call: None,
+            cache_state: Default::default(),
             interjections: crate::Interjections::with_notifier(steer),
             rules: crate::rules::RuleSet::default(),
             rule_history: crate::rules::RuleHistory::default(),
@@ -438,6 +439,7 @@ impl Agent {
             refused_prompt_tokens: None,
             prefire: None,
             last_model_call: None,
+            cache_state: Default::default(),
             interjections: crate::Interjections::with_notifier(steer),
             rules: crate::rules::RuleSet::default(),
             rule_history,
@@ -448,7 +450,19 @@ impl Agent {
         // transcript already read.
         agent.rehydrate_file_state();
         agent.settle_unanswered_tool_calls()?;
+        agent.restore_cache_clock()?;
         Ok(agent)
+    }
+
+    fn restore_cache_clock(&mut self) -> Result<(), AgentError> {
+        self.cache_state = Default::default();
+        self.prev_request_hashes.clear();
+        self.prev_tools_hash = None;
+        self.last_model_call = self
+            .store
+            .last_turn_age(self.session_id())?
+            .and_then(|age| std::time::Instant::now().checked_sub(age));
+        Ok(())
     }
 
     /// A transcript that ends on tool calls the model never heard back from
@@ -516,6 +530,8 @@ impl Agent {
         self.completion_tokens_used = 0;
         self.cached_prompt_tokens_used = 0;
         self.cache_write_tokens_used = 0;
+        self.last_model_call = None;
+        self.cache_state = Default::default();
         self.prev_request_hashes = Vec::new();
         self.prev_tools_hash = None;
         self.tokens_saved = 0;
@@ -550,6 +566,7 @@ impl Agent {
         // Seed the cumulative count from the loaded transcript so a resumed
         // session's dashboard reflects prior usage instead of starting at 0.
         self.tokens_used = self.context_tokens();
+        self.restore_cache_clock()?;
         self.rehydrate_file_state();
         self.invalidate_prefire();
         Ok(())
@@ -628,7 +645,15 @@ impl Agent {
 
     /// Switch the model used for subsequent turns.
     pub fn set_model(&mut self, model: impl Into<String>) {
-        self.config.model = model.into();
+        let model = model.into();
+        if self.config.model != model {
+            self.cache_state = Default::default();
+            self.last_model_call = None;
+            self.token_ratio = 1.0;
+            self.prev_request_hashes.clear();
+            self.prev_tools_hash = None;
+        }
+        self.config.model = model;
     }
 
     /// Swap the underlying inference client (e.g. to move a live conversation

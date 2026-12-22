@@ -1339,6 +1339,23 @@ impl HistoryStore {
         )
     }
 
+    /// Idle age survives process restarts. Side calls and summaries
+    /// need not share the session prompt, so cannot refresh its cache.
+    pub fn last_turn_age(
+        &self,
+        session: &str,
+    ) -> Result<Option<std::time::Duration>, HistoryError> {
+        let timestamp: Option<i64> = self.lock()?.query_row(
+            "SELECT MAX(created_at) FROM usage_events WHERE session_id=?1 AND kind='turn'",
+            [session],
+            |row| row.get(0),
+        )?;
+        Ok(
+            timestamp
+                .map(|t| std::time::Duration::from_secs(now().saturating_sub(t).max(0) as u64)),
+        )
+    }
+
     /// Record one model call with full attribution: session, call kind, the
     /// cache-read/cache-write split of the prompt, latency, and retry count.
     /// A zero-token call is a no-op.
