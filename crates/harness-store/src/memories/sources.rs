@@ -9,14 +9,14 @@ use super::fingerprint;
 
 use super::{Inbox, Note};
 
-const NOTE_LIMIT: usize = 1_000;
+pub(super) const NOTE_LIMIT: usize = 1_000;
 pub(super) const FILE_LIMIT: u64 = 2 * 1024 * 1024;
 const SCAN_LIMIT: usize = 8 * 1024 * 1024;
 
 pub(super) struct Sources {
     pub claude: PathBuf,
     pub codex: PathBuf,
-    pub folder: Option<super::portable::Folder>,
+    pub selection: Option<super::portable::Selection>,
 }
 
 impl Sources {
@@ -30,7 +30,7 @@ impl Sources {
                 .unwrap_or_else(|| home.join(dir))
         };
         Ok(Self {
-            folder: None,
+            selection: None,
             claude: config("CLAUDE_CONFIG_DIR", ".claude"),
             codex: config("CODEX_HOME", ".codex"),
         })
@@ -43,7 +43,19 @@ impl Sources {
             .chars()
             .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
             .collect();
+        let custom = self.selection.as_ref().and_then(|s| s.path.as_ref());
         let mut read = |source: &str, base: &Path, parts: &[&str]| -> io::Result<()> {
+            if self
+                .selection
+                .as_ref()
+                .is_some_and(|s| s.source.name() != source)
+            {
+                return Ok(());
+            }
+            let (base, parts) = match custom {
+                Some(path) => (path.as_path(), &[][..]),
+                None => (base, parts),
+            };
             let mut dir = base.to_owned();
             for child in std::iter::once("").chain(parts.iter().copied()) {
                 if !child.is_empty() {
@@ -87,11 +99,10 @@ impl Sources {
                                 .push(format!("{source} skipped an invalid filename"));
                             continue;
                         };
-                        let identity = match &self.folder {
-                            Some(folder) => format!(
-                                "{}:{filename}",
-                                fingerprint(&folder.path.to_string_lossy())
-                            ),
+                        let identity = match custom {
+                            Some(folder) => {
+                                format!("{}:{filename}", fingerprint(&folder.to_string_lossy()))
+                            }
                             None => filename.to_owned(),
                         };
                         add(
@@ -110,14 +121,6 @@ impl Sources {
             }
             Ok(())
         };
-        if let Some(folder) = &self.folder {
-            let name = folder.source.name();
-            if let Err(e) = read(name, &folder.path, &[]) {
-                out.warnings
-                    .push(format!("Could not scan {name} memories ({e})"));
-            }
-            return out;
-        }
         let claude = read("Claude", &self.claude, &["projects", &slug, "memory"]);
         let codex = read("Codex", &self.codex, &["memories"]);
         for (source, result) in [("Claude", claude), ("Codex", codex)] {
@@ -150,6 +153,21 @@ fn note_text(path: &Path, remaining: &mut usize) -> io::Result<String> {
     Ok(text)
 }
 
+/// Heading-like comments inside Markdown examples are part of the note.
+/// The same boundaries must hold when combining notes into one index.
+pub(super) fn update_fence(line: &str, fence: &mut Option<&'static str>) {
+    let trimmed = line.trim_start();
+    for delimiter in ["```", "~~~"] {
+        if trimmed.starts_with(delimiter) {
+            if *fence == Some(delimiter) {
+                *fence = None;
+            } else if fence.is_none() {
+                *fence = Some(delimiter);
+            }
+        }
+    }
+}
+
 fn add(
     out: &mut Inbox,
     root: &str,
@@ -164,16 +182,7 @@ fn add(
         let mut offset = 0;
         let mut fence = None;
         for line in body.split_inclusive('\n') {
-            let trimmed = line.trim_start();
-            for delimiter in ["```", "~~~"] {
-                if trimmed.starts_with(delimiter) {
-                    if fence == Some(delimiter) {
-                        fence = None;
-                    } else if fence.is_none() {
-                        fence = Some(delimiter);
-                    }
-                }
-            }
+            update_fence(line, &mut fence);
             if fence.is_none() && offset > 0 && line.starts_with(marker) {
                 sections.push(offset);
             }

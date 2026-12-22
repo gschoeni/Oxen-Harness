@@ -4,7 +4,7 @@ use std::fs;
 fn fixture() -> (tempfile::TempDir, Sources, HistoryStore) {
     let dir = tempfile::tempdir().unwrap();
     let sources = Sources {
-        folder: None,
+        selection: None,
         claude: dir.path().join("claude"),
         codex: dir.path().join("codex"),
     };
@@ -395,4 +395,85 @@ fn codex_headings_inside_fenced_examples_do_not_split_a_memory() {
     let inbox = store.scan_sources("/repo", &sources).unwrap();
     assert_eq!(inbox.available.len(), 2);
     assert!(inbox.available[0].body.contains("# A comment"));
+}
+
+#[test]
+fn edits_are_new_saves_and_a_later_add_does_not_replace_an_edited_note() {
+    let (_dir, sources, store) = fixture();
+    let first = store
+        .remember("/repo", false, None, "Original")
+        .unwrap()
+        .unwrap();
+    store.remember("/repo", false, None, "Unrelated").unwrap();
+    let edits = HashMap::from([(first.revision, "Changed".to_owned())]);
+    store
+        .apply_copies("/repo", &sources, &[], &[], &[], &edits)
+        .unwrap();
+    let latest = store.last_memory_change("/repo").unwrap().unwrap();
+    let saved = store.project_memories("/repo").unwrap();
+    assert_eq!(
+        saved.iter().find(|n| n.revision == latest).unwrap().body,
+        "Changed"
+    );
+    store.remember("/repo", false, None, "Original").unwrap();
+    assert_eq!(store.project_memories("/repo").unwrap().len(), 3);
+}
+
+#[test]
+fn ordinary_words_are_allowed_but_credentials_are_blocked() {
+    let store = HistoryStore::open_in_memory().unwrap();
+    for text in ["Use the task-runner", "Use a Slovakia locale"] {
+        store.remember("/repo", false, None, text).unwrap();
+    }
+    for text in [
+        "my password=123",
+        "key is sk-test",
+        "AKIAEXAMPLE123456789",
+        "access token ABC",
+    ] {
+        assert!(matches!(
+            store.remember("/repo", false, None, text),
+            Err(HistoryError::UnsafeMemory)
+        ));
+    }
+}
+
+#[test]
+fn portable_index_keeps_shell_comments_and_sections_intact() {
+    let (dir, _, store) = fixture();
+    let root = dir.path().canonicalize().unwrap();
+    let out = root.join("copies");
+    for note in [
+        "Deploy steps",
+        "Build steps\n```sh\n# keep this comment\nmake",
+    ] {
+        store
+            .remember(root.to_str().unwrap(), false, None, note)
+            .unwrap();
+    }
+    store.export_memories(&root, &out).unwrap();
+    let inbox = store
+        .import_inbox(&root, MemorySource::Codex, Some(out.join("codex")))
+        .unwrap();
+    assert_eq!(inbox.available.len(), 2);
+    assert!(inbox
+        .available
+        .iter()
+        .any(|n| n.body.contains("\n# keep this comment\n")));
+}
+
+#[test]
+fn choosing_one_source_skips_the_other_folder_and_keeps_the_same_revision() {
+    let (_dir, mut sources, store) = fixture();
+    fs::write(sources.codex.join("memories/MEMORY.md"), "# Shared").unwrap();
+    fs::write(sources.claude.join("projects/-repo/memory/note.md"), [0xff]).unwrap();
+    let all = store.scan_sources("/repo", &sources).unwrap();
+    assert_eq!(all.warnings.len(), 1);
+    sources.selection = Some(portable::Selection {
+        source: MemorySource::Codex,
+        path: None,
+    });
+    let one = store.scan_sources("/repo", &sources).unwrap();
+    assert!(one.warnings.is_empty());
+    assert_eq!(one.pending(), all.pending());
 }

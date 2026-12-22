@@ -1,6 +1,6 @@
 //! Import an explicit memory directory without switching HOME. Only a CLI
 //! review carries this source through to the commit-time rescan.
-use super::{workspace, Inbox, Sources};
+use super::{sources, workspace, Inbox, Sources};
 use crate::{HistoryError, HistoryStore};
 use std::collections::HashMap;
 use std::fs;
@@ -22,9 +22,9 @@ impl MemorySource {
     }
 }
 #[derive(Clone)]
-pub(super) struct Folder {
+pub(super) struct Selection {
     pub source: MemorySource,
-    pub path: PathBuf,
+    pub path: Option<PathBuf>,
 }
 
 fn write_new(path: &Path, body: &str) -> io::Result<()> {
@@ -46,7 +46,7 @@ impl HistoryStore {
         folder: Option<PathBuf>,
     ) -> Result<Inbox, HistoryError> {
         let mut sources = Sources::local()?;
-        if let Some(path) = folder {
+        let path = if let Some(path) = folder {
             if !path.symlink_metadata()?.is_dir() {
                 return Err(io::Error::other(format!(
                     "Expected an unlinked memory directory at {}",
@@ -54,14 +54,13 @@ impl HistoryStore {
                 ))
                 .into());
             }
-            sources.folder = Some(Folder {
-                source,
-                path: path.canonicalize()?,
-            });
-        }
+            Some(path.canonicalize()?)
+        } else {
+            None
+        };
+        sources.selection = Some(Selection { source, path });
         let mut inbox = self.scan_sources(&workspace(root)?, &sources)?;
-        inbox.available.retain(|n| n.source == source.name());
-        inbox.folder = sources.folder;
+        inbox.selection = sources.selection;
         Ok(inbox)
     }
 
@@ -73,7 +72,7 @@ impl HistoryStore {
         edits: &HashMap<String, String>,
     ) -> Result<(), HistoryError> {
         let mut sources = Sources::local()?;
-        sources.folder = inbox.folder.clone();
+        sources.selection = inbox.selection.clone();
         self.apply_copies(
             &workspace(root)?,
             &sources,
@@ -95,6 +94,30 @@ impl HistoryStore {
         if notes.is_empty() {
             return Err(io::Error::other("No project memories to export").into());
         }
+        let mut index = String::new();
+        for n in &notes {
+            index.push_str(&format!("# {}\n", n.title.replace(['\r', '\n'], " ")));
+            let mut fence = None;
+            for line in n.body.lines() {
+                sources::update_fence(line, &mut fence);
+                if fence.is_none() && line.starts_with("# ") {
+                    index.push('#');
+                }
+                index.push_str(line);
+                index.push('\n');
+            }
+            if let Some(end) = fence {
+                index.push_str(end);
+                index.push('\n');
+            }
+            index.push('\n');
+            if index.len() as u64 > sources::FILE_LIMIT || notes.len() > sources::NOTE_LIMIT {
+                return Err(io::Error::other(
+                    "Export exceeds the 2 MiB or 1,000-note import limit",
+                )
+                .into());
+            }
+        }
         let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
         {
@@ -106,18 +129,8 @@ impl HistoryStore {
         let codex = destination.join("codex");
         builder.create(&claude)?;
         builder.create(&codex)?;
-        let mut index = String::new();
         for (i, n) in notes.iter().enumerate() {
             write_new(&claude.join(format!("{:04}.md", i + 1)), &n.body)?;
-            index.push_str(&format!("# {}\n", n.title.replace(['\r', '\n'], " ")));
-            for line in n.body.lines() {
-                if line.starts_with("# ") {
-                    index.push('#');
-                }
-                index.push_str(line);
-                index.push('\n');
-            }
-            index.push('\n');
         }
         write_new(&codex.join("MEMORY.md"), &index)?;
         Ok(notes.len())

@@ -41,7 +41,7 @@ pub struct Inbox {
     pub mode: MemoryMode,
     pub undo: Option<String>,
     #[serde(skip)]
-    folder: Option<portable::Folder>,
+    selection: Option<portable::Selection>,
 }
 
 #[derive(Default)]

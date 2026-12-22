@@ -1,28 +1,36 @@
+//! Durable native notes. Every save receives a new revision and a new row
+//! number so recency, stale edit checks and Undo agree after a correction.
+use super::{fingerprint, Note};
+use crate::{HistoryError, HistoryStore};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+
 pub fn memory_sensitive(text: &str) -> bool {
     let text = text.to_ascii_lowercase();
     [
         "password ",
+        "password=",
+        "password:",
         "access token",
         "api key",
         "api_key",
         "secret key",
         "bearer ",
-        "sk-live-",
         "sk_live_",
         "private key",
-        "sk-",
         "gho_",
         "xoxp-",
         "-----begin ",
-        "sk-proj-",
-        "sk-ant-",
         "ghp_",
         "github_pat_",
-        "authorization: bearer ",
         "xoxb-",
     ]
     .iter()
     .any(|s| text.contains(s))
+        || text
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+            .any(|word| word.starts_with("sk-") || (word.starts_with("akia") && word.len() >= 20))
         || text.lines().any(|line| {
             let Some((name, value)) = line.split_once(['=', ':']) else {
                 return false;
@@ -35,12 +43,6 @@ pub fn memory_sensitive(text: &str) -> bool {
                 && value.trim().len() >= 6
         })
 }
-
-use super::{fingerprint, Note};
-use crate::{HistoryError, HistoryStore};
-use rusqlite::{params, Connection, OptionalExtension};
-use serde::{Deserialize, Serialize};
-use std::path::Path;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -97,26 +99,7 @@ pub fn repository_root(root: &str) -> String {
 }
 
 fn valid(body: &str) -> Result<(), HistoryError> {
-    let lower = body.to_ascii_lowercase();
-    if body.trim().is_empty()
-        || body.len() > 4096
-        || body.contains('\0')
-        || memory_sensitive(body)
-        || [
-            "password ",
-            "password=",
-            "access token",
-            "api key",
-            "api_key",
-            "secret key",
-            "bearer ",
-            "sk-live-",
-            "sk_live_",
-            "akia",
-            "private key",
-        ]
-        .iter()
-        .any(|s| lower.contains(s))
+    if body.trim().is_empty() || body.len() > 4096 || body.contains('\0') || memory_sensitive(body)
     {
         return Err(HistoryError::UnsafeMemory);
     }
@@ -173,7 +156,15 @@ pub(super) fn edit(
 ) -> Result<String, HistoryError> {
     valid(body)?;
     let new = uuid::Uuid::new_v4().to_string();
-    if conn.execute("UPDATE native_memories SET previous=body,body=?,revision=?,undo_for=? WHERE revision=? AND owner IN (?, '')",params![body,new,root,revision,repository_root(root)])? != 1 {return Err(HistoryError::StaleMemory)}
+    let changed = conn.execute(
+        "INSERT OR REPLACE INTO native_memories(owner, slot, revision, body, previous, undo_for)
+         SELECT owner, slot, ?, ?, body, ? FROM native_memories
+         WHERE revision = ? AND owner IN (?, '')",
+        params![new, body, root, revision, repository_root(root)],
+    )?;
+    if changed != 1 {
+        return Err(HistoryError::StaleMemory);
+    }
     Ok(new)
 }
 
@@ -207,6 +198,7 @@ impl HistoryStore {
             _ => MemoryMode::Auto,
         })
     }
+
     pub fn set_memory_mode(&self, root: &str, mode: MemoryMode) -> Result<(), HistoryError> {
         self.meta_set_i64(
             &format!("memory_mode:{root}"),
@@ -218,8 +210,17 @@ impl HistoryStore {
             },
         )
     }
+
     pub fn last_memory_change(&self, root: &str) -> Result<Option<String>, HistoryError> {
-        Ok(self.lock()?.query_row("SELECT revision FROM native_memories WHERE undo_for=? AND owner IN (?, '') ORDER BY id DESC LIMIT 1",params![root,repository_root(root)],|r|r.get(0)).optional()?)
+        Ok(self
+            .lock()?
+            .query_row(
+                "SELECT revision FROM native_memories
+             WHERE undo_for = ? AND owner IN (?, '') ORDER BY id DESC LIMIT 1",
+                params![root, repository_root(root)],
+                |r| r.get(0),
+            )
+            .optional()?)
     }
 
     /// Named facts replace the previous value for that subject. Unnamed
@@ -239,9 +240,12 @@ impl HistoryStore {
             repository_root(root)
         };
         let text = normalized(body);
+        let revision = uuid::Uuid::new_v4().to_string();
         let slot = match subject.filter(|s| !s.trim().is_empty()) {
             Some(label) => format!("topic:{}", fingerprint(&normalized(label))),
-            None => fingerprint(&text),
+            // An edit may change the original text. A stable opaque slot
+            // lets the user save that original again as a separate note.
+            None => revision.clone(),
         };
         let mut conn = self.lock()?;
         let tx = conn.transaction()?;
@@ -259,8 +263,11 @@ impl HistoryStore {
                 }
             }
         }
-        let revision = uuid::Uuid::new_v4().to_string();
-        tx.execute("INSERT OR REPLACE INTO native_memories(owner,slot,revision,body,previous,undo_for) VALUES(?,?,?,?,?,?)",params![owner,slot,revision,body,previous,root])?;
+        tx.execute(
+            "INSERT OR REPLACE INTO native_memories(owner, slot, revision, body, previous, undo_for)
+             VALUES(?, ?, ?, ?, ?, ?)",
+            params![owner, slot, revision, body, previous, root],
+        )?;
         tx.commit()?;
         Ok(Some(MemoryChange {
             revision,
@@ -271,9 +278,21 @@ impl HistoryStore {
     pub fn undo_memory(&self, root: &str, revision: &str) -> Result<(), HistoryError> {
         let mut conn = self.lock()?;
         let tx = conn.transaction()?;
-        let previous:Option<String>=tx.query_row("SELECT previous FROM native_memories WHERE revision=? AND undo_for=? AND owner IN (?, '')",params![revision,root,repository_root(root)],|r|r.get(0)).optional()?.ok_or(HistoryError::StaleMemory)?;
+        let previous: Option<String> = tx
+            .query_row(
+                "SELECT previous FROM native_memories
+             WHERE revision = ? AND undo_for = ? AND owner IN (?, '')",
+                params![revision, root, repository_root(root)],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or(HistoryError::StaleMemory)?;
         if let Some(old) = previous {
-            tx.execute("UPDATE native_memories SET body=?,previous=NULL,undo_for=NULL,revision=? WHERE revision=?",params![old,uuid::Uuid::new_v4().to_string(),revision])?;
+            tx.execute(
+                "UPDATE native_memories SET body = ?, previous = NULL, undo_for = NULL, revision = ?
+                 WHERE revision = ?",
+                params![old, uuid::Uuid::new_v4().to_string(), revision],
+            )?;
         } else {
             tx.execute("DELETE FROM native_memories WHERE revision=?", [revision])?;
         }
