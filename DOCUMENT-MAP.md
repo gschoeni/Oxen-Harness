@@ -37,6 +37,7 @@ oxen-harness/
                                  host's "user spoke mid-turn" signal a foreground wait races against.
     harness-permissions/     — The tool-call gate: tree-sitter shell classification, relaxed/cautious/bypass modes, circuit breakers, trash + snapshots, and the plan-mode latch that holds the tree read-only in every mode.
     harness-store/           — SQLite history (verbatim) + JSONL export; rusqlite_migration schema versioning; rich session metadata; session forks (fork_session/forked_from/user_turns).
+      src/diagnostics.rs     — Read-only tool and edit diagnostics for native sessions.
     harness-oxen/            — Version config/data + export/share traces via the `oxen` CLI (testable Runner shell-out; no liboxen).
     harness-local/           — Local models: extensible GGUF catalog (Qwen3 + Bonsai), downloads + disk tracking, llama-server launcher; limits.rs / rates.rs cache the hosted catalog's per-model limits and per-token rates on disk (model-limits.json / model-rates.json).
     harness-theme/           — Configurable themes (palette + voice): built-ins, TOML/JSON load/save with partial overrides, active-theme store.
@@ -66,6 +67,7 @@ oxen-harness/
                                  custom_commands.rs holds the workspace's Markdown commands; graphics.rs draws inline images (kitty / iTerm2, env-detected) and OSC 8 links; the live sticky-bottom composer in live/ (card.rs: the streaming command-output card + Ctrl+O results;
                                  keys: Esc cancels, Ctrl+Q/Ctrl+Enter queue, Alt+↑ un-queue, Ctrl+O expand); the meters (branch, mode, timer) in turn.rs, priced from the session tree's usage ledger by spend.rs, with the ⚡ tok/s gauge + sparkline from speed.rs; the fleet lanes display in fleet_ui.rs/fleet_sink.rs.
                                  Top-level subcommands include theme, loop, trace, oxen and eval.
+                                 commands/trace/analyze.rs combines local activity with optional tool-free model review. commands/trace/bench.rs validates complete paired eval files.
                                  commands/eval/mod.rs runs and grades independent editing attempts and generates the long fixture, tasks.jsonl holds the small fixtures, workflows.rs generates multi-file and large-file projects and tests.rs exercises the grader and scripted model.
   app/                       — Tauri v2 desktop app (separate project, excluded
                                from the core workspace). See app/README.md.

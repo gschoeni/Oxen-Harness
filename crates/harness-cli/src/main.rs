@@ -152,7 +152,7 @@ enum TopCommand {
         #[command(subcommand)]
         action: commands::theme::ThemeAction,
     },
-    /// Export or share a conversation as an Oxen repo (transcript + attachments).
+    /// Analyze aggregate activity or export a conversation as an Oxen repo.
     Trace {
         #[command(subcommand)]
         action: commands::trace::TraceAction,
@@ -255,7 +255,9 @@ async fn main() -> Result<()> {
             return commands::media::handle_cli(action, &ui).await
         }
         Some(TopCommand::Theme { action }) => return commands::theme::run_theme(action, &ui).await,
-        Some(TopCommand::Trace { action }) => return commands::trace::run_trace(action, &ui),
+        Some(TopCommand::Trace { action }) => {
+            return commands::trace::run_trace(action, &ui, &args).await
+        }
         Some(TopCommand::Oxen { action }) => return commands::oxen::run_oxen(action, &ui),
         Some(TopCommand::Project { action }) => return commands::project::run_project(action, &ui),
         Some(TopCommand::Config(args)) => return commands::config::run_config(args, &ui),

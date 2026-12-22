@@ -5,6 +5,15 @@
 
 ---
 
+## Trace review — 2026-12-22
+
+Keep real usage separate from synthetic trials. Compute fixed metrics
+locally, scope tool IDs to each reply, and classify failures in SQLite.
+Only an explicit `--review` sends the projected numbers to a tool-free
+model. Benchmark strings are untrusted too. Match runs on task and attempt
+before counting regressions. Permit a change of draft policy with the
+same primary model so the extra work and failed repairs remain visible.
+
 ## Cold resumes — 2026-12-22
 
 Use the latest turn ledger entry to restore idle age across process

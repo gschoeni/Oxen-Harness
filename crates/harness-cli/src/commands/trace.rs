@@ -3,6 +3,9 @@
 //! the attachment files it references, committed (and optionally pushed) with
 //! the `oxen` CLI.
 
+mod analyze;
+mod bench;
+
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -14,6 +17,8 @@ use crate::theme::Ui;
 
 #[derive(Debug, clap::Subcommand)]
 pub(crate) enum TraceAction {
+    /// Scan real request and tool activity locally. Optionally compare benchmarks and request a model review.
+    Analyze(analyze::AnalyzeArgs),
     /// Export a session's transcript + attachments to a local Oxen repo,
     /// optionally pushing it to a hub repo to share.
     Export {
@@ -30,8 +35,9 @@ pub(crate) enum TraceAction {
     },
 }
 
-pub(crate) fn run_trace(action: TraceAction, ui: &Ui) -> Result<()> {
+pub(crate) async fn run_trace(action: TraceAction, ui: &Ui, args: &crate::Args) -> Result<()> {
     match action {
+        TraceAction::Analyze(options) => analyze::run(options, args, ui).await,
         TraceAction::Export { session, out, push } => export(&session, out, push.as_deref(), ui),
     }
 }

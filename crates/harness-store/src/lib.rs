@@ -9,6 +9,7 @@
 //! format used to build fine-tuning datasets.
 
 mod content;
+pub mod diagnostics;
 mod export;
 pub mod import;
 mod netfs;

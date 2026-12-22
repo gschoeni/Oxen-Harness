@@ -800,6 +800,39 @@ summary calls and failed attempts. The estimate is `null` for local and
 custom endpoints, missing model or tier rates, incomplete usage after a
 timeout or zero passes. The first row shows the selected model's rate.
 
+### Review real usage alongside benchmarks
+
+`trace analyze` reads the local request log and native conversations in
+SQLite for a rolling window (10 days by default). Redirect the JSON to save
+a snapshot. Use `--session ID` for one conversation. No model is needed.
+
+```sh
+oxen-harness trace analyze --days 7
+oxen-harness trace analyze --baseline before.jsonl --benchmark after.jsonl
+oxen-harness --model MODEL trace analyze --days 10 --benchmark after.jsonl --review
+```
+
+Provide complete `eval` output including the summary, even for failing
+runs. A pair needs the same primary model, reasoning effort, suite, task IDs
+and attempt numbers. The draft policy may differ. Watch completed passes,
+regressions and cost per completed pass alongside total cost. Each trial
+is a fresh sample, so repeat comparisons before changing defaults.
+
+`--review` makes a tool-free model call for ranked experiments and regression
+tests. **Hosted reviews use credits.** The model receives aggregate counts,
+timings, token totals and cost estimates with fixed categories. Prompts,
+paths, commands, outputs, session IDs, unknown tool names, task IDs and
+benchmark free text stay local. No suggestions are applied automatically.
+
+Request groups count each call once, with idle gaps of at least five minutes
+taking precedence. Input without a cache hit includes cache writes.
+`malformed_lines` counts unparseable lines in the scanned log, including
+those that cannot be dated. Missing sources appear as `null`. Tool result
+sizes count stored JSON bytes. Overlap measures requested lines for reads
+with explicit limits up to 2,000 between potential mutations in one turn.
+A shell exit can be an expected probe. Edit error categories use known
+diagnostic wording. Treat both as leads to reproduce.
+
 ## Extending the agent
 
 Three concepts cover everything the agent can be taught:
