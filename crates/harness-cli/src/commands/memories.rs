@@ -1,5 +1,6 @@
 //! Local review from onboarding or /memories. The terminal renders plain
 //! text and the store rechecks all selected revisions before committing.
+mod picker;
 use std::collections::BTreeSet;
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::Path;
@@ -70,7 +71,12 @@ fn list(out: &mut impl Write, notes: &[Note], label: &str) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn run(store: &HistoryStore, root: &Path, onboarding: bool) -> Result<()> {
+pub(crate) async fn run(
+    store: &HistoryStore,
+    root: &Path,
+    onboarding: bool,
+    agent: Option<&harness_agent::Agent>,
+) -> Result<()> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         ensure!(onboarding, "Open a terminal to review project memories");
         return Ok(());
@@ -78,6 +84,26 @@ pub(crate) fn run(store: &HistoryStore, root: &Path, onboarding: bool) -> Result
     let inbox = store
         .memory_inbox(root)
         .context("looking for local memories")?;
+    for warning in &inbox.warnings {
+        eprintln!("{}", safe(warning));
+    }
+    if onboarding
+        && !offer(
+            store,
+            root,
+            &inbox,
+            &mut io::stdin().lock(),
+            &mut io::stdout().lock(),
+        )?
+    {
+        return Ok(());
+    }
+    if (!inbox.available.is_empty() || !inbox.saved.is_empty())
+        && std::env::var("TERM").as_deref() != Ok("dumb")
+        && crossterm::terminal::size().is_ok_and(|(w, h)| w >= 44 && h >= 14)
+    {
+        return picker::run(store, root, &inbox, agent).await;
+    }
     review(
         store,
         root,
@@ -88,6 +114,44 @@ pub(crate) fn run(store: &HistoryStore, root: &Path, onboarding: bool) -> Result
     )
 }
 
+fn offer(
+    store: &HistoryStore,
+    root: &Path,
+    inbox: &Inbox,
+    reader: &mut impl BufRead,
+    out: &mut impl Write,
+) -> Result<bool> {
+    let pending = inbox.pending();
+    if pending.is_empty() {
+        return Ok(false);
+    }
+    let claude = inbox
+        .available
+        .iter()
+        .filter(|n| !n.dismissed && n.source == "Claude")
+        .count();
+    let codex = pending.len() - claude;
+    writeln!(
+        out,
+        "\nNew or updated memories found · {claude} Claude · {codex} Codex"
+    )?;
+    match answer(
+        reader,
+        out,
+        "Review for this project? [r]eview · [s]kip these versions · Enter for later",
+    )?
+    .as_str()
+    {
+        "r" | "review" | "y" | "yes" => Ok(true),
+        "s" | "skip" => {
+            store.review_memories(root, &[], &pending, &[])?;
+            writeln!(out, "Skipped. Reopen with /memories.")?;
+            Ok(false)
+        }
+        _ => Ok(false),
+    }
+}
+
 fn review(
     store: &HistoryStore,
     root: &Path,
@@ -96,43 +160,10 @@ fn review(
     reader: &mut impl BufRead,
     out: &mut impl Write,
 ) -> Result<()> {
-    for warning in &inbox.warnings {
-        writeln!(out, "{}", safe(warning))?;
-    }
     let pending = inbox.pending();
     if onboarding {
-        if pending.is_empty() {
-            return Ok(());
-        }
-        let claude = inbox
-            .available
-            .iter()
-            .filter(|n| !n.dismissed && n.source == "Claude")
-            .count();
-        let codex = pending.len() - claude;
-        writeln!(
-            out,
-            "\nNew or updated memories found · {claude} Claude · {codex} Codex"
-        )?;
-        match answer(
-            reader,
-            out,
-            "Review for this project? [r]eview · [s]kip these versions · Enter for later",
-        )?
-        .as_str()
-        {
-            "r" | "review" | "y" | "yes" => {
-                // A single new note should not reopen a hundred old choices.
-                inbox.available.retain(|n| !n.dismissed);
-                inbox.saved.clear();
-            }
-            "s" | "skip" => {
-                store.review_memories(root, &[], &pending, &[])?;
-                writeln!(out, "Skipped. Reopen with /memories.")?;
-                return Ok(());
-            }
-            _ => return Ok(()),
-        }
+        inbox.available.retain(|n| !n.dismissed);
+        inbox.saved.clear();
     }
     writeln!(
         out,

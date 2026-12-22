@@ -410,7 +410,9 @@ async fn handle_line(
         }
         Command::Skills => print_skills(ui, ctx.workspace_root),
         Command::Memories => {
-            if let Err(e) = commands::memories::run(ctx.store, ctx.workspace_root, false) {
+            if let Err(e) =
+                commands::memories::run(ctx.store, ctx.workspace_root, false, Some(agent)).await
+            {
                 eprintln!("Memory review failed ({e:#})");
             }
         }
@@ -682,13 +684,13 @@ fn unescape_history_entry(line: &str) -> String {
 /// Hand `draft` to `$VISUAL`/`$EDITOR` (default `vi`) as a Markdown file and
 /// return what the editor saved. The terminal is in cooked mode here, between
 /// two composer sessions, so the editor gets it whole.
-fn external_edit(draft: &str) -> Result<String> {
+pub(crate) fn external_edit(draft: &str) -> Result<String> {
     let editor = std::env::var("VISUAL")
         .or_else(|_| std::env::var("EDITOR"))
         .unwrap_or_else(|_| "vi".to_string());
-    let dir = std::env::temp_dir().join(format!("oxen-harness-{}", std::process::id()));
-    std::fs::create_dir_all(&dir)?;
-    let path = dir.join("draft.md");
+    // A private directory keeps unapproved memory drafts out of shared paths.
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("draft.md");
     std::fs::write(&path, draft)?;
     // `$EDITOR` may carry flags (`code --wait`): split like a shell would.
     let mut parts = editor.split_whitespace();
@@ -704,7 +706,7 @@ fn external_edit(draft: &str) -> Result<String> {
         anyhow::bail!("`{editor}` exited with {status}");
     }
     let edited = std::fs::read_to_string(&path)?;
-    let _ = std::fs::remove_file(&path);
+    dir.close().context("removing the temporary editor draft")?;
     Ok(edited.trim_end().to_string())
 }
 

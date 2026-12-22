@@ -256,7 +256,13 @@ async fn main() -> Result<()> {
                 Some(p) => p,
                 None => std::env::current_dir()?,
             };
-            return commands::memories::run(&open_store()?, Workspace::new(root)?.root(), false);
+            return commands::memories::run(
+                &open_store()?,
+                Workspace::new(root)?.root(),
+                false,
+                None,
+            )
+            .await;
         }
         Some(TopCommand::Eval(eval)) => return commands::eval::run(&args, eval, &ui).await,
         Some(TopCommand::Models { action }) => return local::run_models(action, &ui).await,
@@ -390,7 +396,7 @@ async fn main() -> Result<()> {
         local_server,
     } = resolve_endpoint(&args, resume_meta.as_ref(), interactive, &ui).await;
     if interactive && args.resume.is_none() {
-        if let Err(error) = commands::memories::run(&store, workspace.root(), true) {
+        if let Err(error) = commands::memories::run(&store, workspace.root(), true, None).await {
             eprintln!("Memory onboarding unavailable ({error:#}). Try /memories again.");
         }
     }
