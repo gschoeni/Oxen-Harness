@@ -118,12 +118,24 @@ impl Agent {
     where
         F: FnMut(&AgentEvent),
     {
+        let mut on_event = on_event;
+        let input = user_input.into();
+        let learn = attachments.is_empty();
         let attachments = self.attachments_for_turn(attachments)?;
         self.push(build_user_message(
-            user_input.into(),
+            input.clone(),
             &attachments,
             self.attachments.as_ref(),
         )?)?;
+        if learn {
+            match self.learn_user(&input) {
+                Ok(Some(text)) => on_event(&AgentEvent::MemoryNotice { text }),
+                Ok(None) => {}
+                Err(e) => on_event(&AgentEvent::MemoryNotice {
+                    text: format!("Memory not saved ({e})"),
+                }),
+            }
+        }
         self.drive_turn(true, on_event).await
     }
 

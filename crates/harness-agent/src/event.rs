@@ -85,6 +85,8 @@ pub enum AgentEvent {
     ImageAttached { path: String },
     /// Opaque saved-copy IDs in the outbound context. Never log the notes.
     MemoriesUsed { revisions: Vec<String> },
+    /// Save, correction or failure. Never includes the note itself.
+    MemoryNotice { text: String },
     /// The transcript was compacted to fit the context window — older history
     /// was pruned and/or summarized so the session can continue instead of
     /// hitting a hard limit. Carries a short human-readable note for the UI.

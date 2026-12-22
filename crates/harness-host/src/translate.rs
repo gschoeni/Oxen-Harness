@@ -125,6 +125,11 @@ pub fn agent_event(
             kind: "checkpoint".into(),
             text: reason.clone(),
         },
+        AgentEvent::MemoryNotice { text } => ProtocolEvent::Notice {
+            session,
+            kind: "memory".into(),
+            text: text.clone(),
+        },
         AgentEvent::MemoriesUsed { revisions } => ProtocolEvent::MemoriesUsed {
             session,
             revisions: revisions.clone(),

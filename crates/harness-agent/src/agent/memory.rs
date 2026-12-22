@@ -28,23 +28,65 @@ const STOP_WORDS: &[&str] = &[
 
 fn words(text: &str) -> impl Iterator<Item = String> + '_ {
     text.split(|c: char| !c.is_alphanumeric())
-        .filter(|w| w.len() >= 4 && w.len() <= 64)
+        .filter(|w| {
+            w.len() <= 64
+                && (w.len() >= 4
+                    || matches!(
+                        w.to_ascii_lowercase().as_str(),
+                        "npm" | "bun" | "api" | "sql" | "cli" | "css" | "git" | "tui" | "ui" | "ci"
+                    ))
+        })
         .map(str::to_lowercase)
         .filter(|s| !STOP_WORDS.contains(&s.as_str()))
 }
 
-fn terms(query: &str) -> HashSet<String> {
-    words(query).take(48).collect()
+// Small local concept expansion. Keep identifiers intact so e.g. a literal
+// PostgreSQL match beats a note about a different database.
+fn concept(word: &str) -> Option<&'static str> {
+    Some(match word {
+        "compiler" | "compile" | "toolchain" | "compilation" | "builds" | "build" | "building" => {
+            "build"
+        }
+        "tests" | "test" | "testing" | "specs" | "nextest" | "vitest" | "pytest" => "test",
+        "deploy" | "deployment" | "deploying" | "releases" | "release" | "shipping" => "deploy",
+        "postgresql" | "postgres" | "sqlite" | "database" | "databases" | "sql" => "database",
+        "short" | "brief" | "concise" | "terse" => "concise",
+        "replies" | "response" | "responses" | "answer" | "answers" => "answer",
+        "dependencies" | "packages" | "package" | "pnpm" | "npm" | "yarn" | "bun" | "install" => {
+            "package"
+        }
+        "authenticate" | "authentication" | "login" | "auth" => "auth",
+        "style" | "format" | "formatting" | "rustfmt" | "prettier" => "format",
+        "documentation" | "docs" | "readme" => "docs",
+        "debugging" | "debug" | "troubleshoot" | "investigate" => "debug",
+        _ => return None,
+    })
 }
 
-/// Rank by distinct matching terms. A repetitive log shouldn't win over a
-/// relevant title. Split long paragraphs at character boundaries.
-fn excerpt<'a>(query: &HashSet<String>, title: &str, text: &'a str) -> Option<(usize, &'a str)> {
+struct Query {
+    literal: HashSet<String>,
+    concepts: HashSet<&'static str>,
+}
+fn terms(query: &str) -> Query {
+    let literal: HashSet<_> = words(query).take(48).collect();
+    let concepts = literal.iter().filter_map(|s| concept(s)).collect();
+    Query { literal, concepts }
+}
+
+/// Score each query word once. Exact evidence outweighs a related concept.
+fn excerpt<'a>(query: &Query, title: &str, text: &'a str) -> Option<(usize, &'a str)> {
     let score = |s: &str| {
-        words(s)
-            .filter(|word| query.contains(word))
-            .collect::<HashSet<_>>()
-            .len()
+        let mut exact = HashSet::new();
+        let mut related = HashSet::new();
+        for w in words(s) {
+            if let Some(id) = concept(&w).filter(|id| query.concepts.contains(id)) {
+                related.insert(id);
+            }
+            if query.literal.contains(&w) {
+                exact.insert(w);
+            }
+        }
+        exact.len() * 4 + related.len()
     };
     // The title is already quoted alongside the excerpt. A metadata-only
     // paragraph would waste the slot for an otherwise perfect match.
@@ -143,7 +185,11 @@ impl Agent {
         let Some(root) = self.tools.workspace().and_then(|w| w.root().to_str()) else {
             return Ok(());
         };
-        let saved = self.store.project_memories(root)?;
+        let saved = if self.store.memory_mode(root)? == harness_store::memories::MemoryMode::Off {
+            Vec::new()
+        } else {
+            self.store.project_memories(root)?
+        };
         let seq = self.last_persisted_seq;
         if self.working_memory.retain(&saved) {
             self.cache_state.rewrite = Some("memory");
@@ -160,7 +206,7 @@ impl Agent {
             return Ok(());
         };
         let query = terms(&prompt);
-        if query.is_empty() {
+        if query.literal.is_empty() {
             return Ok(());
         }
         let mut found: Vec<_> = saved
@@ -170,7 +216,11 @@ impl Agent {
                 Some((score, n, text))
             })
             .collect();
-        found.sort_by_key(|(score, _, _)| std::cmp::Reverse(*score));
+        // The store returns native notes newest first. Stable sorting keeps
+        // recency as a tie-breaker without reviving a weak match over an exact one.
+        found.sort_by_key(|(score, n, _)| {
+            std::cmp::Reverse((*score, n.source == "Oxen", n.source == "Personal"))
+        });
         for (_, n, text) in found.into_iter().take(2) {
             let quoted = serde_json::to_string(&(&n.source, &n.title, text))?;
             let block = format!(
@@ -254,5 +304,22 @@ mod tests {
         memory.discard_before(5);
         memory.remember(6, "rev", "3".to_owned());
         assert_eq!(memory.bytes(), 2);
+    }
+}
+
+#[cfg(test)]
+mod retrieval_tests {
+    use super::*;
+    #[test]
+    fn related_terms_match_but_exact_names_win() {
+        for (query, exact, related) in [
+            ("Which toolchain builds the meter?", "toolchain", "compiler"),
+            ("our pnpm workflow", "pnpm", "npm"),
+            ("fix postgres", "postgres", "sqlite"),
+            ("CI tests", "tests", "nextest"),
+        ] {
+            let q = terms(query);
+            assert!(excerpt(&q, "", exact).unwrap().0 > excerpt(&q, "", related).unwrap().0);
+        }
     }
 }
