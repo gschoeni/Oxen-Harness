@@ -11,8 +11,9 @@ Desktop Settings and the CLI share a selective Claude and Codex memory
 inbox. The terminal startup menu counts the full library and offers a
 one-time sync of all additions and updates, including skipped versions.
 Both interfaces support search, editing, diffs, selection review and an
-optional model critique of specific drafts. A chat indicator opens the
-recalled copies. The agent retrieves bounded excerpts from approved
+optional model critique of specific drafts. A desktop chat indicator opens
+recalled copies. The terminal confirms imports and shows recalled copies
+on demand in `/memories`. The agent retrieves bounded excerpts from approved
 project snapshots. Context pruning favors
 file reads explicitly named in the latest prompt. See [the review
 flow](README.md#bring-project-memories-from-claude-or-codex).

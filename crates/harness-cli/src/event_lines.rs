@@ -224,18 +224,8 @@ pub(crate) fn cue_for(ui: &Ui, event: &AgentEvent) -> Cue {
             )],
             then: NextSpinner::Thinking,
         },
-        AgentEvent::MemoriesUsed { revisions } => Cue::Block {
-            lines: vec![ui.dim(&format!(
-                "  Used {} project {} · /memories to review",
-                revisions.len(),
-                if revisions.len() == 1 {
-                    "memory"
-                } else {
-                    "memories"
-                }
-            ))],
-            then: NextSpinner::Thinking,
-        },
+        // /memories marks active copies on demand. Recall can repeat on every turn.
+        AgentEvent::MemoriesUsed { .. } => Cue::Ignore,
         AgentEvent::Compacted { detail } => Cue::Block {
             lines: vec![format!(
                 "  {} {}",
@@ -413,6 +403,14 @@ mod tests {
 
     fn ui() -> Ui {
         Ui::plain()
+    }
+
+    #[test]
+    fn recalling_project_memories_is_silent_on_both_terminal_surfaces() {
+        for revisions in [vec!["one".into()], vec!["one".into(), "two".into()]] {
+            let event = AgentEvent::MemoriesUsed { revisions };
+            assert!(matches!(cue_for(&ui(), &event), Cue::Ignore));
+        }
     }
 
     #[test]

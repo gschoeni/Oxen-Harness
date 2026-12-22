@@ -494,10 +494,12 @@ Approved copies live in local SQLite, scoped to the project path. On a
 matching prompt the agent can send up to two excerpts to your model.
 The current conversation can retain up to four excerpts (6,000 bytes
 combined) across follow-ups. Selection runs locally without a model call.
-When a reply uses saved notes, click **Used … project memories** to
-inspect or correct those copies. In the terminal `/memories` marks active
-copies in Saved. Forgetting a copy removes it from future recall. It cannot retract past
-requests or remove material already quoted in replies or summaries.
+The terminal confirms imports and recalls saved notes silently. Open
+`/memories` and switch to Saved to see which copies were active in the
+last request. On desktop, click **Used … project memories** to inspect
+or correct those copies. Forgetting a copy removes it from future recall.
+It cannot retract past requests or remove material already quoted in
+replies or summaries.
 
 ### Steering, queuing, and watching the work
 
