@@ -95,7 +95,23 @@ fn preview(p: &Picker, n: &Note, rows: &[&Note]) -> String {
             }
         }
     }
-    text.push_str(p.body(n));
+    let body = p.body(n);
+    // Browsing favors the guidance. Confirmation and sharing always show
+    // the complete copy, including its Markdown metadata.
+    if p.mode == Mode::Browse {
+        if let Some((header, content)) = body
+            .strip_prefix("---\n")
+            .and_then(|s| s.split_once("\n---\n"))
+        {
+            if let Some(description) = header.lines().find_map(|s| s.strip_prefix("description:")) {
+                text.push_str(description.trim());
+                text.push_str("\n\n");
+            }
+            text.push_str(content.trim_start());
+            return text;
+        }
+    }
+    text.push_str(body);
     text
 }
 
@@ -137,7 +153,7 @@ pub(super) fn draw(
     };
     row(&mut out, 0, w, &heading, true)?;
     let info = match p.mode {
-        Mode::Consent => "Only these titles and texts will be sent. Hosted calls can cost credits.",
+        Mode::Consent => "Hosted calls can cost credits. Only these titles and texts will be sent.",
         Mode::Review => {
             "Excerpts can reach your model. Other notes stay available without reminders."
         }
@@ -235,6 +251,10 @@ pub(super) fn draw(
             "↑ ↓ Inspect each note   ← → Read",
             "y Send for review   Esc Cancel",
         ),
+        Mode::Review if destination.is_none() => (
+            "Space Remove   e Edit   d Diff   ← → Read",
+            "y Import selected   Esc Back",
+        ),
         Mode::Review => (
             "Space Remove   e Edit   d Diff   a AI review   ← → Read",
             "y Import selected   Esc Back",
@@ -245,10 +265,18 @@ pub(super) fn draw(
         ),
         Mode::Browse => (
             "↑ ↓ Move   ← → Read   / Search   Tab Lists   e Edit   d Diff",
-            "Space Select   Enter Review   Esc Exit",
+            "Space Select   Enter Review   Esc Exit   * Toggle visible",
         ),
     };
-    row(&mut out, h - 3, w, &p.message, false)?;
+    let warning = if p.message.is_empty()
+        && rows.get(p.cursor).is_some_and(|n| {
+            harness_agent::memory_sensitive(&n.title) || harness_agent::memory_sensitive(p.body(n))
+        }) {
+        "Possible credential. Check this copy before sharing."
+    } else {
+        &p.message
+    };
+    row(&mut out, h - 3, w, warning, false)?;
     row(&mut out, h - 2, w, hint, false)?;
     row(&mut out, h - 1, w, action, true)?;
     out.flush()?;

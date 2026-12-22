@@ -157,6 +157,13 @@ function Library({ target }: { target: MemoryTarget }) {
     setSelected((ids) => ids.includes(id) ? ids.filter((key) => key !== id) : [...ids, id]);
   }
 
+  function toggleGroup(entries: ProjectNote[]) {
+    const ids = new Set(entries.map((n) => n.revision));
+    setSelected((prev) => entries.every((n) => prev.includes(n.revision))
+      ? prev.filter((id) => !ids.has(id))
+      : [...new Set([...prev, ...ids])]);
+  }
+
   function revise(id: string, text?: string, omit?: string) {
     if (text !== undefined) setDrafts((prev) => ({ ...prev, [id]: text }));
     const remove = text === undefined ? id : omit;
@@ -180,7 +187,9 @@ function Library({ target }: { target: MemoryTarget }) {
       setStatus(lost ? lost + " selected notes changed or disappeared. Review them again." : "Scan complete. Your selections are up to date.");
       setInbox(data);
       setRemoving(false);
-      if (!inbox || (view !== "New" && data.available.some((n) => !n.dismissed && !pending.some((old) => old.revision === n.revision)))) switchList(initialView(data));
+      const had = new Set(pending.map((note) => note.revision));
+      const newArrival = data.available.some((n) => !n.dismissed && !had.has(n.revision));
+      if (!inbox || (view !== "New" && newArrival)) switchList(initialView(data));
     } catch (e) { setError(String(e)); }
     finally { setBusy(false); }
   }
@@ -262,7 +271,13 @@ function Library({ target }: { target: MemoryTarget }) {
             <div className="memory-browser">
               <div className="memory-list" key={view + group}>
                 {[...groups].map(([name, entries]) => <section key={name}>
-                  <div className="memory-group">{name} <span>{entries.length}</span></div>
+                  <div className="memory-group">
+                    <span>{name} · {entries.length}</span>
+                    {!isSaved && <button type="button" disabled={locked} onClick={() => toggleGroup(entries)}
+                      aria-label={(entries.every((n) => selected.includes(n.revision)) ? "Clear" : "Select") + " visible " + name + " notes"}>
+                      {entries.every((n) => selected.includes(n.revision)) ? "Clear" : "Select all"}
+                    </button>}
+                  </div>
                   {entries.map((n) => (
                     <div key={n.revision} className={"memory-row" + (n === current ? " current" : "")}>
                       {!isSaved && <input type="checkbox" disabled={locked} aria-label={"Select " + n.title}
@@ -322,6 +337,9 @@ interface PreviewProps {
 function Preview({ note, draft, saved, editing, setEditing, busy, onEdit }: PreviewProps) {
   const [changes, setChanges] = useState(false);
   const body = draft ?? note.body;
+  const header = body.match(/^---\n([\s\S]*?)\n---\n+/);
+  const description = header?.[1].match(/^description:\s*(.+)$/m)?.[1];
+  const [raw, setRaw] = useState(false);
   return <article className="memory-preview" aria-label="Preview">
     <div className="memory-actions">
       <h4>{note.title}</h4>
@@ -332,7 +350,11 @@ function Preview({ note, draft, saved, editing, setEditing, busy, onEdit }: Prev
         </Button>
       </>}
     </div>
-    {credentialHint(body) && <p className="memory-warning">Possible credential. Check this text before sharing.</p>}
+    {header && !changes && editing === undefined && <div className="memory-metadata">
+      <span>{raw ? "Full Markdown" : description || "Markdown metadata hidden"}</span>
+      <button type="button" onClick={() => setRaw(!raw)}>{raw ? "Read note" : "Show source"}</button>
+    </div>}
+    {(credentialHint(note.title) || credentialHint(body)) && <p className="memory-warning">Possible credential. Check this text before sharing.</p>}
     {editing !== undefined ? <>
       <textarea autoFocus value={editing} aria-label="Memory text" disabled={busy} onChange={(e) => setEditing(e.target.value)} />
       <div className="memory-actions">
@@ -345,6 +367,6 @@ function Preview({ note, draft, saved, editing, setEditing, busy, onEdit }: Prev
       <span className="hint">− Saved copy &nbsp; + Incoming note</span>
       <pre className="memory-diff">{note.changes?.split("\n").map((line, i) =>
         <span key={i} className={line.startsWith("+") ? "added" : line.startsWith("-") ? "removed" : ""}>{line}{"\n"}</span>)}</pre>
-    </> : <pre>{body}</pre>}
+    </> : <pre>{!raw && header ? body.slice(header[0].length) : body}</pre>}
   </article>;
 }

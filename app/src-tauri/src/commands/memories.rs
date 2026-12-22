@@ -38,10 +38,12 @@ pub(crate) async fn memory_inbox(
 ) -> Result<Inbox, String> {
     let (store, root) = resolve(&state, target).await?;
     tokio::task::spawn_blocking(move || {
-        let inbox = store
-            .memory_inbox(&root)
-            .map_err(|e| format!("Reading project memories: {e}"))?;
-        Ok(if preview { inbox } else { inbox.notification() })
+        if preview {
+            store.memory_inbox(&root)
+        } else {
+            store.memory_notification(&root)
+        }
+        .map_err(|e| format!("Reading project memories: {e}"))
     })
     .await
     .map_err(|e| format!("Scanning project memories: {e}"))?

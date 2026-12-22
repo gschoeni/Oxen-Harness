@@ -37,6 +37,7 @@ enum Action {
     Exit,
     Back,
     Toggle,
+    ToggleVisible,
     Review,
     Edit,
     Forget,
@@ -99,7 +100,7 @@ impl Picker {
             .filter(|n| {
                 (self.view != View::New || !n.dismissed)
                     && (query.is_empty()
-                        || [n.title.as_str(), &n.source, &n.body]
+                        || [n.title.as_str(), &n.source, self.body(n)]
                             .iter()
                             .any(|s| s.to_lowercase().contains(&query)))
             })
@@ -156,6 +157,7 @@ impl Picker {
                 self.reset(Mode::Browse);
                 Action::None
             }
+            Char('*') if browsing && self.view != View::Saved => Action::ToggleVisible,
             Char(' ') if can_choose && self.view != View::Saved => Action::Toggle,
             Char('e') if can_choose => Action::Edit,
             Char('d') if can_choose => {
@@ -171,6 +173,22 @@ impl Picker {
             Char('y') if !browsing => Action::Commit,
             _ => Action::None,
         }
+    }
+
+    fn toggle_visible(&mut self, visible: &[&str]) {
+        if visible
+            .iter()
+            .all(|&id| self.selected.iter().any(|key| key == id))
+        {
+            self.selected.retain(|id| !visible.contains(&id.as_str()));
+        } else {
+            for &id in visible {
+                if !self.selected.iter().any(|key| key == id) {
+                    self.selected.push(id.into());
+                }
+            }
+        }
+        self.advice.clear();
     }
 
     fn toggle(&mut self, n: &Note) {
@@ -194,6 +212,13 @@ impl Picker {
             if suggestion.kind == "duplicate" {
                 self.selected.retain(|id| Some(id) != other.as_ref());
             }
+            // Another suggestion may depend on either side of the merge.
+            self.advice.retain(|id, (_, related)| {
+                id != &n.revision
+                    && Some(id) != other.as_ref()
+                    && related.as_ref() != Some(&n.revision)
+                    && (other.is_none() || related != &other)
+            });
             self.message = "Draft updated. Check the text before importing.".into();
             self.diff = false;
             self.scroll = 0;
@@ -300,6 +325,10 @@ pub(super) async fn run(
                     picker.reset(Mode::Browse);
                 }
             }
+            Action::ToggleVisible => {
+                let visible: Vec<_> = rows.iter().map(|n| n.revision.as_str()).collect();
+                picker.toggle_visible(&visible);
+            }
             Action::Toggle => {
                 if let Some(n) = current {
                     picker.toggle(n);
@@ -312,8 +341,15 @@ pub(super) async fn run(
                     picker.reset(Mode::Review);
                 }
             }
+            Action::Edit | Action::Forget
+                if picker.view == View::Saved && !picker.selected.is_empty() =>
+            {
+                picker.message =
+                    "Review or clear selected imports before changing saved copies.".into();
+            }
             Action::Forget => {
                 if current.is_some() {
+                    picker.diff = false;
                     picker.mode = Mode::Forget;
                     picker.scroll = 0;
                 }
@@ -345,7 +381,13 @@ pub(super) async fn run(
             }
             Action::Analyze => match agent {
                 None => picker.message = "Open /memories in a chat to use its model.".into(),
-                Some(_) if picker.mode == Mode::Review => picker.reset(Mode::Consent),
+                Some(_) if picker.mode == Mode::Review => {
+                    if rows.len() > 12 {
+                        picker.message = "Choose up to 12 notes for model review.".into();
+                    } else {
+                        picker.reset(Mode::Consent)
+                    }
+                }
                 Some(agent) => {
                     screen::row(
                         &mut std::io::stdout(),
@@ -354,6 +396,7 @@ pub(super) async fn run(
                         "Reviewing selected copies…",
                         true,
                     )?;
+                    std::io::Write::flush(&mut std::io::stdout())?;
                     picker.analyze(agent, &rows).await;
                 }
             },

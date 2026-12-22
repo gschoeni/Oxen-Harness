@@ -137,6 +137,13 @@ impl HistoryStore {
         self.scan_sources(&workspace(root)?, &Sources::local()?)
     }
 
+    /// A focus check never computes line diffs or hands saved bodies to the renderer.
+    pub fn memory_notification(&self, root: &Path) -> Result<Inbox, HistoryError> {
+        let root = workspace(root)?;
+        let raw = Sources::local()?.scan(&root);
+        Ok(reconcile(&*self.lock()?, &root, raw)?.notification())
+    }
+
     pub fn review_memories(
         &self,
         root: &Path,
@@ -144,7 +151,7 @@ impl HistoryStore {
         seen: &[String],
         forget: &[String],
     ) -> Result<(), HistoryError> {
-        self.apply_sources(&workspace(root)?, &Sources::local()?, import, seen, forget)
+        self.review_copies(root, import, seen, forget, &HashMap::new())
     }
 
     /// The agent already holds a canonical workspace. Never read another
@@ -186,6 +193,7 @@ impl HistoryStore {
         )
     }
 
+    #[cfg(test)]
     fn apply_sources(
         &self,
         root: &str,

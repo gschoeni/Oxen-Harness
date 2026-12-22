@@ -26,7 +26,10 @@ fn payload(notes: &[ReviewNote]) -> Result<String, String> {
     }
     for (i, n) in notes.iter().enumerate() {
         if memory_sensitive(&n.title) || memory_sensitive(&n.body) {
-            return Err(format!("Possible credential in note {}. Remove it from the copy or deselect the note before sending.",i+1));
+            return Err(format!(
+                "Possible credential in note {}. Remove it from the copy or deselect the note before sending.",
+                i+1
+            ));
         }
     }
     let data =

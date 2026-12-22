@@ -395,11 +395,6 @@ async fn main() -> Result<()> {
         context_window,
         local_server,
     } = resolve_endpoint(&args, resume_meta.as_ref(), interactive, &ui).await;
-    if interactive && args.resume.is_none() {
-        if let Err(error) = commands::memories::run(&store, workspace.root(), true, None).await {
-            eprintln!("Memory onboarding unavailable ({error:#}). Try /memories again.");
-        }
-    }
     // A local session records itself as one, so a resume (here or in the
     // desktop) starts the local server instead of asking the hub.
     let session_mode = if local_server.is_some() {
@@ -531,6 +526,13 @@ async fn main() -> Result<()> {
     endpoint::set_fleet_session(&session);
     endpoint::install_fork_slot(&mut agent);
 
+    if interactive && args.resume.is_none() {
+        if let Err(error) =
+            commands::memories::run(&store, workspace.root(), true, Some(&agent)).await
+        {
+            eprintln!("Memory onboarding unavailable ({error:#}). Try /memories again.");
+        }
+    }
     // `-p/--print`: one turn, straight to stdout, then out — before the banner,
     // the store scans, and the exit review, none of which a script wants.
     if let Some(arg) = args.print.as_deref() {

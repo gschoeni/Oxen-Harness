@@ -188,3 +188,17 @@ it("warns before sharing a probable credential and keeps review local", async ()
   expect(screen.getByText("Ask model").closest("button")).toBeDisabled();
   expect(ipc.adviseMemories).not.toHaveBeenCalled();
 });
+
+it("selects a filtered group without adding its hidden sibling or clearing another group", async () => {
+  const other = { ...first, revision: "c", title: "Release", body: "Prepare the build" };
+  ipc.memoryInbox.mockResolvedValue({ ...inbox, available: [...inbox.available, other] });
+  render(<MemoriesPage />);
+  await userEvent.click(await screen.findByLabelText("Select Lint"));
+  await userEvent.type(screen.getByRole("searchbox"), "Compiler");
+  await userEvent.click(screen.getByRole("button", { name: "Select visible Claude notes" }));
+  expect(screen.getByText("1 selected outside this view")).toBeInTheDocument();
+  await userEvent.click(screen.getByText("Review selected (2)"));
+  expect(screen.getByText(first.body)).toBeInTheDocument();
+  expect(screen.getByText(second.body)).toBeInTheDocument();
+  expect(screen.queryByText("Prepare the build")).toBeNull();
+});

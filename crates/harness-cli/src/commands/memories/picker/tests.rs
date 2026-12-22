@@ -44,3 +44,16 @@ fn preview_scroll_is_bounded_and_never_prints_control_codes() {
     assert!(text.trim_start().starts_with("hello[2J"));
     assert!(!text.contains('\n'));
 }
+
+#[test]
+fn bulk_selection_affects_only_visible_notes() {
+    let mut picker = Picker::new(View::New);
+    picker.selected.push("hidden".into());
+    assert_eq!(picker.press(Char('*')), Action::ToggleVisible);
+    picker.toggle_visible(&["a", "b"]);
+    assert_eq!(picker.selected, ["hidden", "a", "b"]);
+    picker.toggle_visible(&["a", "b"]);
+    assert_eq!(picker.selected, ["hidden"]);
+    picker.view = View::Saved;
+    assert_eq!(picker.press(Char('*')), Action::None);
+}
