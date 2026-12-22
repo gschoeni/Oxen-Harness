@@ -1,8 +1,9 @@
-import { BookOpen, RefreshCw, Search } from "lucide-react";
+import { BookOpen, RefreshCw, Search, Pencil, Check } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "../../components/ui";
-import { memoryInbox, reviewMemories, type MemoryInbox, type MemoryTarget } from "../../lib/ipc";
+import { memoryInbox, reviewMemories, type MemoryInbox, type MemoryTarget, type ProjectNote } from "../../lib/ipc";
 import { useActiveProject, useStore } from "../../lib/store";
+import { credentialHint, MemoryReview } from "./MemoryReview";
 import "./memories.css";
 
 function useTarget() {
@@ -81,129 +82,269 @@ function ProjectNotice({ target, open }: { target: MemoryTarget; open: () => voi
 export function MemoriesPage() {
   const target = useTarget();
   if (!target) return <p className="hint">Open a project to review memories.</p>;
-  return <Library key={target.workspace} target={target} />;
+  return <Library key={JSON.stringify(target)} target={target} />;
+}
+
+type View = "New" | "All" | "Saved" | "Used";
+type Group = "Source" | "Topic";
+
+function topic(note: ProjectNote) {
+  const hint = note.title + " " + (note.body.slice(0, 500).match(/^description: (.+)/m)?.[1] ?? "");
+  if (/test|lint|check|debug|coverage|quality/i.test(hint)) return "Testing";
+  if (/deploy|release|build|install|setup|config|infra/i.test(hint)) return "Build & deploy";
+  if (/prefer|style|feedback|convention|workflow|communication/i.test(hint)) return "Preferences";
+  if (/design|frontend|theme|layout|component|interface/i.test(hint)) return "Design";
+  if (/schema|data|api|server|storage|database/i.test(hint)) return "Data & services";
+  return "Project context";
 }
 
 function Library({ target }: { target: MemoryTarget }) {
+  const focus = useStore((s) => s.memoryFocus);
   const [inbox, setInbox] = useState<MemoryInbox>();
-  const [refresh, setRefresh] = useState(0);
-  const [saved, setSaved] = useState(false);
+  const [view, setView] = useState<View>("New");
+  const [group, setGroup] = useState<Group>("Source");
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<string[]>([]);
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [preview, setPreview] = useState("");
-  const [removing, setRemoving] = useState("");
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
+  const [review, setReview] = useState(false);
+  const [editing, setEditing] = useState<string>();
+  const [removing, setRemoving] = useState(false);
 
   useEffect(() => {
     let active = true;
-    setInbox(undefined);
-    setSelected([]);
-    setRemoving("");
-    setPreview("");
-    setError("");
     memoryInbox(target, true).then((data) => {
       if (!active) return;
       setInbox(data);
-      setSaved(!data.available.length && data.saved.length > 0);
+      setView(focus.length ? "Used" : initialView(data));
     }).catch((e) => { if (active) setError(String(e)); });
     return () => { active = false; };
-  }, [target, refresh]);
+  }, [target, focus]);
 
   const available = inbox?.available ?? [];
-  const notes = saved ? inbox?.saved ?? [] : available;
+  const saved = inbox?.saved ?? [];
+  const pending = available.filter((n) => !n.dismissed);
+  const used = saved.filter((n) => focus.includes(n.revision));
+  const lists = { New: pending, All: available, Saved: saved, Used: used };
+  const isSaved = view === "Saved" || view === "Used";
   const search = query.trim().toLowerCase();
-  const filtered = useMemo(() => !search ? notes : notes.filter((n) =>
-    [n.title, n.source, n.body].some((s) => s.toLowerCase().includes(search)),
-  ), [notes, search]);
-  const current = filtered.find((n) => n.revision === preview) ?? filtered[0];
-  function switchList(viewSaved: boolean) {
-    setSaved(viewSaved);
-    setPreview("");
-    setQuery("");
-    setRemoving("");
+  const groups = new Map<string, ProjectNote[]>();
+  const visible: ProjectNote[] = [];
+  for (const note of lists[view]) {
+    const key = group === "Source" ? note.source : topic(note);
+    if (search && ![note.title, note.source, key, drafts[note.revision] ?? note.body].some((s) => s.toLowerCase().includes(search))) continue;
+    const groupNotes = groups.get(key) ?? [];
+    groupNotes.push(note);
+    groups.set(key, groupNotes);
+    visible.push(note);
   }
-  async function save(forget?: string) {
+  const current = visible.find((n) => n.revision === preview) ?? visible[0];
+  const chosen = available.filter((n) => selected.includes(n.revision)).map((n) => ({ ...n, body: drafts[n.revision] ?? n.body }));
+  const hidden = selected.filter((id) => !visible.some((n) => n.revision === id)).length;
+  const locked = busy || editing !== undefined;
+
+  function switchList(next: View) {
+    setView(next);
+    setQuery("");
+    setPreview("");
+    setRemoving(false);
+  }
+
+  function toggle(id: string) {
+    setSelected((ids) => ids.includes(id) ? ids.filter((key) => key !== id) : [...ids, id]);
+  }
+
+  function revise(id: string, text?: string, omit?: string) {
+    if (text !== undefined) setDrafts((prev) => ({ ...prev, [id]: text }));
+    const remove = text === undefined ? id : omit;
+    const next = selected.filter((key) => key !== remove);
+    if (text !== undefined && !next.includes(id)) next.push(id);
+    setSelected(next);
+    if (!next.length) setReview(false);
+  }
+
+  async function rescan() {
     setBusy(true);
     setError("");
+    setStatus("");
     try {
-      const pending = available.filter((n) => !n.dismissed).map((n) => n.revision);
-      await reviewMemories(target, forget ? [] : selected, forget ? [] : pending, forget ? [forget] : []);
-      setStatus(forget ? "Forgot the saved copy. The original is unchanged." :
-        `Imported ${selected.length}. Relevant notes are available on your next turn.`);
-      setQuery("");
-      setRefresh((n) => n + 1);
+      const data = await memoryInbox(target, true);
+      const valid = new Set(data.available.map((n) => n.revision));
+      const remaining = selected.filter((id) => valid.has(id));
+      setSelected(remaining);
+      setDrafts((prev) => Object.fromEntries(Object.entries(prev).filter(([id]) => valid.has(id))));
+      const lost = selected.length - remaining.length;
+      setStatus(lost ? lost + " selected notes changed or disappeared. Review them again." : "Scan complete. Your selections are up to date.");
+      setInbox(data);
+      setRemoving(false);
+      if (!inbox || (view !== "New" && data.available.some((n) => !n.dismissed && !pending.some((old) => old.revision === n.revision)))) switchList(initialView(data));
     } catch (e) { setError(String(e)); }
     finally { setBusy(false); }
   }
+
+  async function save(action: "import" | "edit" | "forget") {
+    setBusy(true);
+    setError("");
+    setStatus("");
+    try {
+      const importing = action === "import";
+      const changes = importing ? Object.fromEntries(Object.entries(drafts).filter(([id]) => selected.includes(id))) :
+        action === "edit" && editing !== undefined ? { [current.revision]: editing } : {};
+      await reviewMemories(target, importing ? selected : [], importing ? pending.map((n) => n.revision) : [],
+        action === "forget" ? [current.revision] : [], changes);
+      setStatus(importing ? "Imported " + selected.length + ". Relevant copies are available on your next turn." :
+        action === "edit" ? "Saved this copy. The original is unchanged." : "Forgot this copy. The original is unchanged.");
+      setReview(false);
+      setEditing(undefined);
+      setRemoving(false);
+      if (importing) {
+        setSelected([]);
+        setDrafts({});
+      }
+      setInbox(undefined);
+      const data = await memoryInbox(target, true);
+      setInbox(data);
+      switchList("Saved");
+      if (!importing) {
+        const valid = new Set(data.available.map((n) => n.revision));
+        setSelected((prev) => prev.filter((id) => valid.has(id)));
+      }
+    } catch (e) { setError(String(e)); }
+    finally { setBusy(false); }
+  }
+
   return (
     <div className="settings-page memory-page">
       <section className="settings-section">
         <div className="memory-actions">
           <h3 className="settings-heading">{target.workspace}</h3>
-          <Button size="sm" disabled={busy} onClick={() => { setStatus(""); setRefresh((n) => n + 1); }}>
+          {!review && <Button size="sm" disabled={locked} onClick={() => void rescan()}>
             <RefreshCw size={14} aria-hidden="true" /> Rescan
-          </Button>
+          </Button>}
         </div>
-        <p className="settings-blurb">
-          Claude notes are project-specific. Codex notes may span projects. Check for secrets before importing. Your model can receive excerpts from selected notes.
-        </p>
+        {!review && <p className="settings-blurb">
+          Claude notes belong to this project. Codex notes can span projects. Your model can receive excerpts from saved copies.
+        </p>}
         {status && <p role="status">{status}</p>}
         {error && <p role="alert">{error}</p>}
         {inbox?.warnings.map((warning, i) => <p key={i} role="alert">{warning}</p>)}
       </section>
-      {!inbox ? !error && <p className="hint">Looking for memories…</p> : <>
-        <div className="memory-actions">
-          <Button size="sm" aria-pressed={!saved} onClick={() => switchList(false)}>Available ({available.length})</Button>
-          <Button size="sm" aria-pressed={saved} onClick={() => switchList(true)}>Saved ({inbox.saved.length})</Button>
-          <label className="memory-filter">
-            <Search size={15} aria-hidden="true" />
-            <input type="search" aria-label="Search memories" placeholder="Search memories" value={query}
-              onChange={(e) => { setQuery(e.target.value); setRemoving(""); }} />
-          </label>
-        </div>
-        {notes.length === 0 ? (
-          <p className="settings-blurb">{saved ? "No notes saved in this project." :
-            "No memories to review. Oxen looks for Claude project memory files and the Codex memory summary and task groups on this computer."}</p>
-        ) : !current ? <p className="hint">No matching memories.</p> :
-          <div className="memory-browser">
-            <div className="memory-list">
-              {filtered.map((n) => (
-                <div key={n.revision} className={n === current ? "current" : ""}>
-                  {!saved && <input type="checkbox" disabled={busy} aria-label={`Select ${n.title}`}
-                    checked={selected.includes(n.revision)} onChange={() => {
-                      setPreview(n.revision);
-                      setSelected((ids) => ids.includes(n.revision)
-                        ? ids.filter((id) => id !== n.revision) : [...ids, n.revision]);
-                    }} />}
-                  <button aria-pressed={n === current} onClick={() => { setPreview(n.revision); setRemoving(""); }}>
-                    <span>{n.source}{n.update && " · Updated"}{n.dismissed && " · Skipped"}</span>
-                    <strong>{n.title}</strong>
-                  </button>
-                </div>
-              ))}
+      {!inbox ? !error && <p className="hint">Looking for memories…</p> :
+        review ? <MemoryReview target={target} notes={chosen} busy={busy} back={() => { setReview(false); setError(""); }}
+          change={revise} save={() => void save("import")} /> :
+        <>
+          <div className="memory-actions">
+            <div className="memory-tabs">
+              {(["New", "All", "Saved", "Used"] as View[]).map((name) =>
+                (name !== "Used" || !!focus.length) && <button type="button" key={name} disabled={locked}
+                  aria-pressed={view === name} onClick={() => switchList(name)}>{name} ({lists[name].length})</button>)}
             </div>
-            <article className="memory-preview" key={current.revision} aria-label="Preview">
-              <h4>{current.title}</h4>
-              <pre>{current.body}</pre>
-            </article>
+            <select aria-label="Group by" value={group} disabled={locked} onChange={(e) => setGroup(e.target.value as Group)}>
+              <option value="Source">By source</option><option value="Topic">By topic</option>
+            </select>
+            <label className="memory-filter">
+              <Search size={15} aria-hidden="true" />
+              <input type="search" aria-label="Search memories" placeholder="Search memories" value={query} disabled={locked}
+                onChange={(e) => { setQuery(e.target.value); setRemoving(false); }} />
+            </label>
           </div>
-        }
-        <div className="memory-actions">
-          {saved ? current && (removing === current.revision ? <>
-            <span>Remove this copy from the project?</span>
-            <Button size="sm" disabled={busy} onClick={() => setRemoving("")}>Cancel</Button>
-            <Button variant="danger" disabled={busy} onClick={() => void save(current.revision)}>Confirm removal</Button>
-          </> : <Button disabled={busy} onClick={() => setRemoving(current.revision)}>Forget</Button>) :
-            <>
-              <span className="hint">Unselected notes stay available without reminders.</span>
-              <Button variant="primary" disabled={!selected.length || busy} onClick={() => void save()}>
-                Import selected ({selected.length})
+          {view === "Used" && used.length < focus.length && <p className="hint">Some copies have changed or were forgotten since this reply.</p>}
+          {!current ? <div className="memory-empty">
+            <BookOpen size={25} aria-hidden="true" />
+            <strong>{search ? "No matching memories" : view === "New" ? "You’re caught up" : view === "All" ? "No notes to import" : "No saved copies here"}</strong>
+            {search ? <Button size="sm" onClick={() => setQuery("")}>Clear search</Button> :
+              view === "New" && available.length > 0 ? <Button size="sm" onClick={() => switchList("All")}>View skipped notes</Button> :
+              <span className="hint">Rescan after adding local Claude project notes or Codex memories.</span>}
+          </div> :
+            <div className="memory-browser">
+              <div className="memory-list" key={view + group}>
+                {[...groups].map(([name, entries]) => <section key={name}>
+                  <div className="memory-group">{name} <span>{entries.length}</span></div>
+                  {entries.map((n) => (
+                    <div key={n.revision} className={"memory-row" + (n === current ? " current" : "")}>
+                      {!isSaved && <input type="checkbox" disabled={locked} aria-label={"Select " + n.title}
+                        checked={selected.includes(n.revision)} onChange={() => {
+                          setPreview(n.revision);
+                          toggle(n.revision);
+                        }} />}
+                      <button aria-pressed={n === current} disabled={locked} onClick={() => { setPreview(n.revision); setRemoving(false); }}>
+                        <strong>{n.title}</strong>
+                        <span>{group === "Source" ? topic(n) : n.source}{n.update && " · Updated"}{n.dismissed && " · Skipped"}
+                          {drafts[n.revision] && " · Edited"}</span>
+                      </button>
+                    </div>
+                  ))}
+                </section>)}
+              </div>
+              <Preview key={current.revision} note={current} draft={drafts[current.revision]} saved={isSaved}
+                busy={busy} editing={editing} setEditing={setEditing} onEdit={() => {
+                  if (isSaved) void save("edit");
+                  else { revise(current.revision, editing); setEditing(undefined); }
+                }} />
+            </div>}
+          <div className="memory-actions">
+            {isSaved && current && (removing ? <>
+              <span>Remove this saved copy?</span>
+              <Button size="sm" disabled={locked} onClick={() => setRemoving(false)}>Cancel</Button>
+              <Button variant="danger" disabled={locked} onClick={() => void save("forget")}>Confirm removal</Button>
+            </> : <Button variant="ghost" disabled={locked} onClick={() => setRemoving(true)}>Forget</Button>)}
+            {!removing && (selected.length > 0 || !isSaved) && <>
+              <span className="hint">{hidden ? hidden + " selected outside this view" :
+                selected.length ? "Check your copies before importing." : "Choose the notes you want to bring over."}</span>
+              <Button variant="primary" disabled={!selected.length || locked} onClick={() => { setStatus(""); setReview(true); }}>
+                Review selected ({selected.length})
               </Button>
             </>}
-        </div>
-      </>}
+          </div>
+        </>}
     </div>
   );
+}
+
+function initialView(data: MemoryInbox): View {
+  if (data.available.some((n) => !n.dismissed)) return "New";
+  return data.saved.length ? "Saved" : "All";
+}
+
+interface PreviewProps {
+  note: ProjectNote;
+  draft?: string;
+  saved: boolean;
+  busy: boolean;
+  editing?: string;
+  setEditing: (text?: string) => void;
+  onEdit: () => void;
+}
+
+function Preview({ note, draft, saved, editing, setEditing, busy, onEdit }: PreviewProps) {
+  const [changes, setChanges] = useState(false);
+  const body = draft ?? note.body;
+  return <article className="memory-preview" aria-label="Preview">
+    <div className="memory-actions">
+      <h4>{note.title}</h4>
+      {editing === undefined && <>
+        {note.changes && !draft && <Button size="sm" aria-pressed={changes} onClick={() => setChanges(!changes)}>{changes ? "Full note" : "Changes"}</Button>}
+        <Button size="sm" variant="ghost" disabled={busy} onClick={() => { setChanges(false); setEditing(body); }}>
+          <Pencil size={13} aria-hidden="true" /> Edit copy
+        </Button>
+      </>}
+    </div>
+    {credentialHint(body) && <p className="memory-warning">Possible credential. Check this text before sharing.</p>}
+    {editing !== undefined ? <>
+      <textarea autoFocus value={editing} aria-label="Memory text" disabled={busy} onChange={(e) => setEditing(e.target.value)} />
+      <div className="memory-actions">
+        <Button size="sm" disabled={busy} onClick={() => setEditing()}>Cancel</Button>
+        <Button size="sm" variant="primary" disabled={!editing.trim() || busy} onClick={onEdit}>
+          <Check size={14} aria-hidden="true" />{saved ? "Save copy" : "Keep draft"}
+        </Button>
+      </div>
+    </> : changes ? <>
+      <span className="hint">− Saved copy &nbsp; + Incoming note</span>
+      <pre className="memory-diff">{note.changes?.split("\n").map((line, i) =>
+        <span key={i} className={line.startsWith("+") ? "added" : line.startsWith("-") ? "removed" : ""}>{line}{"\n"}</span>)}</pre>
+    </> : <pre>{body}</pre>}
+  </article>;
 }

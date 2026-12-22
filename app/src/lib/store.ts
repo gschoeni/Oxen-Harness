@@ -695,6 +695,8 @@ interface AppState {
   settingsOpen: boolean;
   /** Which subpage the full-screen Settings surface shows when open. */
   settingsPage: SettingsPage;
+  memoryFocus: string[];
+  ingestMemoriesUsed: (e: { session: string; revisions: string[] }) => void;
   /** The transcript inspector drawer. `review` is set when opened from the
    *  dataset builder (carries the queue of chats to page through); null =
    *  plain inspection (e.g. the chat's </> button). Absent = drawer closed. */
@@ -1012,7 +1014,7 @@ interface AppState {
   setDockCollapsed: (side: string, collapsed: boolean) => void;
   setSettingsOpen: (open: boolean) => void;
   /** Open the Settings surface, optionally jumping straight to a subpage. */
-  openSettings: (page?: SettingsPage) => void;
+  openSettings: (page?: SettingsPage, memoryFocus?: string[]) => void;
   /** Switch the active Settings subpage (the surface stays open). */
   setSettingsPage: (page: SettingsPage) => void;
   /** Open the inspector drawer to read one chat's raw transcript. */
@@ -1614,6 +1616,7 @@ export const useStore = create<AppState>((rawSet, get) => {
     dockCollapsed: loadDockLayout().collapsed,
     settingsOpen: false,
     settingsPage: "connection",
+    memoryFocus: [],
     inspector: null,
     question: null,
     approvals: {},
@@ -2609,6 +2612,14 @@ export const useStore = create<AppState>((rawSet, get) => {
         },
       })),
 
+    ingestMemoriesUsed: ({ session, revisions }) =>
+      set((s) => {
+        if (!s.threads[session] || !revisions.length) return {};
+        const label = `Used ${revisions.length} project ${revisions.length === 1 ? "memory" : "memories"}`;
+        const items = appendNotice(s.threads[session], label, undefined, revisions);
+        return { threads: { ...s.threads, [session]: items } };
+      }),
+
     ingestCompacted: (e) =>
       set((s) => {
         if (s.threads[e.session] === undefined) return {};
@@ -3066,10 +3077,10 @@ export const useStore = create<AppState>((rawSet, get) => {
         return { snippets: { ...s.snippets, [id]: staged } };
       }),
 
-    setSettingsOpen: (settingsOpen) => set({ settingsOpen }),
-    openSettings: (page) =>
-      set(page ? { settingsOpen: true, settingsPage: page } : { settingsOpen: true }),
-    setSettingsPage: (settingsPage) => set({ settingsPage }),
+    setSettingsOpen: (settingsOpen) => set({ settingsOpen, memoryFocus: [] }),
+    openSettings: (page, memoryFocus = []) =>
+      set(page ? { settingsOpen: true, settingsPage: page, memoryFocus } : { settingsOpen: true, memoryFocus }),
+    setSettingsPage: (settingsPage) => set({ settingsPage, memoryFocus: [] }),
 
     openInspector: (sessionId) =>
       set({ inspector: { sessionId, review: null }, inspectorLive: false }),

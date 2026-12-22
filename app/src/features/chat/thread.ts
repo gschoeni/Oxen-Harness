@@ -84,7 +84,7 @@ export type Item =
     }
   // A quiet system line (a compaction, a refused command). A model-call
   // failure carries its structured `error` so the line can open a detail view.
-  | { id: string; kind: "notice"; text: string; error?: ModelErrorDetail }
+  | { id: string; kind: "notice"; text: string; error?: ModelErrorDetail; memories?: string[] }
   // An inline API-key entry card, shown in place of a reply when a turn failed
   // authentication (a 401). It carries the failed prompt so the turn can be
   // retried once a key is saved.
@@ -417,8 +417,8 @@ export function lastUserText(messages: ChatMessage[]): string {
 /** Add a centered notice line (e.g. a context-compaction note). Inserts it
  *  before a trailing empty in-flight assistant bubble so the continued reply
  *  still streams below it. */
-export function appendNotice(prev: Item[], text: string, error?: ModelErrorDetail): Item[] {
-  const notice: Item = error ? { id: uid(), kind: "notice", text, error } : { id: uid(), kind: "notice", text };
+export function appendNotice(prev: Item[], text: string, error?: ModelErrorDetail, memories?: string[]): Item[] {
+  const notice: Item = { id: uid(), kind: "notice", text, ...(error && { error }), ...(memories && { memories }) };
   const last = prev[prev.length - 1];
   if (last && last.kind === "assistant" && last.streaming) {
     if (last.text === "") return capThread([...prev.slice(0, -1), notice, last]);

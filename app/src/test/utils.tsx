@@ -66,6 +66,7 @@ export function resetAll() {
     editorWrap: false,
     settingsOpen: false,
     settingsPage: "connection",
+    memoryFocus: [],
     question: null,
     approvals: {},
   });

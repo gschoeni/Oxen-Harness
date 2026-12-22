@@ -7,6 +7,7 @@ vi.mock("../../lib/ipc", () => import("../../test/ipcMock"));
 import * as ipc from "../../test/ipcMock";
 import { resetAll } from "../../test/utils";
 import { useStore } from "../../lib/store";
+import { ThreadItem } from "../chat/ThreadItem";
 import { MemoriesPage, MemoryNotice } from "./MemoriesPage";
 
 const first = { title: "Compiler", body: "Use <b>fast</b> builds", source: "Claude", revision: "a", update: false, dismissed: false };
@@ -42,18 +43,23 @@ it("previews literal text, keeps selection through search and imports exactly th
   render(<MemoriesPage />);
   expect(await screen.findByText(first.body)).toBeInTheDocument();
   expect(ipc.memoryInbox).toHaveBeenCalledWith(target, true);
-  expect(screen.getByRole("button", { name: /Import selected/ })).toBeDisabled();
+  expect(screen.getByRole("button", { name: /Review selected/ })).toBeDisabled();
   await userEvent.click(screen.getByRole("checkbox", { name: "Select Compiler" }));
   await userEvent.type(screen.getByRole("searchbox"), "lint");
   expect(screen.getByText(second.body)).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: /Review selected/ }));
+  expect(ipc.reviewMemories).not.toHaveBeenCalled();
+  expect(screen.getByText(first.body)).toBeInTheDocument();
+  expect(screen.queryByText(second.body)).toBeNull();
   await userEvent.click(screen.getByRole("button", { name: /Import selected/ }));
-  expect(ipc.reviewMemories).toHaveBeenCalledWith(target, ["a"], ["a", "b"], []);
+  expect(ipc.reviewMemories).toHaveBeenCalledWith(target, ["a"], ["a", "b"], [], {});
 });
 
 it("shows a stale review error and never changes the selected version silently", async () => {
   ipc.reviewMemories.mockRejectedValueOnce("Refresh and review again");
   render(<MemoriesPage />);
   await userEvent.click(await screen.findByRole("checkbox", { name: "Select Lint" }));
+  await userEvent.click(screen.getByRole("button", { name: /Review selected/ }));
   await userEvent.click(screen.getByRole("button", { name: /Import selected/ }));
   expect(await screen.findByRole("alert")).toHaveTextContent("Refresh and review again");
   expect(ipc.reviewMemories).toHaveBeenCalledTimes(1);
@@ -65,7 +71,7 @@ it("removes a saved copy only after confirmation", async () => {
   await userEvent.click(await screen.findByRole("button", { name: "Forget" }));
   expect(ipc.reviewMemories).not.toHaveBeenCalled();
   await userEvent.click(screen.getByRole("button", { name: "Confirm removal" }));
-  expect(ipc.reviewMemories).toHaveBeenCalledWith(target, [], [], ["a"]);
+  expect(ipc.reviewMemories).toHaveBeenCalledWith(target, [], [], ["a"], {});
 });
 
 it("keeps late previews from the previous project out of the new one", async () => {
@@ -95,4 +101,90 @@ it("keeps a failed dismissal visible so a successful scan cannot disguise it", a
   await userEvent.click(await screen.findByRole("button", { name: "Skip these" }));
   expect(screen.getByRole("alert")).toHaveTextContent("Could not save these versions");
   expect(screen.getByText("Review memories")).toBeEnabled();
+});
+
+it("opens only pending versions, shows changes and preserves selections across a rescan", async () => {
+  const changed = { ...second, changes: "-Old runner\n+New runner" };
+  ipc.memoryInbox.mockResolvedValue({ ...inbox, available: [changed, { ...first, dismissed: true }] });
+  render(<MemoriesPage />);
+  expect(await screen.findByText("New (1)")).toBeInTheDocument();
+  expect(screen.queryByText("Compiler")).toBeNull();
+  await userEvent.click(screen.getByText("Changes"));
+  expect(screen.getByText("+New runner")).toBeInTheDocument();
+  await userEvent.click(screen.getByLabelText("Select Lint"));
+  await userEvent.click(screen.getByRole("button", {name: /Rescan/}));
+  expect(await screen.findByLabelText("Select Lint")).toBeChecked();
+  expect(ipc.memoryInbox).toHaveBeenCalledTimes(2);
+  ipc.memoryInbox.mockResolvedValue({ ...inbox, available: [{ ...second, revision:"next" }] });
+  await userEvent.click(screen.getByRole("button", {name:/Rescan/}));
+  await waitFor(() => expect(screen.getByLabelText("Select Lint")).not.toBeChecked());
+  expect(screen.getByRole("status")).toHaveTextContent("changed");
+});
+
+it("edits a copy and sends the exact draft only after explicit model consent", async () => {
+  ipc.memoryDestination.mockResolvedValue("primary · test.local");
+  ipc.adviseMemories.mockResolvedValue([{note:1, kind:"outdated",reason:"Old command",replacement:"Run nextest"}]);
+  render(<MemoriesPage />);
+  await userEvent.click(await screen.findByText("Edit copy"));
+  const edit=screen.getByLabelText("Memory text");
+  await userEvent.clear(edit);
+  await userEvent.type(edit,"Edited locally");
+  await userEvent.click(screen.getByText("Keep draft"));
+  await userEvent.click(screen.getByRole("button",{name:/Review selected/}));
+  await userEvent.click(screen.getByText("Ask model"));
+  expect(await screen.findByText(/primary · test.local/)).toBeInTheDocument();
+  expect(ipc.adviseMemories).not.toHaveBeenCalled();
+  await userEvent.click(screen.getByText("Send for review"));
+  expect(await screen.findByText("Old command")).toBeInTheDocument();
+  expect(ipc.adviseMemories).toHaveBeenCalledWith(target,"primary · test.local",[{title:"Compiler",body:"Edited locally"}]);
+  await userEvent.click(screen.getByText("Use suggestion"));
+  expect(ipc.reviewMemories).not.toHaveBeenCalled();
+  await userEvent.click(screen.getByRole("button",{name:/Import selected/}));
+  expect(ipc.reviewMemories).toHaveBeenCalledWith(target,["a"],["a","b"],[],{a:"Run nextest"});
+});
+
+it("opens just the recalled copies from the chat and lets the user correct one",async()=>{
+  ipc.memoryInbox.mockResolvedValue({...inbox,saved:[first,second],available:[]});
+  useStore.setState({threads:{[target.session]:[]}});
+  useStore.getState().ingestMemoriesUsed({session:target.session,revisions:["b"]});
+  const item=useStore.getState().threads[target.session][0];
+  render(<ThreadItem item={item} />);
+  await userEvent.click(screen.getByText("Used 1 project memory"));
+  expect(useStore.getState().settingsPage).toBe("memories");
+  render(<MemoriesPage/>);
+  expect(await screen.findByText("Strict checks")).toBeInTheDocument();
+  expect(screen.queryByText(first.body)).toBeNull();
+  await userEvent.click(screen.getByText("Edit copy"));
+  await userEvent.type(screen.getByLabelText("Memory text")," only");
+  await userEvent.click(screen.getByText("Save copy"));
+  expect(ipc.reviewMemories).toHaveBeenCalledWith(target,[],[],[],{b:"Strict checks only"});
+});
+
+it("only merges the proposed pair when requested, without importing other drafts", async () => {
+  ipc.memoryDestination.mockResolvedValue("reviewer");
+  ipc.adviseMemories.mockResolvedValue([
+    { note: 1, related: 2, kind: "duplicate", reason: "Shared command", replacement: "Combined guidance" },
+  ]);
+  render(<MemoriesPage />);
+  await userEvent.click(await screen.findByLabelText("Select Compiler"));
+  await userEvent.click(screen.getByLabelText("Select Lint"));
+  await userEvent.click(screen.getByText("Review selected (2)"));
+  await userEvent.click(screen.getByText("Ask model"));
+  await userEvent.click(await screen.findByText("Send for review"));
+  expect(await screen.findByText("Shared command")).toBeInTheDocument();
+  expect(screen.getByText("Import selected (2)")).toBeEnabled();
+  await userEvent.click(screen.getByText("Merge drafts"));
+  expect(ipc.reviewMemories).not.toHaveBeenCalled();
+  expect(screen.queryByText(second.body)).toBeNull();
+  await userEvent.click(screen.getByText("Import selected (1)"));
+  expect(ipc.reviewMemories).toHaveBeenCalledWith(target, ["a"], ["a", "b"], [], { a: "Combined guidance" });
+});
+
+it("warns before sharing a probable credential and keeps review local", async () => {
+  ipc.memoryInbox.mockResolvedValue({ ...inbox, available: [{ ...first, body: "API_KEY=fixture_only" }] });
+  render(<MemoriesPage />);
+  await userEvent.click(await screen.findByLabelText("Select Compiler"));
+  await userEvent.click(screen.getByText("Review selected (1)"));
+  expect(screen.getByText("Ask model").closest("button")).toBeDisabled();
+  expect(ipc.adviseMemories).not.toHaveBeenCalled();
 });

@@ -253,6 +253,9 @@ export const loadFeatureFlags = vi.fn(async () => ({
 }));
 export const saveUiState = vi.fn(async (_state: Record<string, unknown>) => {});
 export const memoryInbox = vi.fn<typeof import("../lib/ipc").memoryInbox>().mockResolvedValue({ available: [], saved: [], warnings: [] });
+export const memoryDestination = vi.fn<typeof import("../lib/ipc").memoryDestination>();
+export const adviseMemories = vi.fn<typeof import("../lib/ipc").adviseMemories>();
+export const onMemoriesUsed = listener("memoriesUsed");
 export const reviewMemories = vi.fn<typeof import("../lib/ipc").reviewMemories>();
 export const sessionInfo = vi.fn(async () => sampleSession);
 export const listSessions = vi.fn(async () => []);
@@ -702,6 +705,8 @@ export function resetIpc() {
   followUpAgent.mockReset().mockResolvedValue("done");
   for (const k of Object.keys(handlers)) delete handlers[k];
   memoryInbox.mockReset().mockResolvedValue({ available: [], saved: [], warnings: [] });
+  memoryDestination.mockReset();
+  adviseMemories.mockReset();
   reviewMemories.mockReset().mockResolvedValue(undefined);
   sessionInfo.mockReset().mockResolvedValue(sampleSession);
   listSessions.mockReset().mockResolvedValue([]);
@@ -925,6 +930,7 @@ export function resetIpc() {
     tokens_used: 4200,
   });
   [
+    onMemoriesUsed,
     onToken,
     onTool,
     onCompression,

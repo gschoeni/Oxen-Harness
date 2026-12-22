@@ -1,5 +1,6 @@
 import { memo } from "react";
-import { GraduationCap } from "lucide-react";
+import { useStore } from "../../lib/store";
+import { BookOpen, GraduationCap } from "lucide-react";
 import { splitSkillBlock } from "../../lib/skillCommand";
 import { Markdown } from "../../components/ui/Markdown";
 import { useThrottled } from "../../lib/useThrottled";
@@ -34,7 +35,14 @@ export const ThreadItem = memo(function ThreadItem({ item }: { item: Item }) {
   }
 
   if (item.kind === "notice") {
-    // A failed model call opens into its detail view; other notes stay inert.
+    if (item.memories) return (
+      <div className="msg notice">
+        <button className="memory-used" title="Inspect, correct or forget these copies"
+          onClick={() => useStore.getState().openSettings("memories", item.memories)}>
+          <BookOpen size={13} aria-hidden="true" /> {item.text}
+        </button>
+      </div>
+    );
     if (item.error) return <ModelErrorNotice text={item.text} error={item.error} />;
     return <div className="msg notice">{item.text}</div>;
   }

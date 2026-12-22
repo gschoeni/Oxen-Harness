@@ -173,13 +173,27 @@ export type ProjectNote = {
   body: string;
   update: boolean;
   dismissed: boolean;
+  changes?: string | null;
 };
 export type MemoryInbox = { available: ProjectNote[]; saved: ProjectNote[]; warnings: string[] };
 
 export const memoryInbox = (target: MemoryTarget, preview: boolean) =>
   invoke<MemoryInbox>("memory_inbox", { target, preview });
-export const reviewMemories = (target: MemoryTarget, selected: string[], seen: string[], forget: string[]) =>
-  invoke<void>("review_memories", { target, selected, seen, forget });
+export const reviewMemories = (target: MemoryTarget, selected: string[], seen: string[], forget: string[], edits: Record<string,string> = {}) =>
+  invoke<void>("review_memories", { target, selected, seen, forget, edits });
+
+export type MemoryAdvice = {
+  note: number;
+  kind: string;
+  reason: string;
+  related?: number | null;
+  replacement?: string | null;
+};
+export const memoryDestination = (target: MemoryTarget) => invoke<string>("memory_destination", { target });
+export const adviseMemories = (target: MemoryTarget, destination: string, notes: Pick<ProjectNote, "title" | "body">[]) =>
+  invoke<MemoryAdvice[]>("advise_memories", { target, destination, notes });
+export const onMemoriesUsed = (handler: (e: { session: string; revisions: string[] }) => void) =>
+  listen<{ session: string; revisions: string[] }>("agent://memories-used", (e) => handler(e.payload));
 
 // ---- skills (reusable SKILL.md instructions the model loads on demand) ------
 
