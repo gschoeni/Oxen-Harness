@@ -9,7 +9,9 @@
 
 `--coding -p` gives fresh headless turns a stable set of up to nine tools.
 Prompt tests cover disabled questions and planning, the coding prefix size,
-and retained tool preferences.
+and retained tool preferences. The agent normalizes unambiguous file and
+command aliases before approval, and edit results show a bounded preview
+with old and new line numbers.
 
 ## Focused reads and parallel tool results — 2026-12-21
 

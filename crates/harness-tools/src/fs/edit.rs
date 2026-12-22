@@ -269,9 +269,7 @@ impl TypedTool for EditFileTool {
             seen,
         );
         let mut result = format!("edited {} ({})", path.display(), outcome.summary);
-        for note in &outcome.notes {
-            result.push_str(&format!("\n{note}"));
-        }
+        result.push_str(&outcome.preview);
         // A patch that drops a brace is the most common way an edit goes
         // wrong, and nothing else notices until a build runs.
         if let Some(note) = syntax::regression_note(&path, Some(&body), &outcome.text) {
@@ -327,9 +325,7 @@ struct EditOutcome {
     /// The same hunks with their replacement sizes, for moving the recorded
     /// seen-ranges into the edited file's coordinates.
     applied: Vec<state::AppliedEdit>,
-    /// What line-addressed hunks replaced, echoed so the model can confirm a
-    /// number pointed where it meant.
-    notes: Vec<String>,
+    preview: String,
 }
 
 /// The most of a replaced range echoed back per hunk.
@@ -373,10 +369,10 @@ struct LineHunk {
 /// and never collides with an edit that does replace it.
 fn line_hunk(
     original: &str,
+    offsets: &[usize],
     edit: &Replacement,
     label: &dyn Fn(String) -> ToolError,
 ) -> Result<LineHunk, ToolError> {
-    let offsets = line_offsets(original);
     let line_count = offsets.len().saturating_sub(1);
     let ensure_newline = |text: &str| {
         if text.is_empty() || text.ends_with('\n') {
@@ -443,7 +439,11 @@ fn line_hunk(
     } else {
         edit.new_string.trim_end_matches('\n').to_string()
     };
-    let was: Vec<&str> = removed.lines().take(ECHO_LINES).collect();
+    let was: Vec<_> = removed
+        .lines()
+        .take(ECHO_LINES)
+        .map(|line| harness_core::text::ellipsize(line, 100))
+        .collect();
     let more = removed.lines().count().saturating_sub(ECHO_LINES);
     let echo = if more > 0 {
         format!("{} … (+{more} more)", was.join(" ⏎ "))
@@ -471,22 +471,13 @@ fn line_hunk(
     })
 }
 
-/// The 1-based line range a byte span covers in `text`.
-///
-/// Counts newline *bytes* rather than slicing: `end - 1` lands mid-character
-/// whenever the match ends on a multi-byte one (`old_string: "café"`), and
-/// slicing there panics — which aborts the turn, since tool calls aren't
-/// unwind-guarded. A newline can't occur inside a UTF-8 sequence, so counting
-/// bytes is equivalent and total.
-fn line_span(text: &str, start: usize, end: usize) -> (usize, usize) {
-    let line_of = |offset: usize| {
-        text.as_bytes()[..offset.min(text.len())]
-            .iter()
-            .filter(|&&b| b == b'\n')
-            .count()
-            + 1
-    };
-    (line_of(start), line_of(end.saturating_sub(1).max(start)))
+/// Nonempty byte ranges use inclusive line numbers. Searching byte
+/// offsets works even when the last character spans several bytes.
+fn line_span(offsets: &[usize], start: usize, end: usize) -> (usize, usize) {
+    (
+        offsets.partition_point(|&i| i <= start),
+        offsets.partition_point(|&i| i < end),
+    )
 }
 
 /// One resolved hunk over the original text, ready to splice.
@@ -502,6 +493,68 @@ struct Span<'a> {
     applied: state::AppliedEdit,
 }
 
+const PREVIEW_BYTES: usize = 1_200;
+
+/// Show the final state of a changed line once, even when several hunks
+/// edited it. Limit the preview independently of syntax and project notes.
+fn append_preview(
+    out: &mut String,
+    before: &str,
+    after: &str,
+    offsets: &[usize],
+    spans: &[Span<'_>],
+) {
+    let mut removed = 0;
+    let mut added = 0;
+    let mut lines_removed = 0;
+    let mut lines_added = 0;
+    let mut edits = spans.iter().peekable();
+    while let Some(span) = edits.next() {
+        if out.len() >= PREVIEW_BYTES {
+            out.push('…');
+            break;
+        }
+        let first = span.applied.first_line;
+        let start = if span.start == span.end {
+            span.start
+        } else {
+            offsets[first - 1]
+        };
+        let mut end = if span.start == span.end {
+            span.end
+        } else {
+            offsets[span.applied.last_line]
+        };
+        let new_start = start - removed + added;
+        let new_first = first - lines_removed + lines_added;
+        removed += span.end - span.start;
+        added += span.text.len();
+        while let Some(next) = edits.next_if(|next| next.start < end) {
+            end = offsets[next.applied.last_line];
+            removed += next.end - next.start;
+            added += next.text.len();
+        }
+        let old = &before[start..end];
+        let new = &after[new_start..end - removed + added];
+        lines_removed += old.bytes().filter(|&c| c == b'\n').count();
+        lines_added += new.bytes().filter(|&c| c == b'\n').count();
+        for (sign, number, block) in [('-', first, old), ('+', new_first, new)] {
+            for (i, line) in block.lines().enumerate() {
+                if out.len() > PREVIEW_BYTES {
+                    break;
+                }
+                out.push_str(&format!("\n{sign}{}\t", number + i));
+                let limit = PREVIEW_BYTES.saturating_sub(out.len()) + 1;
+                out.push_str(&line[..line.ceil_char_boundary(limit.min(line.len()))]);
+            }
+        }
+    }
+    if out.len() > PREVIEW_BYTES {
+        out.truncate(out.floor_char_boundary(PREVIEW_BYTES));
+        out.push_str("\n… [edit preview truncated]");
+    }
+}
+
 /// Apply every replacement against the *original* text, atomically: each match
 /// is resolved before anything is written, so a batch with one bad hunk leaves
 /// the file untouched rather than half-edited.
@@ -511,7 +564,8 @@ fn apply_edits(original: &str, edits: &[Replacement]) -> Result<EditOutcome, Too
     let mut replaced_lines = 0usize;
     let mut inserted_lines = 0usize;
 
-    let mut notes = Vec::new();
+    let offsets = line_offsets(original);
+    let mut preview = String::new();
     // Line-addressed hunks, resolved up front; their replacement text lives
     // here so the spans can borrow it like they borrow `edit.new_string`.
     let mut line_hunks: Vec<(LineHunk, usize)> = Vec::new();
@@ -524,7 +578,7 @@ fn apply_edits(original: &str, edits: &[Replacement]) -> Result<EditOutcome, Too
             }
         };
         if edit.by_line() {
-            let hunk = line_hunk(original, edit, &label)?;
+            let hunk = line_hunk(original, &offsets, edit, &label)?;
             replaced_lines += original[hunk.start..hunk.end].lines().count();
             inserted_lines += hunk.new_lines;
             line_hunks.push((hunk, i));
@@ -561,7 +615,7 @@ fn apply_edits(original: &str, edits: &[Replacement]) -> Result<EditOutcome, Too
         }
         for at in hits {
             let end = at + edit.old_string.len();
-            let (first_line, last_line) = line_span(original, at, end);
+            let (first_line, last_line) = line_span(&offsets, at, end);
             spans.push(Span {
                 start: at,
                 end,
@@ -579,9 +633,12 @@ fn apply_edits(original: &str, edits: &[Replacement]) -> Result<EditOutcome, Too
         }
     }
 
-    let line_count = line_offsets(original).len().saturating_sub(1);
+    let line_count = offsets.len().saturating_sub(1);
     for (hunk, i) in &line_hunks {
-        notes.push(hunk.note.clone());
+        if preview.len() < PREVIEW_BYTES {
+            preview.push('\n');
+            preview.push_str(&hunk.note);
+        }
         let (touched, applied) = match hunk.insert_after {
             // An insertion touches nothing; the gate only asks that the model
             // has seen the line it is anchoring on (none, at the top of the
@@ -597,7 +654,7 @@ fn apply_edits(original: &str, edits: &[Replacement]) -> Result<EditOutcome, Too
                 },
             ),
             None => {
-                let lines = line_span(original, hunk.start, hunk.end);
+                let lines = line_span(&offsets, hunk.start, hunk.end);
                 (
                     Some(lines),
                     state::AppliedEdit {
@@ -640,12 +697,17 @@ fn apply_edits(original: &str, edits: &[Replacement]) -> Result<EditOutcome, Too
     let touched_lines: Vec<(usize, usize)> = spans.iter().filter_map(|span| span.touched).collect();
     let applied: Vec<state::AppliedEdit> = spans.iter().map(|span| span.applied).collect();
 
-    // Back to front, so earlier offsets stay valid as later ones are spliced.
-    let mut text = original.to_string();
-    for span in spans.iter().rev() {
-        text.replace_range(span.start..span.end, span.text);
+    // The sorted, disjoint spans can be stitched in one pass. Repeated
+    // in-place splices shift the rest of a large file for every match.
+    let mut text = String::with_capacity(original.len());
+    let mut cursor = 0;
+    for span in &spans {
+        text.push_str(&original[cursor..span.start]);
+        text.push_str(span.text);
+        cursor = span.end;
     }
-
+    text.push_str(&original[cursor..]);
+    append_preview(&mut preview, original, &text, &offsets, &spans);
     let summary = if many {
         format!(
             "{} edits, {replaced_lines} lines replaced by {inserted_lines}",
@@ -661,7 +723,7 @@ fn apply_edits(original: &str, edits: &[Replacement]) -> Result<EditOutcome, Too
         summary,
         touched_lines,
         applied,
-        notes,
+        preview,
     })
 }
 
@@ -671,6 +733,61 @@ mod tests {
     use super::*;
     use crate::fs::testkit::*;
     use crate::{ToolError, TypedTool};
+
+    #[tokio::test]
+    async fn edit_feedback_shows_numbered_changes_without_unrelated_lines() {
+        let (_dir, ws) = workspace();
+        write(
+            &ws,
+            "f.txt",
+            "UNTOUCHED_START\nlet mode = slow;\nunchanged\nsleep();\n",
+        )
+        .await;
+        let result = EditFileTool::new(ws)
+            .invoke(serde_json::json!({"path":"f.txt","edits":[
+                {"old_string":"sleep();", "new_string":""},
+                {"old_string":"slow", "new_string":"fast"}
+            ]}))
+            .await
+            .unwrap();
+        assert!(
+            result.contains("-2\tlet mode = slow;\n+2\tlet mode = fast;"),
+            "{result}"
+        );
+        assert!(result.contains("-4\tsleep();"), "{result}");
+        assert!(!result.contains("UNTOUCHED_START") && !result.contains("unchanged"));
+    }
+
+    #[tokio::test]
+    async fn preview_groups_same_line_edits_and_numbers_after_insertions() {
+        let (_dir, ws) = workspace();
+        write(&ws, "f.txt", "one two\nlast\n").await;
+        let result = EditFileTool::new(ws)
+            .invoke(serde_json::json!({"path":"f.txt","edits":[
+                {"old_string":"one", "new_string":"first"},
+                {"old_string":"two", "new_string":"second"},
+                {"insert_after_line":0,"new_string":"intro"}
+            ]}))
+            .await
+            .unwrap();
+        assert!(
+            result.contains("+1\tintro\n-1\tone two\n+2\tfirst second"),
+            "{result}"
+        );
+        assert_eq!(result.matches("first second").count(), 1);
+    }
+
+    #[tokio::test]
+    async fn edit_feedback_has_one_limit_for_the_whole_batch() {
+        let (_dir, ws) = workspace();
+        write(&ws, "f.txt", &"cat\n".repeat(50)).await;
+        let result = EditFileTool::new(ws)
+            .invoke(serde_json::json!({"path":"f.txt","old_string":"cat","new_string":"🦀".repeat(200),"replace_all":true}))
+            .await.unwrap();
+        assert!(result.contains("preview truncated"), "{result}");
+        assert!(result.len() < 1700);
+        assert!(result.contains("+1\t🦀"));
+    }
 
     #[tokio::test]
     async fn edit_replaces_unique_string() {

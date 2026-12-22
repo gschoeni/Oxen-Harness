@@ -15,6 +15,48 @@
 
 use serde_json::Value;
 
+/// Normalize familiar spellings only on built-ins that own those keys.
+/// Call this before permission checks, including on the schema retry.
+pub(super) fn normalize_aliases(tool: &str, args: &mut Value) -> Result<bool, String> {
+    use harness_tools::{EDIT_FILE_TOOL, READ_FILE_TOOL, RUN_SHELL_TOOL, WRITE_FILE_TOOL};
+    fn rename(args: &mut Value, alias: &str, key: &str) -> Result<bool, String> {
+        let Some(fields) = args.as_object_mut() else {
+            return Ok(false);
+        };
+        let Some(value) = fields.remove(alias) else {
+            return Ok(false);
+        };
+        if fields.contains_key(key) {
+            return Err(format!("received both {alias} and {key}. Send only {key}."));
+        }
+        fields.insert(key.into(), value);
+        Ok(true)
+    }
+    fn edit(hunk: &mut Value) -> Result<bool, String> {
+        let mut changed = rename(hunk, "oldString", "old_string")?;
+        changed |= rename(hunk, "newString", "new_string")?;
+        changed |= rename(hunk, "replaceAll", "replace_all")?;
+        Ok(changed)
+    }
+    match tool {
+        RUN_SHELL_TOOL => rename(args, "cmd", "command"),
+        READ_FILE_TOOL | WRITE_FILE_TOOL | EDIT_FILE_TOOL => {
+            let mut changed = rename(args, "file_path", "path")?;
+            changed |= rename(args, "filePath", "path")?;
+            if tool == EDIT_FILE_TOOL {
+                changed |= edit(args)?;
+                if let Some(edits) = args.get_mut("edits").and_then(Value::as_array_mut) {
+                    for (i, hunk) in edits.iter_mut().enumerate() {
+                        changed |= edit(hunk).map_err(|e| format!("edit {}: {e}", i + 1))?;
+                    }
+                }
+            }
+            Ok(changed)
+        }
+        _ => Ok(false),
+    }
+}
+
 /// How many closing brackets a heal may add. Past this the JSON is not
 /// "almost valid", it's a different document.
 const MAX_HEAL_BRACKETS: usize = 3;

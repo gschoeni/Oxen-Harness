@@ -211,7 +211,7 @@ impl Agent {
         // Arguments one bracket short of valid are healed rather than bounced
         // (a whole model round to re-emit the same call); the model is told,
         // so it can tighten up next time.
-        let (args, mut note, healed) = match call.function.parsed_arguments() {
+        let (mut args, mut note, healed) = match call.function.parsed_arguments() {
             // A call with no arguments at all usually means the reply lost
             // them (a stream cut short, or a gateway that dropped them);
             // say so with the result, so the model resends instead of
@@ -240,7 +240,10 @@ impl Agent {
             ));
         };
 
-        let mut rewritten = false;
+        let mut rewritten = match super::repair::normalize_aliases(&name, &mut args) {
+            Ok(changed) => changed,
+            Err(reason) => return resolved(format!("tool error: {reason}")),
+        };
         let args = match &self.config.permissions {
             None => args,
             Some(gate) => {
@@ -346,13 +349,18 @@ impl Agent {
                     // to the wave for review rather than running here.
                     Err(ToolError::InvalidArguments(reason)) => {
                         match super::repair::coerce_to_schema(&tool.parameters_schema(), &args) {
-                            Some(repaired) => {
+                            Some(mut repaired) => {
+                                if let Err(reason) =
+                                    super::repair::normalize_aliases(tool.name(), &mut repaired)
+                                {
+                                    return Executed::Done(format!("tool error: {reason}"));
+                                }
                                 return Executed::Regate(Repaired {
                                     tool,
                                     args: repaired,
                                     note,
                                     context,
-                                })
+                                });
                             }
                             None => format!("tool error: {}", ToolError::InvalidArguments(reason)),
                         }
@@ -899,6 +907,85 @@ mod tests {
                 assert!(results[0].contains("plan mode is on"), "{}", results[0]);
             }
         }
+    }
+
+    #[tokio::test]
+    async fn shell_aliases_are_normalized_before_approval_and_conflicts_never_run() {
+        let _env = env_guard();
+        let home = tempfile::tempdir().unwrap();
+        let (server, mocks) = scripted_server(&[
+            ("ok", "run_shell", r#"{"cmd":"ls","timeout_ms":1000}"#),
+            (
+                "deny",
+                "run_shell",
+                r#"{"cmd":"rm -rf build","timeout_ms":1}"#,
+            ),
+            ("both", "run_shell", r#"{"command":"ls","cmd":"pwd"}"#),
+        ])
+        .await;
+        let ran = Arc::new(Mutex::new(Vec::new()));
+        let tools = ToolRegistry::new().with_typed(RecordingShell(ran.clone()));
+        let (mut agent, store, session) =
+            agent_with(server.url(), tools, Some(plan_mode_gate(home.path())));
+        let mut displayed = String::new();
+        agent
+            .run_turn("go", |event| {
+                if let AgentEvent::ToolStart {
+                    call_id, arguments, ..
+                } = event
+                {
+                    if call_id == "ok" {
+                        displayed.clone_from(arguments);
+                    }
+                }
+            })
+            .await
+            .unwrap();
+        for m in mocks {
+            m.assert_async().await;
+        }
+        assert_eq!(*ran.lock().unwrap(), ["ls"]);
+        assert!(
+            displayed.contains("command") && !displayed.contains("cmd"),
+            "{displayed}"
+        );
+        let results = tool_results(&store, &session);
+        assert!(results[1].contains("plan mode is on"), "{results:?}");
+        assert!(
+            results[2].contains("cmd") && results[2].contains("command"),
+            "{results:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn file_aliases_apply_to_batched_edits_and_survive_resume() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("file.txt");
+        std::fs::write(&file, "before\nkeep\n").unwrap();
+        let (server, mocks) = scripted_server(&[
+            ("read", "read_file", r#"{"file_path":"file.txt","limit":2}"#),
+            ("edit", "edit_file", r#"{"file_path":"file.txt","edits":[{"oldString":"before","newString":"after"}]}"#),
+            ("ambiguous", "edit_file", r#"{"path":"file.txt","edits":[{"old_string":"after","new_string":"no","newString":"never"}]}"#),
+        ]).await;
+        let tools = || {
+            ToolRegistry::default_for_workspace(harness_tools::Workspace::new(dir.path()).unwrap())
+        };
+        let (mut agent, store, session) = agent_with(server.url(), tools(), None);
+        agent.run_turn("go", |_| {}).await.unwrap();
+        for m in mocks {
+            m.assert_async().await;
+        }
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "after\nkeep\n");
+        let results = tool_results(&store, &session);
+        assert!(
+            results[2].contains("newString") && results[2].contains("new_string"),
+            "{results:?}"
+        );
+        let resumed = tools();
+        let files = resumed.files().unwrap().clone();
+        let client = harness_llm::OxenClient::new(server.url(), "key", "m");
+        Agent::resume_from_store(client, resumed, store, session, AgentConfig::default()).unwrap();
+        assert_eq!(files.seen_ranges(&file), [(2, 2)]);
     }
 
     /// A payload under the wrong key (`input` for `command`) is adopted by

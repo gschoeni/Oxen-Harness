@@ -574,9 +574,12 @@ impl Agent {
             {
                 continue;
             }
-            let Ok(args) = call.parsed_arguments() else {
+            let Ok(mut args) = call.parsed_arguments() else {
                 continue;
             };
+            if repair::normalize_aliases(&call.name, &mut args).is_err() {
+                continue;
+            }
             let Some(path) = args.get("path").and_then(|p| p.as_str()) else {
                 continue;
             };
