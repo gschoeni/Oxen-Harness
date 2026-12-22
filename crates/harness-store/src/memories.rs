@@ -36,7 +36,53 @@ pub struct Inbox {
     pub warnings: Vec<String>,
 }
 
+#[derive(Default)]
+pub struct MemoryCounts {
+    pub claude: usize,
+    pub codex: usize,
+    pub saved: usize,
+    pub additions: usize,
+    pub updates: usize,
+    /// Previously dismissed additions and updates are still eligible for sync.
+    pub skipped: usize,
+}
+
+impl MemoryCounts {
+    pub fn total(&self) -> usize {
+        self.saved + self.additions
+    }
+}
+
 impl Inbox {
+    /// Count each origin once, including project copies whose source is gone.
+    /// An incoming update replaces a saved copy, so only additions grow the total.
+    pub fn counts(&self) -> MemoryCounts {
+        let mut counts = MemoryCounts {
+            saved: self.saved.len(),
+            ..Default::default()
+        };
+        for note in &self.available {
+            counts.skipped += usize::from(note.dismissed);
+            if note.update {
+                counts.updates += 1;
+            } else {
+                counts.additions += 1;
+            }
+        }
+        for note in self
+            .saved
+            .iter()
+            .chain(self.available.iter().filter(|n| !n.update))
+        {
+            match note.source.as_str() {
+                "Claude" => counts.claude += 1,
+                "Codex" => counts.codex += 1,
+                _ => {}
+            }
+        }
+        counts
+    }
+
     pub fn pending(&self) -> Vec<String> {
         self.available
             .iter()

@@ -210,3 +210,48 @@ fn a_local_edit_survives_rescans_and_compares_against_the_next_source() {
     assert_eq!(scan().saved[0].body, "Latest personal version");
     assert_eq!(fs::read_to_string(file).unwrap(), "# Tests\nRun nextest");
 }
+
+#[test]
+fn inventory_counts_a_saved_copy_and_its_update_once_and_includes_skips() {
+    let (_dir, sources, store) = fixture();
+    let claude = sources.claude.join("projects/-repo/memory");
+    fs::write(claude.join("build.md"), "First build instructions").unwrap();
+    fs::write(claude.join("lint.md"), "Lint instructions").unwrap();
+    fs::write(
+        sources.codex.join("memories/MEMORY.md"),
+        "# Earlier\nSkipped",
+    )
+    .unwrap();
+    let scan = || store.scan_sources("/repo", &sources).unwrap();
+    let initial = scan().pending();
+    store
+        .apply_sources("/repo", &sources, &initial[..2], &initial, &[])
+        .unwrap();
+    fs::write(claude.join("build.md"), "New build instructions").unwrap();
+    fs::write(claude.join("test.md"), "Test instructions").unwrap();
+    let inbox = scan();
+    let counts = inbox.counts();
+    assert_eq!((counts.total(), counts.claude, counts.codex), (4, 3, 1));
+    assert_eq!(
+        (
+            counts.saved,
+            counts.additions,
+            counts.updates,
+            counts.skipped
+        ),
+        (2, 2, 1, 1)
+    );
+    assert_eq!(inbox.pending().len(), 2);
+    let all = inbox
+        .available
+        .iter()
+        .map(|n| n.revision.clone())
+        .collect::<Vec<_>>();
+    store
+        .apply_sources("/repo", &sources, &all, &inbox.pending(), &[])
+        .unwrap();
+    let synced = scan();
+    assert_eq!(synced.counts().total(), 4);
+    assert_eq!(synced.saved.len(), 4);
+    assert!(synced.available.is_empty());
+}
