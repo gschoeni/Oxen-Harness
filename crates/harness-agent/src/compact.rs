@@ -180,7 +180,7 @@ pub fn prune_tool_results(messages: &mut [ChatMessage], keep_recent_tools: usize
 }
 
 /// [`prune_tool_results`] that stops as soon as it has freed `target_chars`:
-/// the oldest results go first, and the ones the model may still be working
+/// older results go first within each relevance group, so the reads the model may still be working
 /// from survive when the overflow was small. Each call that frees anything
 /// rewrites the cached prefix from the first stub on, so callers should ask
 /// for headroom, not the bare overflow (see `PRUNE_RECOVERY_PERCENT`).
@@ -190,7 +190,28 @@ pub fn prune_tool_results_to_free(
     target_chars: usize,
 ) -> usize {
     let mut freed = 0;
-    for (i, original_len) in prunable_tool_results(messages, keep_recent_tools) {
+    let mut candidates = prunable_tool_results(messages, keep_recent_tools);
+    // Keep evidence for paths explicitly named in the current request if
+    // less relevant results can cover the same deficit. No hard pins.
+    if let Some(prompt) = messages
+        .iter()
+        .rev()
+        .find(|m| m.role == "user")
+        .and_then(ChatMessage::content_text)
+    {
+        let active: std::collections::HashSet<_> = paired_tool_results(messages)
+            .filter_map(|(i, call, _)| {
+                if call.name != harness_tools::READ_FILE_TOOL {
+                    return None;
+                }
+                let args: serde_json::Value = serde_json::from_str(&call.arguments).ok()?;
+                let path = args.get("path")?.as_str()?.trim_start_matches("./");
+                (!path.is_empty() && prompt.contains(path)).then_some(i)
+            })
+            .collect();
+        candidates.sort_by_key(|(i, _)| active.contains(i));
+    }
+    for (i, original_len) in candidates {
         if freed >= target_chars {
             break;
         }
@@ -637,6 +658,22 @@ mod tests {
         assert!(!replacement.contains("row 44\n") && !replacement.contains("row 90\n"));
         messages.insert(2, ChatMessage::user("show me again"));
         assert!(repeated_reads(&messages).next().is_none());
+    }
+
+    #[test]
+    fn active_file_reads_survive_before_unrelated_stale_results() {
+        let mut messages = vec![
+            read("a", serde_json::json!({"path":"src/invoice.rs"})),
+            tool_msg("a", &"a".repeat(3000)),
+            read("b", serde_json::json!({"path":"src/other.rs"})),
+            tool_msg("b", &"b".repeat(3000)),
+            ChatMessage::assistant("done"),
+            ChatMessage::user("Update src/invoice.rs"),
+        ];
+        assert!(prune_tool_results_to_free(&mut messages, 0, 2000) >= 2000);
+        assert_eq!(messages[1].content_text().unwrap().len(), 3000);
+        assert!(messages[3].content_text().unwrap().len() < 500);
+        assert!(prune_tool_results_to_free(&mut messages, 0, 2000) >= 2000);
     }
 
     #[test]

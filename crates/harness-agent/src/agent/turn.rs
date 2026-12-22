@@ -202,6 +202,7 @@ impl Agent {
     where
         F: FnMut(&AgentEvent),
     {
+        self.recall()?;
         // Skip even hashing large attachments when diagnostics are disabled.
         let tools_hash = self
             .config

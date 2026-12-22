@@ -14,6 +14,7 @@ mod call;
 mod compaction;
 mod compression;
 mod fork;
+mod memory;
 mod repair;
 mod results;
 mod tools;
@@ -104,6 +105,7 @@ pub struct Agent {
     session_id: String,
     config: AgentConfig,
     messages: Vec<ChatMessage>,
+    working_memory: memory::WorkingMemory,
     /// Highest verbatim message sequence persisted for this session.
     last_persisted_seq: i64,
     /// Detached agents need a working context, not a second SQLite transcript.
@@ -325,6 +327,7 @@ impl Agent {
             session_id,
             config,
             messages,
+            working_memory: Default::default(),
             last_persisted_seq,
             persist_transcript: true,
             usage_session: None,
@@ -409,6 +412,7 @@ impl Agent {
             session_id,
             config,
             messages,
+            working_memory: Default::default(),
             last_persisted_seq,
             persist_transcript: true,
             usage_session: None,
@@ -531,6 +535,7 @@ impl Agent {
         self.invalidate_tool_cache();
         self.session_id = session_id;
         self.messages = messages;
+        self.working_memory = Default::default();
         self.last_persisted_seq = self.messages.len() as i64 - 1;
         self.tokens_used = 0;
         self.prompt_tokens_used = 0;
@@ -566,6 +571,7 @@ impl Agent {
         self.invalidate_tool_cache();
         self.session_id = session_id;
         self.messages = messages;
+        self.working_memory = Default::default();
         self.rule_history = rule_history;
         // Seed the cumulative count from the loaded transcript so a resumed
         // session's dashboard reflects prior usage instead of starting at 0.
@@ -764,8 +770,10 @@ impl Agent {
     }
 
     fn raw_context_tokens(&self) -> usize {
-        let raw =
-            budget::estimate_prompt_tokens_with_tool_chars(&self.messages, self.tool_block().chars);
+        let raw = budget::estimate_prompt_tokens_with_tool_chars(
+            &self.messages,
+            self.tool_block().chars + self.working_memory.bytes(),
+        );
         // Optional compression can remove the earlier copy. As for other
         // compressed output, budget conservatively until we have usage.
         if self.config.compression == harness_compress::CompressionMode::On {
@@ -1344,6 +1352,8 @@ impl Agent {
     /// keep the images and a later multimodal model can still look at them.
     fn outbound_messages(&self) -> Vec<ChatMessage> {
         let mut messages = self.messages.clone();
+        self.working_memory
+            .apply(&mut messages, self.last_persisted_seq);
         regroup_tool_results(&mut messages);
         // A tool call the model produced with no arguments, or arguments cut
         // off mid-JSON, is kept verbatim in the transcript but must not be
