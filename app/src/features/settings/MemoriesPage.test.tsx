@@ -202,3 +202,29 @@ it("selects a filtered group without adding its hidden sibling or clearing anoth
   expect(screen.getByText(second.body)).toBeInTheDocument();
   expect(screen.queryByText("Prepare the build")).toBeNull();
 });
+
+it("reviews one source including skipped notes without dismissing the other", async () => {
+  ipc.memoryInbox.mockResolvedValue({ ...inbox, available: [{ ...first, dismissed: true }, second] });
+  render(<MemoriesPage />);
+  await userEvent.click(await screen.findByRole("button", { name: "Review Claude (1)" }));
+  expect(ipc.reviewMemories).not.toHaveBeenCalled();
+  expect(screen.getByText(first.body)).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: /Import selected/ }));
+  expect(ipc.reviewMemories).toHaveBeenCalledWith(target, ["a"], [], [], {});
+});
+
+it("saves explicitly scoped native notes, changes learning and undoes by revision", async () => {
+  ipc.memoryInbox.mockResolvedValue({ ...inbox, mode: "auto", undo: "current" });
+  render(<MemoriesPage />);
+  await userEvent.selectOptions(await screen.findByLabelText("Learning"), "manual");
+  expect(ipc.manageMemory).toHaveBeenCalledWith(target, { action: "mode", mode: "manual" });
+  await userEvent.click(await screen.findByRole("button", { name: "Add memory" }));
+  const text = screen.getByLabelText("Memory text");
+  await userEvent.click(text);
+  await userEvent.paste("Use pnpm");
+  expect(screen.getByLabelText("All projects")).not.toBeChecked();
+  await userEvent.click(screen.getByRole("button", { name: "Save memory" }));
+  expect(ipc.manageMemory).toHaveBeenCalledWith(target, { action: "add", body: "Use pnpm", personal: false });
+  await userEvent.click(await screen.findByRole("button", { name: "Undo last save" }));
+  expect(ipc.manageMemory).toHaveBeenCalledWith(target, { action: "undo", revision: "current" });
+});

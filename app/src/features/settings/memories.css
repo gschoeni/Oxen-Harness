@@ -184,3 +184,15 @@
   color: var(--text-secondary);
   font-size: var(--text-xs);
 }
+.memory-controls, .memory-compose { font-size: var(--text-sm); }
+.memory-controls select, .memory-compose textarea {
+  border: 1px solid var(--separator-strong);
+  border-radius: var(--frame-radius);
+  color: var(--text);
+  background: var(--surface-2);
+  padding: var(--space-2);
+  font: inherit;
+}
+.memory-compose { display: grid; gap: var(--space-2); }
+.memory-compose textarea { min-height: 5em; resize: vertical; width: 100%; }
+.memory-compose label { margin-right: auto; }

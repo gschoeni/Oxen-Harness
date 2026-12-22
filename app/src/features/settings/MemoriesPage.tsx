@@ -1,7 +1,8 @@
 import { BookOpen, RefreshCw, Search, Pencil, Check } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "../../components/ui";
-import { memoryInbox, reviewMemories, type MemoryInbox, type MemoryTarget, type ProjectNote } from "../../lib/ipc";
+import { MemoryControls } from "./MemoryControls";
+import { manageMemory, type MemoryChange, memoryInbox, reviewMemories, type MemoryInbox, type MemoryTarget, type ProjectNote } from "../../lib/ipc";
 import { useActiveProject, useStore } from "../../lib/store";
 import { credentialHint, MemoryReview } from "./MemoryReview";
 import "./memories.css";
@@ -113,6 +114,22 @@ function Library({ target }: { target: MemoryTarget }) {
   const [review, setReview] = useState(false);
   const [editing, setEditing] = useState<string>();
   const [removing, setRemoving] = useState(false);
+  const [sourceReview, setSourceReview] = useState<string>();
+  async function change(action: MemoryChange) {
+    setBusy(true);
+    setError("");
+    setStatus("");
+    try {
+      const result = await manageMemory(target, action);
+      setStatus(result);
+      setInbox(await memoryInbox(target, true));
+      if (action.action !== "mode") switchList("Saved");
+      return true;
+    } catch (e) {
+      setError(String(e));
+      return false;
+    } finally { setBusy(false); }
+  }
 
   useEffect(() => {
     let active = true;
@@ -202,11 +219,12 @@ function Library({ target }: { target: MemoryTarget }) {
       const importing = action === "import";
       const changes = importing ? Object.fromEntries(Object.entries(drafts).filter(([id]) => selected.includes(id))) :
         action === "edit" && editing !== undefined ? { [current.revision]: editing } : {};
-      await reviewMemories(target, importing ? selected : [], importing ? pending.map((n) => n.revision) : [],
+      await reviewMemories(target, importing ? selected : [], importing ? pending.filter((n) => !sourceReview || n.source === sourceReview).map((n) => n.revision) : [],
         action === "forget" ? [current.revision] : [], changes);
       setStatus(importing ? "Imported " + selected.length + ". Relevant copies are available on your next turn." :
         action === "edit" ? "Saved this copy. The original is unchanged." : "Forgot this copy. The original is unchanged.");
       setReview(false);
+      setSourceReview(undefined);
       setEditing(undefined);
       setRemoving(false);
       if (importing) {
@@ -234,15 +252,23 @@ function Library({ target }: { target: MemoryTarget }) {
             <RefreshCw size={14} aria-hidden="true" /> Rescan
           </Button>}
         </div>
-        {!review && <p className="settings-blurb">
-          Claude notes belong to this project. Codex notes can span projects. Your model can receive excerpts from saved copies.
+        {!review && inbox && <MemoryControls inbox={inbox} locked={locked || !!selected.length || removing}
+          change={change} reviewSource={(source) => {
+            setSourceReview(source);
+            setSelected(available.filter((n) => n.source === source).map((n) => n.revision));
+            setReview(true);
+            setError("");
+            setStatus("");
+          }} />}
+        {!review && !!available.length && <p className="settings-blurb">
+          Review includes skipped notes. Codex notes can span projects. Relevant excerpts may reach your model.
         </p>}
         {status && <p role="status">{status}</p>}
         {error && <p role="alert">{error}</p>}
         {inbox?.warnings.map((warning, i) => <p key={i} role="alert">{warning}</p>)}
       </section>
       {!inbox ? !error && <p className="hint">Looking for memories…</p> :
-        review ? <MemoryReview target={target} notes={chosen} busy={busy} back={() => { setReview(false); setError(""); }}
+        review ? <MemoryReview target={target} notes={chosen} busy={busy} back={() => { setReview(false); setSourceReview(undefined); setError(""); }}
           change={revise} save={() => void save("import")} /> :
         <>
           <div className="memory-actions">
@@ -309,7 +335,7 @@ function Library({ target }: { target: MemoryTarget }) {
             {!removing && (selected.length > 0 || !isSaved) && <>
               <span className="hint">{hidden ? hidden + " selected outside this view" :
                 selected.length ? "Check your copies before importing." : "Choose the notes you want to bring over."}</span>
-              <Button variant="primary" disabled={!selected.length || locked} onClick={() => { setStatus(""); setReview(true); }}>
+              <Button variant="primary" disabled={!selected.length || locked} onClick={() => { setStatus(""); setSourceReview(undefined); setReview(true); }}>
                 Review selected ({selected.length})
               </Button>
             </>}

@@ -104,3 +104,64 @@ pub(crate) async fn advise_memories(
         .advise_memories(&destination, &notes)
         .await
 }
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "lowercase")]
+pub(crate) enum MemoryAction {
+    Add {
+        body: String,
+        personal: bool,
+    },
+    Undo {
+        revision: String,
+    },
+    Mode {
+        mode: harness_store::memories::MemoryMode,
+    },
+}
+
+#[tauri::command]
+pub(crate) async fn manage_memory(
+    state: State<'_, AppState>,
+    target: Target,
+    change: MemoryAction,
+) -> Result<String, String> {
+    let (store, root) = resolve(&state, target).await?;
+    tokio::task::spawn_blocking(move || {
+        let path = root
+            .canonicalize()
+            .map_err(|e| format!("Opening project {} ({e})", root.display()))?;
+        let root = path
+            .to_str()
+            .ok_or("Memory requires a UTF-8 project path")?;
+        match change {
+            MemoryAction::Add { body, personal } => {
+                let saved = store
+                    .remember(root, personal, None, &body)
+                    .map_err(|e| format!("Saving memory ({e})"))?;
+                Ok(if saved.is_none() {
+                    "Already saved."
+                } else if personal {
+                    "Saved for all projects."
+                } else {
+                    "Saved for this project."
+                }
+                .to_owned())
+            }
+            MemoryAction::Undo { revision } => {
+                store
+                    .undo_memory(root, &revision)
+                    .map_err(|e| format!("Undoing memory change ({e})"))?;
+                Ok("Undid the last save.".to_owned())
+            }
+            MemoryAction::Mode { mode } => {
+                store
+                    .set_memory_mode(root, mode)
+                    .map_err(|e| format!("Changing learning mode ({e})"))?;
+                Ok("Learning preference saved.".to_owned())
+            }
+        }
+    })
+    .await
+    .map_err(|e| format!("Updating memories ({e})"))?
+}

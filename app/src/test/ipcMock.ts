@@ -252,6 +252,7 @@ export const loadFeatureFlags = vi.fn(async () => ({
   advanced_settings: false,
 }));
 export const saveUiState = vi.fn(async (_state: Record<string, unknown>) => {});
+export const manageMemory = vi.fn<typeof import("../lib/ipc").manageMemory>().mockResolvedValue("Saved.");
 export const memoryInbox = vi.fn<typeof import("../lib/ipc").memoryInbox>().mockResolvedValue({ available: [], saved: [], warnings: [] });
 export const memoryDestination = vi.fn<typeof import("../lib/ipc").memoryDestination>();
 export const adviseMemories = vi.fn<typeof import("../lib/ipc").adviseMemories>();
@@ -704,6 +705,7 @@ export function resetIpc() {
   applyAgentPatch.mockReset().mockResolvedValue(undefined);
   followUpAgent.mockReset().mockResolvedValue("done");
   for (const k of Object.keys(handlers)) delete handlers[k];
+  manageMemory.mockReset().mockResolvedValue("Saved.");
   memoryInbox.mockReset().mockResolvedValue({ available: [], saved: [], warnings: [] });
   memoryDestination.mockReset();
   adviseMemories.mockReset();

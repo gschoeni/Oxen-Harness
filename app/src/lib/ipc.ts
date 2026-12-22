@@ -175,7 +175,14 @@ export type ProjectNote = {
   dismissed: boolean;
   changes?: string | null;
 };
-export type MemoryInbox = { available: ProjectNote[]; saved: ProjectNote[]; warnings: string[] };
+export type MemoryMode = "off" | "manual" | "auto" | "assisted";
+export type MemoryChange =
+  | { action: "add"; body: string; personal: boolean }
+  | { action: "undo"; revision: string }
+  | { action: "mode"; mode: MemoryMode };
+export type MemoryInbox = { available: ProjectNote[]; saved: ProjectNote[]; warnings: string[]; mode?: MemoryMode; undo?: string | null };
+export const manageMemory = (target: MemoryTarget, change: MemoryChange) =>
+  invoke<string>("manage_memory", { target, change });
 
 export const memoryInbox = (target: MemoryTarget, preview: boolean) =>
   invoke<MemoryInbox>("memory_inbox", { target, preview });

@@ -230,6 +230,7 @@ pub fn run() -> Result<(), tauri::Error> {
                 commands::memories::advise_memories,
                 commands::memories::memory_inbox,
                 commands::memories::review_memories,
+                commands::memories::manage_memory,
                 commands::skills::list_skills,
                 commands::skills::create_skill,
                 commands::skills::rename_skill,
