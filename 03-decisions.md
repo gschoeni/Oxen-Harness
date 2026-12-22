@@ -5,6 +5,25 @@
 
 ---
 
+## Reviewed project memory — 2026-12-22
+
+Keep imported notes separate from conversation imports, transcript exports
+and system instructions. Require explicit approval for each revision. At
+save time re-read the allowlisted sources and bind selections to their
+project, source and preview. Track skipped versions by fingerprints only.
+Store approved snapshots so a source edit cannot silently affect a turn.
+
+Rank matching passages locally and quote them as untrusted context on
+the outbound user turn. Keep each excerpt anchored there across follow-ups
+to preserve the prompt prefix. Drop excerpts with compacted turns and
+recheck approvals on the next turn. Attribute earlier excerpt removals
+to `memory` in prefix diagnostics. Keep an active file read longer when
+another result will free enough space. Allow it to be pruned if necessary.
+
+A stable client prefix helps diagnose a cache miss. It cannot establish
+that a provider will reuse it. The [synthetic control](plans/harness-eval-2026-12-22.md#large-prompt-cache-control)
+does not justify delaying follow-ups or paying for extra warm-up calls.
+
 ## Trace review — 2026-12-22
 
 Keep real usage separate from synthetic trials. Compute fixed metrics

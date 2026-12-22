@@ -137,6 +137,18 @@ Context is finite. Load what's relevant, not everything.
 
 When adding a new file to the project, update this document map.
 
+## Project memory and cache diagnosis (2026-12-22)
+
+- `crates/harness-store/src/memories.rs` — review transactions, saved copies and notification metadata.
+- `crates/harness-store/src/memories/sources.rs` — bounded discovery of Claude files and Codex sections.
+- `crates/harness-store/src/memories/tests.rs` — privacy, project isolation, stale approvals and scan limits.
+- `crates/harness-agent/src/agent/memory.rs` — relevance ranking, snippet budget and outbound projection.
+- `crates/harness-cli/src/commands/memories.rs` — interactive onboarding and manual review.
+- `app/src-tauri/src/commands/memories.rs` — project validation and native review commands.
+- `app/src/features/settings/MemoriesPage.tsx`, `MemoriesPage.test.tsx` and `memories.css` — chat notice, review page, UI tests and layout.
+- `crates/harness-agent/tests/live_cache_probe.rs` — opt-in hosted cache probes.
+- `crates/harness-cli/src/commands/trace/analyze.rs` — local diagnostics, including warm misses, and optional aggregate review.
+
 ## Subagent hardening (2026-09-13)
 
 - `plans/subagent-hardening.md` — review findings, acceptance checks, and verification record.

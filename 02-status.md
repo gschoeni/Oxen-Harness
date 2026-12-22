@@ -5,6 +5,19 @@
 
 ---
 
+## Project memory and cache diagnosis — 2026-12-22
+
+Desktop Settings and the CLI share a selective Claude and Codex memory
+inbox. Fresh interactive starts surface new versions. The agent retrieves
+bounded excerpts from approved project snapshots. Context pruning favors
+file reads explicitly named in the latest prompt. See [the review
+flow](README.md#bring-project-memories-from-claude-or-codex).
+
+`trace analyze` separates large warm misses and recoveries from idle time
+and prefix changes. The [large prompt control](plans/harness-eval-2026-12-22.md#large-prompt-cache-control)
+saw initial misses on a stable prefix. The cause of intermittent losses
+in active sessions remains open.
+
 ## Verified coding and trace analysis — 2026-12-22
 
 The shared agent batches approved same-file windows, shortens overlapping

@@ -427,6 +427,36 @@ You may:
   9. Make camp / End         — /exit  (or Ctrl-D)
 ```
 
+### Bring project memories from Claude or Codex
+
+In a new desktop chat, **Review memories** opens **Settings → Memories**.
+Search by source, title or contents, preview a note and check the ones you
+want. **Import selected** saves those copies in the current project. Use
+**Rescan** after editing a source or **Saved → Forget** to remove a copy.
+
+A fresh interactive terminal offers the same review. Type `r`, enter
+numbers like `1,3-5`, read the previews and confirm with `y`. Enter defers
+the offer. `s` skips those versions. Run `/memories` in chat or
+`oxen-harness memories` from the project directory to review later without
+a model call. Use `f 1` to preview and forget saved note 1. Scripts and
+resumed chats skip onboarding.
+
+Discovery reads local Markdown in the current project's
+`~/.claude/projects/<project>/memory/` and sections of
+`~/.codex/memories/MEMORY.md` and `memory_summary.md`. Absolute
+`CLAUDE_CONFIG_DIR` and `CODEX_HOME` overrides work too. Codex notes may
+span projects. Logs, linked files and raw memory dumps are excluded.
+Check previews for secrets. Importing or skipping silences reminders for
+the versions you reviewed. Changed notes need fresh approval. The original
+files are never modified.
+
+Approved copies live in local SQLite, scoped to the project path. On a
+matching prompt the agent can send up to two excerpts to your model.
+The current conversation can retain up to four excerpts (6,000 bytes
+combined) across follow-ups. Selection runs locally without a model call.
+Forgetting a copy removes it from future recall. It cannot retract past
+requests or remove material already quoted in replies or summaries.
+
 ### Steering, queuing, and watching the work
 
 While the agent is thinking, streaming, or running tools, the composer stays
