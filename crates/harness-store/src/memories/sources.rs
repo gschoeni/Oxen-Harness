@@ -5,12 +5,12 @@ use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
-use sha2::{Digest, Sha256};
+use super::fingerprint;
 
 use super::{Inbox, Note};
 
 const NOTE_LIMIT: usize = 1_000;
-const FILE_LIMIT: u64 = 2 * 1024 * 1024;
+pub(super) const FILE_LIMIT: u64 = 2 * 1024 * 1024;
 const SCAN_LIMIT: usize = 8 * 1024 * 1024;
 
 pub(super) struct Sources {
@@ -180,12 +180,14 @@ fn add(out: &mut Inbox, root: &str, source: &str, filename: &str, body: &str) ->
         let ordinal = occurrences.entry(key).or_insert(0usize);
         // Even an unselected filename or section heading can be sensitive.
         let identity = format!("{root}\0{source}\0{filename}\0{key}\0{ordinal}");
-        let origin = format!("{:x}", Sha256::digest(identity));
+        let origin = fingerprint(&identity);
         *ordinal += 1;
-        let revision = format!("{:x}", Sha256::digest(format!("{origin}\0{text}")));
+        let revision = fingerprint(&format!("{origin}\0{text}"));
         out.available.push(Note {
             origin,
+            upstream: revision.clone(),
             revision,
+            changes: None,
             source: source.into(),
             title: title.chars().take(150).collect(),
             body: text.into(),

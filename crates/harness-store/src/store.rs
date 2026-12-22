@@ -300,6 +300,8 @@ pub enum HistoryError {
     Json(#[from] serde_json::Error),
     #[error("Memories changed since this review. Refresh and review the selection again.")]
     StaleMemory,
+    #[error("A memory copy must contain text and fit within 2 MiB.")]
+    InvalidMemory,
     #[error("session not found: {0}")]
     SessionNotFound(String),
     /// Writing an export to its destination failed (the store itself is fine).

@@ -3,8 +3,9 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use rusqlite::params;
+use rusqlite::{params, Connection};
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 
 use crate::{HistoryError, HistoryStore};
 use sources::Sources;
@@ -17,6 +18,9 @@ mod tests;
 pub struct Note {
     #[serde(skip)]
     origin: String,
+    #[serde(skip)]
+    upstream: String,
+    pub changes: Option<String>,
     pub revision: String,
     pub source: String,
     pub title: String,
@@ -48,6 +52,7 @@ impl Inbox {
         for n in &mut self.available {
             n.title.clear();
             n.body.clear();
+            n.changes = None;
         }
         self
     }
@@ -58,6 +63,61 @@ fn workspace(root: &Path) -> Result<String, HistoryError> {
         .into_os_string()
         .into_string()
         .map_err(|_| std::io::Error::other("Memory requires a UTF-8 project path").into())
+}
+
+fn fingerprint(text: &str) -> String {
+    format!("{:x}", Sha256::digest(text))
+}
+
+// SQLite keeps the last imported upstream revision even after a local edit.
+// The public revision tracks the actual approved contents used by recall.
+fn saved_notes(conn: &Connection, root: &str) -> Result<Vec<Note>, HistoryError> {
+    let mut stmt = conn.prepare(
+        "SELECT origin, revision, source, title, body FROM project_memories
+         WHERE workspace=? AND revision IS NOT NULL ORDER BY source,title,origin",
+    )?;
+    let notes = stmt.query_map([root], |row| {
+        let origin: String = row.get(0)?;
+        let body: String = row.get(4)?;
+        Ok(Note {
+            revision: fingerprint(&format!("{origin}\0{body}")),
+            origin,
+            body,
+            upstream: row.get(1)?,
+            source: row.get(2)?,
+            title: row.get(3)?,
+            update: false,
+            dismissed: false,
+            changes: None,
+        })
+    })?;
+    Ok(notes.collect::<Result<_, _>>()?)
+}
+
+fn reconcile(conn: &Connection, root: &str, mut inbox: Inbox) -> Result<Inbox, HistoryError> {
+    inbox.saved = saved_notes(conn, root)?;
+    let saved: HashMap<_, _> = inbox.saved.iter().map(|n| (&n.origin, n)).collect();
+    let mut stmt = conn.prepare("SELECT origin, seen FROM project_memories WHERE workspace=?")?;
+    let seen = stmt
+        .query_map([root], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?
+        .collect::<Result<HashMap<_, _>, _>>()?;
+    inbox.available.retain_mut(|n| {
+        n.dismissed = seen.get(&n.origin) == Some(&n.upstream);
+        let Some(old) = saved.get(&n.origin) else {
+            return true;
+        };
+        if old.upstream == n.upstream {
+            return false;
+        }
+        // A preview also approves replacing a specific local version.
+        n.revision = fingerprint(&format!("{}\0{}", n.upstream, old.revision));
+        n.update = true;
+        true
+    });
+    inbox.available.sort_by_key(|n| n.dismissed);
+    Ok(inbox)
 }
 
 impl HistoryStore {
@@ -90,49 +150,40 @@ impl HistoryStore {
     /// The agent already holds a canonical workspace. Never read another
     /// application's files on a model turn.
     pub fn project_memories(&self, root: &str) -> Result<Vec<Note>, HistoryError> {
-        let conn = self.lock()?;
-        let mut stmt = conn.prepare(
-            "SELECT origin, revision, source, title, body FROM project_memories
-            WHERE workspace=? AND revision IS NOT NULL ORDER BY source,title,origin",
-        )?;
-        let notes = stmt.query_map([root], |row| {
-            Ok(Note {
-                origin: row.get(0)?,
-                revision: row.get(1)?,
-                source: row.get(2)?,
-                title: row.get(3)?,
-                body: row.get(4)?,
-                update: false,
-                dismissed: false,
-            })
-        })?;
-        Ok(notes.collect::<Result<_, _>>()?)
+        saved_notes(&*self.lock()?, root)
     }
 
     fn scan_sources(&self, root: &str, sources: &Sources) -> Result<Inbox, HistoryError> {
-        let mut inbox = sources.scan(root);
-        inbox.saved = self.project_memories(root)?;
-        let conn = self.lock()?;
-        let mut stmt =
-            conn.prepare("SELECT origin, seen, revision FROM project_memories WHERE workspace=?")?;
-        let versions = stmt
-            .query_map([root], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    (r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?),
-                ))
-            })?
-            .collect::<Result<HashMap<_, _>, _>>()?;
-        inbox.available.retain_mut(|n| {
-            let Some((seen, saved)) = versions.get(&n.origin) else {
-                return true;
-            };
-            n.dismissed = seen == &n.revision;
-            n.update = saved.is_some();
-            saved.as_ref() != Some(&n.revision)
-        });
-        inbox.available.sort_by_key(|n| n.dismissed);
+        let raw = sources.scan(root);
+        let mut inbox = reconcile(&*self.lock()?, root, raw)?;
+        let saved: HashMap<_, _> = inbox.saved.iter().map(|n| (&n.origin, n)).collect();
+        for n in &mut inbox.available {
+            if let Some(old) = saved.get(&n.origin) {
+                let diff = similar::TextDiff::configure()
+                    .timeout(std::time::Duration::from_millis(25))
+                    .diff_lines(&old.body, &n.body);
+                n.changes = Some(diff.unified_diff().context_radius(2).to_string());
+            }
+        }
         Ok(inbox)
+    }
+
+    pub fn review_copies(
+        &self,
+        root: &Path,
+        import: &[String],
+        seen: &[String],
+        forget: &[String],
+        edits: &HashMap<String, String>,
+    ) -> Result<(), HistoryError> {
+        self.apply_copies(
+            &workspace(root)?,
+            &Sources::local()?,
+            import,
+            seen,
+            forget,
+            edits,
+        )
     }
 
     fn apply_sources(
@@ -143,40 +194,72 @@ impl HistoryStore {
         seen: &[String],
         forget: &[String],
     ) -> Result<(), HistoryError> {
-        let notes = if import.is_empty() && seen.is_empty() {
-            Vec::new()
+        self.apply_copies(root, sources, import, seen, forget, &HashMap::new())
+    }
+
+    fn apply_copies(
+        &self,
+        root: &str,
+        sources: &Sources,
+        import: &[String],
+        seen: &[String],
+        forget: &[String],
+        edits: &HashMap<String, String>,
+    ) -> Result<(), HistoryError> {
+        if edits
+            .values()
+            .any(|body| body.trim().is_empty() || body.len() as u64 > sources::FILE_LIMIT)
+        {
+            return Err(HistoryError::InvalidMemory);
+        }
+        let raw = if import.is_empty() && seen.is_empty() {
+            Inbox::default()
         } else {
-            sources.scan(root).available
+            sources.scan(root)
         };
-        let by_revision: HashMap<_, _> = notes.iter().map(|note| (&note.revision, note)).collect();
         let mut conn = self.lock()?;
         let tx = conn.transaction()?;
+        let inbox = reconcile(&tx, root, raw)?;
+        let available: HashMap<_, _> = inbox.available.iter().map(|n| (&n.revision, n)).collect();
+        let saved: HashMap<_, _> = inbox.saved.iter().map(|n| (&n.revision, n)).collect();
         for revision in forget {
-            if tx.execute(
-                "UPDATE project_memories SET revision=NULL, source=NULL,title=NULL,body=NULL
-                WHERE workspace=? AND revision=?",
-                params![root, revision],
-            )? != 1
-            {
-                return Err(HistoryError::StaleMemory);
+            let n = saved.get(revision).ok_or(HistoryError::StaleMemory)?;
+            tx.execute(
+                "UPDATE project_memories SET revision=NULL,source=NULL,title=NULL,body=NULL
+                WHERE workspace=? AND origin=?",
+                params![root, n.origin],
+            )?;
+        }
+        for (revision, body) in edits {
+            if import.contains(revision) {
+                continue;
             }
+            let n = saved
+                .get(revision)
+                .filter(|_| !forget.contains(revision))
+                .ok_or(HistoryError::StaleMemory)?;
+            tx.execute(
+                "UPDATE project_memories SET body=? WHERE workspace=? AND origin=?",
+                params![body, root, n.origin],
+            )?;
         }
         for revision in seen {
-            let n = by_revision.get(revision).ok_or(HistoryError::StaleMemory)?;
+            let n = available.get(revision).ok_or(HistoryError::StaleMemory)?;
             tx.execute(
                 "INSERT INTO project_memories(workspace,origin,seen) VALUES (?,?,?)
                 ON CONFLICT(workspace,origin) DO UPDATE SET seen=excluded.seen",
-                params![root, n.origin, revision],
+                params![root, n.origin, n.upstream],
             )?;
         }
         for revision in import {
-            let n = by_revision.get(revision).ok_or(HistoryError::StaleMemory)?;
+            let n = available.get(revision).ok_or(HistoryError::StaleMemory)?;
+            let body = edits.get(revision).unwrap_or(&n.body);
             tx.execute(
                 "INSERT INTO project_memories(workspace,origin,seen,revision,source,title,body)
                 VALUES (?1,?2,?3,?3,?4,?5,?6) ON CONFLICT(workspace,origin) DO UPDATE SET
                 seen=excluded.seen, revision=excluded.revision, source=excluded.source,
                 title=excluded.title, body=excluded.body",
-                params![root, n.origin, revision, n.source, n.title, n.body],
+                params![root, n.origin, n.upstream, n.source, n.title, body],
             )?;
         }
         tx.commit()?;

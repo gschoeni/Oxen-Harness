@@ -78,7 +78,13 @@ fn approvals_are_scoped_versioned_and_reversible() {
         .apply_sources("/repo", &sources, &[], &[], &[saved[0].revision.clone()])
         .is_err());
     store
-        .apply_sources("/repo", &sources, &[], &[], &changes.pending())
+        .apply_sources(
+            "/repo",
+            &sources,
+            &[],
+            &[],
+            &[scan().unwrap().saved[0].revision.clone()],
+        )
         .unwrap();
     assert!(store.project_memories("/repo").unwrap().is_empty());
     assert!(scan().unwrap().pending().is_empty());
@@ -162,4 +168,45 @@ fn a_single_codex_index_cannot_bypass_the_note_count_limit() {
     let inbox = store.scan_sources("/repo", &sources).unwrap();
     assert_eq!(inbox.available.len(), 1000);
     assert!(!inbox.warnings.is_empty());
+}
+
+#[test]
+fn a_local_edit_survives_rescans_and_compares_against_the_next_source() {
+    let (_dir, sources, store) = fixture();
+    let file = sources.claude.join("projects/-repo/memory/build.md");
+    fs::write(&file, "# Tests\nUse the old runner").unwrap();
+    let scan = || store.scan_sources("/repo", &sources).unwrap();
+    let ids = scan().pending();
+    let edits = HashMap::from([(ids[0].clone(), "Use the project runner".into())]);
+    store
+        .apply_copies("/repo", &sources, &ids, &[], &[], &edits)
+        .unwrap();
+    let after = scan();
+    assert!(after.available.is_empty());
+    let saved = &after.saved[0];
+    assert_eq!(saved.body, "Use the project runner");
+    assert_ne!(saved.revision, ids[0]);
+    fs::write(&file, "# Tests\nRun nextest").unwrap();
+    let update = scan();
+    let patch = update.available[0].changes.as_deref().unwrap();
+    assert!(patch.contains("-Use the project runner") && patch.contains("+Run nextest"));
+    let edits = HashMap::from([(saved.revision.clone(), "Latest personal version".into())]);
+    store
+        .apply_copies("/repo", &sources, &[], &[], &[], &edits)
+        .unwrap();
+    assert!(store
+        .apply_copies(
+            "/repo",
+            &sources,
+            &update.pending(),
+            &[],
+            &[],
+            &HashMap::new()
+        )
+        .is_err());
+    assert!(store
+        .apply_copies("/repo", &sources, &[], &[], &[], &edits)
+        .is_err());
+    assert_eq!(scan().saved[0].body, "Latest personal version");
+    assert_eq!(fs::read_to_string(file).unwrap(), "# Tests\nRun nextest");
 }
