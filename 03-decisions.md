@@ -5,6 +5,19 @@
 
 ---
 
+## Repeated reads and command output — 2026-12-21
+
+Compare fresh results at request time. A filesystem cache could miss an
+external change or skip approval. Only replace a later copy of the same
+numbered read, with identical arguments and output, within 12 messages
+and before the next user message. Rechecking after compaction restores
+the full text if the original disappears. Keep the full history for
+resume, review, and the loop guard.
+
+Sequential commands in one reply all feed the same next model request.
+Share the byte allowance with reads and keep both ends of a long log.
+The overflow store retains the full log for selective retrieval.
+
 ## Unattended coding — 2026-12-21
 
 The [Hugging Face Oppi experiment](https://huggingface.co/blog/harness-hub/introducing-oppi-a-pi-plugin-optimized-for-the-har)

@@ -66,6 +66,44 @@ pub(crate) fn pending_results(messages: &[ChatMessage]) -> usize {
         .count()
 }
 
+pub(crate) const REPEATED_READ: &str =
+    "[Read again. Output identical to the earlier read with these arguments.]";
+
+/// Elide only later copies of large numbered reads. The read itself still
+/// ran, including permission and freshness checks. Rebuild the matches from
+/// the current request so removing the first copy restores the next one.
+pub(crate) fn repeated_reads(
+    messages: &[ChatMessage],
+) -> impl Iterator<Item = (usize, usize)> + '_ {
+    let mut recent = std::collections::HashMap::<&str, (usize, &str)>::new();
+    paired_tool_results(messages).filter_map(move |(i, call, text)| {
+        if call.name != harness_tools::READ_FILE_TOOL {
+            return None;
+        }
+        let args = call.arguments.as_str();
+        if text.len() < 1024
+            || !text
+                .split_once('\t')
+                .is_some_and(|(n, _)| n.trim().parse::<usize>().is_ok())
+        {
+            recent.remove(args);
+            return None;
+        }
+        if let Some(&(previous, original)) = recent.get(args) {
+            if i - previous <= 12
+                && text == original
+                && !messages[previous..i].iter().any(|m| m.role == "user")
+            {
+                // Keep the original index. A chain of references could
+                // otherwise point to a read arbitrarily far in the past.
+                return Some((i, text.len() - REPEATED_READ.len()));
+            }
+        }
+        recent.insert(args, (i, text));
+        None
+    })
+}
+
 /// Replace the content of all but the most recent `keep_recent_tools` `tool`
 /// messages with a short stub, returning the number of characters freed.
 ///

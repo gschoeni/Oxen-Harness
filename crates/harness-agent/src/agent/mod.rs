@@ -735,7 +735,17 @@ impl Agent {
     }
 
     fn raw_context_tokens(&self) -> usize {
-        budget::estimate_prompt_tokens_with_tool_chars(&self.messages, self.tool_block().chars)
+        let raw =
+            budget::estimate_prompt_tokens_with_tool_chars(&self.messages, self.tool_block().chars);
+        // Optional compression can remove the earlier copy. As for other
+        // compressed output, budget conservatively until we have usage.
+        if self.config.compression == harness_compress::CompressionMode::On {
+            return raw;
+        }
+        let saved = crate::compact::repeated_reads(&self.messages)
+            .map(|(_, bytes)| bytes)
+            .sum();
+        raw.saturating_sub(budget::estimate_tokens_for_chars(saved))
     }
 
     fn tool_block(&self) -> &ToolBlock {

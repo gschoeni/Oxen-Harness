@@ -895,8 +895,8 @@ impl Agent {
         );
         let calls = &assembled.tool_calls;
 
-        let page = self.read_page_bytes(calls);
-        let page_for = |name: &str| page.filter(|_| super::results::paged_read(name));
+        let page = self.result_page_bytes(calls);
+        let page_for = |name: &str| page.filter(|_| super::results::shares_result_budget(name));
         let mut prepared = Vec::with_capacity(calls.len());
         for (index, call) in calls.iter().enumerate() {
             let page_bytes = page_for(&call.function.name);
@@ -1071,6 +1071,95 @@ mod tests {
     use tokio_util::sync::CancellationToken;
 
     use super::*;
+
+    #[tokio::test]
+    async fn commands_and_reads_share_room_and_each_failure_keeps_its_last_line() {
+        use harness_tools::{CallContext, ToolError, TypedTool};
+
+        struct BuildLog;
+        #[async_trait::async_trait]
+        impl TypedTool for BuildLog {
+            const NAME: &'static str = "run_shell";
+            type Args = serde_json::Value;
+            fn description(&self) -> &str {
+                "build"
+            }
+            fn concurrency(&self) -> Concurrency {
+                Concurrency::Exclusive
+            }
+            async fn run(&self, _: Self::Args, call: &CallContext) -> Result<String, ToolError> {
+                Ok(log(call.call_id.as_deref().unwrap()))
+            }
+        }
+        fn log(id: &str) -> String {
+            format!("exit_code: 1\n{}\nfailed {id}", "🦀".repeat(6000))
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("input"), "row\n".repeat(1800)).unwrap();
+        let workspace = harness_tools::Workspace::new(dir.path()).unwrap();
+        let tools = ToolRegistry::default_for_workspace(workspace)
+            .only(&["read_file", "retrieve_original"])
+            .with_typed(BuildLog);
+        let overflow = tools.overflow_store().unwrap().clone();
+        let store = Arc::new(HistoryStore::open_in_memory().unwrap());
+        let session = test_session(&store, "m");
+        let mut agent = Agent::new(
+            OxenClient::new("http://localhost", "key", "m"),
+            tools,
+            store,
+            session,
+            AgentConfig {
+                system_prompt: None,
+                context_window: Some(8192),
+                response_reserve: Some(1024),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let tool_calls = (0..5)
+            .map(|i| harness_llm::ToolCall {
+                id: format!("c{i}"),
+                kind: "function".into(),
+                function: harness_llm::FunctionCall {
+                    name: if i == 0 { "read_file" } else { "run_shell" }.into(),
+                    arguments: r#"{"path":"input"}"#.into(),
+                },
+            })
+            .collect::<Vec<_>>();
+        agent
+            .push(ChatMessage::assistant_with_tools(
+                String::new(),
+                tool_calls.clone(),
+            ))
+            .unwrap();
+        let reply = AssembledMessage {
+            tool_calls,
+            ..Default::default()
+        };
+        agent
+            .run_tool_calls(&reply, &mut TurnState::default(), &mut |_| {})
+            .await
+            .unwrap();
+        assert!(
+            agent.context_tokens() <= 7168,
+            "used {}",
+            agent.context_tokens()
+        );
+        for (i, result) in agent.messages()[1..].iter().enumerate() {
+            let text = result.content_text().unwrap();
+            if i == 0 {
+                assert!(text.contains("continue with offset="));
+            } else {
+                let id = format!("c{i}");
+                let hash = harness_compress::ccr::hash_content(&log(&id));
+                assert!(text.starts_with("exit_code: 1"));
+                assert!(text.contains(&format!("failed {id}")));
+                assert!(text.contains(&hash));
+                assert_eq!(overflow.get(&hash).unwrap(), log(&id));
+            }
+        }
+    }
 
     #[tokio::test]
     async fn parallel_reads_page_at_the_source_and_fit_a_small_window() {

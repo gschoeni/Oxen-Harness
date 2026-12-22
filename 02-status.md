@@ -5,6 +5,15 @@
 
 ---
 
+## Tool result efficiency — 2026-12-21
+
+The shared agent sends one full copy of identical recent large reads and
+budgets command logs alongside file pages. A scripted six-request run of
+`sparse-table` read lines 1–699 and 992 three times, edited the three keys,
+then checked the same lines again. Against `45cac6c`, total estimated prompt
+tokens dropped from 47,277 to 27,936 with the same verified files. This
+measures a repeated-read workload with no provider usage or pricing data.
+
 ## Coding efficiency — 2026-12-21
 
 `--coding -p` gives fresh headless turns a stable set of up to nine tools.

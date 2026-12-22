@@ -500,8 +500,11 @@ A whole-file overwrite requires seeing every line. If a line exceeds
 the 2,000-character display limit, the guard blocks a whole-file overwrite.
 Use `edit_file` for changes to the other lines.
 
-Parallel file reads, searches, fetches and retrievals share space in the
-next prompt. Long command previews show both the exit status and the
+Reads, searches, fetches, retrievals and command logs from one reply share
+space in the next prompt. Every file read still runs. If a large numbered
+result exactly repeats a recent read with the same arguments in this turn,
+the model gets a short confirmation while the earlier copy is visible.
+The transcript keeps both results. Long command previews show the status and
 last diagnostic. When a result has a `<<ccr:…>>` handle, `retrieve_original`
 can read selected lines, find text with `grep`, or pull one value from a
 JSON document with `"pointer":"/items/0/title"`. A long result gives a

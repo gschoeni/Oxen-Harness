@@ -305,7 +305,7 @@ pub struct AgentConfig {
     /// [`crate::checkpoint`]), shared with its lanes. `None` (the default)
     /// takes none: a host opts a session in.
     pub checkpoints: Option<Arc<crate::checkpoint::TurnCheckpoints>>,
-    /// Inline result limit in characters. Parallel reads share this limit
+    /// Inline result limit in characters. Reads and commands share this limit
     /// in UTF-8 bytes, scaled to fit the remaining prompt. Reads page at
     /// the source when possible. Other large results get a preview and a
     /// `<<ccr:HASH>>` retrieval handle. Zero disables both policies.

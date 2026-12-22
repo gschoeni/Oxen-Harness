@@ -1,4 +1,4 @@
-//! Keep parallel reads within the next prompt and bulky results recoverable.
+//! Keep a reply's reads and command logs within the next prompt.
 
 use super::Agent;
 use crate::budget;
@@ -6,15 +6,16 @@ use crate::budget;
 /// How much of a parked tool result the model still sees inline.
 const PARKED_PREVIEW_CHARS: usize = 4_000;
 
-pub(super) fn paged_read(tool: &str) -> bool {
-    matches!(
-        tool,
-        harness_tools::READ_FILE_TOOL
-            | harness_tools::SEARCH_FILES_TOOL
-            | harness_tools::FIND_FILES_TOOL
-            | harness_tools::WEB_FETCH_TOOL
-            | harness_tools::RETRIEVE_ORIGINAL_TOOL
-    )
+pub(super) fn shares_result_budget(tool: &str) -> bool {
+    is_command_output(tool)
+        || matches!(
+            tool,
+            harness_tools::READ_FILE_TOOL
+                | harness_tools::SEARCH_FILES_TOOL
+                | harness_tools::FIND_FILES_TOOL
+                | harness_tools::WEB_FETCH_TOOL
+                | harness_tools::RETRIEVE_ORIGINAL_TOOL
+        )
 }
 
 /// Tools whose results are already cut to size by the tool itself — a
@@ -46,15 +47,31 @@ pub(super) fn command_preview(output: &str, cap: usize) -> String {
     crate::compact::head_and_tail(output, cap / 2, cap - cap / 2)
 }
 
+/// The UI clips by character. In a prompt, a byte budget must also hold
+/// when a long progress line consists entirely of multibyte characters.
+fn preview_bytes(output: &str, cap: usize) -> String {
+    if output.len() <= cap {
+        return output.to_owned();
+    }
+    let head = output.floor_char_boundary(cap / 2);
+    let tail = output.ceil_char_boundary(output.len() - (cap - head));
+    format!(
+        "{}\n[… {} bytes omitted …]\n{}",
+        &output[..head],
+        tail - head,
+        &output[tail..]
+    )
+}
+
 impl Agent {
-    /// Share one result allowance across a batch of independent reads.
+    /// Commands run sequentially but their logs all enter the same request.
     /// Leave a fifth of the available space for message framing, path rules
     /// and estimation error. Share the minimum as well, leaving enough
     /// for each continuation hint. Source reads always show one line.
-    pub(super) fn read_page_bytes(&self, calls: &[harness_llm::ToolCall]) -> Option<usize> {
+    pub(super) fn result_page_bytes(&self, calls: &[harness_llm::ToolCall]) -> Option<usize> {
         let count = calls
             .iter()
-            .filter(|c| paged_read(&c.function.name))
+            .filter(|c| shares_result_budget(&c.function.name))
             .count();
         let cap = self.config.tool_result_cap;
         if count == 0 || cap == 0 {
@@ -96,23 +113,24 @@ impl Agent {
             return result;
         };
         let preview = PARKED_PREVIEW_CHARS.min(cap.saturating_sub(320));
-        let Some(hash) = store.put_if_fits(&result) else {
-            // Each Unicode scalar in either end can take up to four bytes.
-            let preview = if page_bytes.is_some() {
-                preview / 4
+        let ends = || {
+            if page_bytes.is_some() {
+                preview_bytes(&result, preview)
             } else {
-                preview
-            };
+                command_preview(&result, preview)
+            }
+        };
+        let Some(hash) = store.put_if_fits(&result) else {
             return format!(
                 "{}\n[Output exceeded storage capacity. The omitted text was not saved. Narrow the request.]",
-                command_preview(&result, preview),
+                ends(),
             );
         };
         let description = harness_compress::ccr::describe(&hash, "full_output", &result);
         if is_command_output(tool) {
             return format!(
                 "{}\n[Full output: {description}. Use retrieve_original with lines or grep for the omitted middle.]",
-                command_preview(&result, preview),
+                ends(),
             );
         }
 

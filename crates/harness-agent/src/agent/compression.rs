@@ -107,11 +107,19 @@ impl Agent {
     /// protects errors, small output, and anything already compressed.
     /// Candidates are compressed in batches (see `compression_plan`), so a
     /// message already sent stays as it was sent until the next batch. In
-    /// `Audit` mode the report is computed but the original messages are
-    /// returned; in `Off` this is exactly [`Agent::outbound_messages`].
-    ///
-    /// [`Agent::outbound_messages`]: Agent#method.outbound_messages
+    /// `Audit` mode the report is computed without applying compression.
     pub(super) fn prepare_outbound(&mut self) -> (Vec<ChatMessage>, CompressionReport) {
+        let (mut messages, report) = self.compress_stale_results();
+        // Match against what the model can actually see. If a prior copy
+        // was compressed away, a fresh read must still return the text.
+        let repeats: Vec<_> = crate::compact::repeated_reads(&messages).collect();
+        for (i, _) in repeats {
+            messages[i].content = Some(crate::compact::REPEATED_READ.into());
+        }
+        (messages, report)
+    }
+
+    fn compress_stale_results(&mut self) -> (Vec<ChatMessage>, CompressionReport) {
         let mut messages = self.outbound_messages();
         let mut report = CompressionReport::default();
         if self.config.compression == CompressionMode::Off {
@@ -442,6 +450,80 @@ mod tests {
         let (_, report) = agent.prepare_outbound();
         assert_eq!(report.results_compressed, 2);
         assert!(crate::compact::prunable_tool_chars(&agent.messages, 2) > 0);
+    }
+
+    #[test]
+    fn repeated_reads_keep_the_prefix_and_history_and_recover_when_the_first_is_gone() {
+        use harness_llm::{FunctionCall, ToolCall};
+        let store = Arc::new(HistoryStore::open_in_memory().unwrap());
+        let session = test_session(&store, "m");
+        let client = OxenClient::new("http://localhost", "k", "m");
+        let config = AgentConfig {
+            system_prompt: None,
+            ..Default::default()
+        };
+        let mut agent = Agent::new(
+            client.clone(),
+            ToolRegistry::new(),
+            store.clone(),
+            session.clone(),
+            config.clone(),
+        )
+        .unwrap();
+        let body = "     1\tconfig = 'value'\n".repeat(150);
+        let read = |agent: &mut Agent, path: &str, output: &str| {
+            let call = ToolCall {
+                id: "r".into(),
+                kind: "function".into(),
+                function: FunctionCall {
+                    name: "read_file".into(),
+                    arguments: serde_json::json!({"path":path}).to_string(),
+                },
+            };
+            agent
+                .push(ChatMessage::assistant_with_tools(String::new(), vec![call]))
+                .unwrap();
+            agent.push(ChatMessage::tool_result("r", output)).unwrap();
+        };
+        read(&mut agent, "a", &body);
+        let prefix = agent.prepare_outbound().0;
+        read(&mut agent, "b", &body);
+        read(&mut agent, "a", &body);
+        let sent = agent.prepare_outbound().0;
+        assert_eq!(&sent[..2], &prefix);
+        assert_eq!(sent[3].content_text().unwrap(), body);
+        assert!(sent[5].content_text().unwrap().len() < 150);
+        assert_eq!(sent[5].tool_call_id.as_deref(), Some("r"));
+        assert_eq!(agent.messages()[5].content_text().unwrap(), body);
+        assert!(
+            agent
+                .context_tokens()
+                .abs_diff(crate::budget::estimate_prompt_tokens(&sent, &[]))
+                <= 1
+        );
+
+        let mut resumed =
+            Agent::resume_from_store(client, ToolRegistry::new(), store, session, config).unwrap();
+        assert_eq!(resumed.messages()[5].content_text().unwrap(), body);
+        assert_eq!(resumed.prepare_outbound().0, sent);
+        crate::compact::prune_tool_results(&mut resumed.messages, 2);
+        assert_eq!(
+            resumed.prepare_outbound().0[5].content_text().unwrap(),
+            body
+        );
+
+        let changed = body.replacen("value", "other", 1);
+        read(&mut agent, "a", &changed);
+        assert_eq!(
+            agent.prepare_outbound().0[7].content_text().unwrap(),
+            changed
+        );
+        agent.push(ChatMessage::user("check again")).unwrap();
+        read(&mut agent, "a", &changed);
+        assert_eq!(
+            agent.prepare_outbound().0[10].content_text().unwrap(),
+            changed
+        );
     }
 
     #[test]
