@@ -19,7 +19,8 @@
 .memory-notice > svg, .memory-actions button[aria-pressed="true"] { color: var(--accent); }
 .memory-notice > div { flex: 1 1 230px; }
 .memory-notice p { color: var(--text-secondary); margin: var(--space-1) 0 0; }
-.settings-page.memory-page { gap: var(--space-4); }
+.settings-page.memory-page { gap: var(--space-4); height: 100%; }
+.memory-page > * { flex-shrink: 0; }
 .memory-page .settings-section { gap: var(--space-2); }
 .memory-page .settings-blurb { max-width: none; }
 .memory-page, .memory-notice { overflow-wrap: anywhere; }
@@ -97,7 +98,7 @@
 .memory-row button { min-width: 0; font-family: inherit; line-height: 1.35; }
 .memory-row button span { display: block; font-size: var(--text-xs); color: var(--text-secondary); margin-top: var(--space-1); }
 .memory-row input { width: 16px; height: 16px; flex: none; margin: 0; }
-.memory-empty, .memory-browser { height: clamp(260px, 100vh - 416px, 640px); }
+.memory-empty, .memory-browser { flex: 1 0 196px; max-height: 640px; }
 .memory-empty {
   display: grid;
   place-items: center;
@@ -196,3 +197,15 @@
 .memory-compose { display: grid; gap: var(--space-2); }
 .memory-compose textarea { min-height: 5em; resize: vertical; width: 100%; }
 .memory-compose label { margin-right: auto; }
+
+.memory-actions.memory-controls > :last-child,
+.memory-actions.memory-shortcuts > :last-child { margin-left: 0; }
+.memory-shortcuts { margin-left: auto; gap: var(--space-2); }
+.memory-shortcuts:empty { display: none; }
+.memory-controls label { margin-right: auto; }
+.memory-footer .hint { flex: 1 1 140px; }
+@media (max-width: 940px) {
+  .memory-shortcuts { order: 1; margin-left: 0; width: 100%; }
+  .memory-page .settings-section, .memory-page .memory-actions { gap: var(--space-2); }
+  .settings-page.memory-page { gap: var(--space-3); }
+}

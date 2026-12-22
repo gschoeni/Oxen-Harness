@@ -228,3 +228,21 @@ it("saves explicitly scoped native notes, changes learning and undoes by revisio
   await userEvent.click(await screen.findByRole("button", { name: "Undo last save" }));
   expect(ipc.manageMemory).toHaveBeenCalledWith(target, { action: "undo", revision: "current" });
 });
+
+it("keeps the source restriction after going back to refine an import", async () => {
+  render(<MemoriesPage />);
+  await userEvent.click(await screen.findByRole("button", { name: "Review Claude (1)" }));
+  await userEvent.click(screen.getByText("Back to notes"));
+  await userEvent.click(screen.getByText("Review selected (1)"));
+  await userEvent.click(screen.getByRole("button", { name: /Import selected/ }));
+  expect(ipc.reviewMemories).toHaveBeenCalledWith(target, ["a"], ["a"], [], {});
+});
+
+it("requires confirmation before sending chat excerpts for assisted learning", async () => {
+  render(<MemoriesPage />);
+  await userEvent.selectOptions(await screen.findByLabelText("Learning"), "assisted");
+  expect(ipc.manageMemory).not.toHaveBeenCalled();
+  expect(screen.getByText(/eight recent project notes/i)).toBeInTheDocument();
+  await userEvent.click(screen.getByText("Enable model review"));
+  expect(ipc.manageMemory).toHaveBeenCalledWith(target, { action: "mode", mode: "assisted" });
+});

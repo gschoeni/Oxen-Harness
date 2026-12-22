@@ -65,7 +65,7 @@ const NAV: {
   { page: "local-models", icon: <Cpu size={18} />, label: "Local models", blurb: "Download & run on-device" },
   { page: "tools", icon: <Wrench size={18} />, label: "Tools", blurb: "What it can do", group: "Teaching the agent" },
   { page: "skills", icon: <GraduationCap size={18} />, label: "Skills", blurb: "What it knows how to do" },
-  { page: "memories", icon: <BookOpen size={18} />, label: "Memories", blurb: "Project notes from Claude & Codex" },
+  { page: "memories", icon: <BookOpen size={18} />, label: "Memories", blurb: "Learning, saved notes & imports" },
   { page: "rules", icon: <Radar size={18} />, label: "Rules", blurb: "What it must not do" },
   { page: "permissions", icon: <ShieldCheck size={18} />, label: "Permissions", blurb: "When it asks you first", group: "How it works" },
   { page: "preview", icon: <Globe size={18} />, label: "Preview", blurb: "Live app preview & dev servers" },

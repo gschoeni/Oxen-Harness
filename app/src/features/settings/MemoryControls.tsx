@@ -8,7 +8,7 @@ const explanations = {
   auto: "Learns clear preferences and corrections locally. No extra model calls.",
   manual: "Only learns when you explicitly ask it to remember something.",
   off: "Automatic learning and recall are paused. Saved notes stay on this device.",
-  assisted: "A review model can also extract project facts from short chat excerpts. Uses credits.",
+  assisted: "Every four eligible turns, the small model (or chat model if unset) can review short chat excerpts and up to eight recent project notes. Uses credits.",
 };
 
 interface Props {
@@ -22,6 +22,7 @@ export function MemoryControls({ inbox, locked, change, reviewSource }: Props) {
   const [draft, setDraft] = useState<string>();
   const [personal, setPersonal] = useState(false);
   const [confirm, setConfirm] = useState(false);
+  const undo = inbox.undo;
   const mode = inbox.mode ?? "auto";
   const sensitive = credentialHint(draft ?? "");
   if (draft !== undefined) {
@@ -56,9 +57,16 @@ export function MemoryControls({ inbox, locked, change, reviewSource }: Props) {
         <option value="off">Off</option>
       </select></label>
       {!confirm && <>
+        <div className="memory-actions memory-shortcuts">
+          {["Claude", "Codex"].map((source) => {
+            const count = inbox.available.filter((n) => n.source === source).length;
+            return count > 0 && <Button key={source} size="sm" disabled={locked}
+              onClick={() => reviewSource(source)}>Review {source} ({count})</Button>;
+          })}
+        </div>
         <Button size="sm" disabled={locked} onClick={() => { setPersonal(false); setDraft(""); }}><Plus size={14}/> Add memory</Button>
-        {inbox.undo && <Button size="sm" variant="ghost" disabled={locked}
-          onClick={() => void change({ action: "undo", revision: inbox.undo! })}><Undo2 size={14}/> Undo last save</Button>}
+        {undo && <Button size="sm" variant="ghost" disabled={locked}
+          onClick={() => void change({ action: "undo", revision: undo })}><Undo2 size={14}/> Undo last save</Button>}
       </>}
     </div>
     <p className="settings-blurb">{explanations[confirm ? "assisted" : mode]}</p>
@@ -67,12 +75,6 @@ export function MemoryControls({ inbox, locked, change, reviewSource }: Props) {
       <Button size="sm" variant="primary" disabled={locked} onClick={async () => {
         if (await change({ action: "mode", mode: "assisted" })) setConfirm(false);
       }}>Enable model review</Button>
-    </div> : <div className="memory-actions">
-      {["Claude", "Codex"].map((source) => {
-        const count = inbox.available.filter((n) => n.source === source).length;
-        return count > 0 && <Button key={source} size="sm" disabled={locked}
-          onClick={() => reviewSource(source)}>Review {source} ({count})</Button>;
-      })}
-    </div>}
+    </div> : null}
   </>;
 }

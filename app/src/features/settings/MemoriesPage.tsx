@@ -115,6 +115,11 @@ function Library({ target }: { target: MemoryTarget }) {
   const [editing, setEditing] = useState<string>();
   const [removing, setRemoving] = useState(false);
   const [sourceReview, setSourceReview] = useState<string>();
+  // Going back to refine a source review must leave other sources pending.
+  useEffect(() => {
+    if (!selected.length) setSourceReview(undefined);
+  }, [selected]);
+
   async function change(action: MemoryChange) {
     setBusy(true);
     setError("");
@@ -224,7 +229,7 @@ function Library({ target }: { target: MemoryTarget }) {
       setStatus(importing ? "Imported " + selected.length + ". Relevant copies are available on your next turn." :
         action === "edit" ? "Saved this copy. The original is unchanged." : "Forgot this copy. The original is unchanged.");
       setReview(false);
-      setSourceReview(undefined);
+      if (importing) setSourceReview(undefined);
       setEditing(undefined);
       setRemoving(false);
       if (importing) {
@@ -254,6 +259,7 @@ function Library({ target }: { target: MemoryTarget }) {
         </div>
         {!review && inbox && <MemoryControls inbox={inbox} locked={locked || !!selected.length || removing}
           change={change} reviewSource={(source) => {
+            switchList("All");
             setSourceReview(source);
             setSelected(available.filter((n) => n.source === source).map((n) => n.revision));
             setReview(true);
@@ -261,14 +267,14 @@ function Library({ target }: { target: MemoryTarget }) {
             setStatus("");
           }} />}
         {!review && !!available.length && <p className="settings-blurb">
-          Review includes skipped notes. Codex notes can span projects. Relevant excerpts may reach your model.
+          Review includes skipped notes. Codex can span projects. Relevant excerpts may reach your model.
         </p>}
         {status && <p role="status">{status}</p>}
         {error && <p role="alert">{error}</p>}
         {inbox?.warnings.map((warning, i) => <p key={i} role="alert">{warning}</p>)}
       </section>
       {!inbox ? !error && <p className="hint">Looking for memories…</p> :
-        review ? <MemoryReview target={target} notes={chosen} busy={busy} back={() => { setReview(false); setSourceReview(undefined); setError(""); }}
+        review ? <MemoryReview target={target} notes={chosen} busy={busy} back={() => { setReview(false); setError(""); }}
           change={revise} save={() => void save("import")} /> :
         <>
           <div className="memory-actions">
@@ -326,7 +332,7 @@ function Library({ target }: { target: MemoryTarget }) {
                   else { revise(current.revision, editing); setEditing(undefined); }
                 }} />
             </div>}
-          <div className="memory-actions">
+          <div className="memory-actions memory-footer">
             {isSaved && current && (removing ? <>
               <span>Remove this saved copy?</span>
               <Button size="sm" disabled={locked} onClick={() => setRemoving(false)}>Cancel</Button>
@@ -335,7 +341,7 @@ function Library({ target }: { target: MemoryTarget }) {
             {!removing && (selected.length > 0 || !isSaved) && <>
               <span className="hint">{hidden ? hidden + " selected outside this view" :
                 selected.length ? "Check your copies before importing." : "Choose the notes you want to bring over."}</span>
-              <Button variant="primary" disabled={!selected.length || locked} onClick={() => { setStatus(""); setSourceReview(undefined); setReview(true); }}>
+              <Button variant="primary" disabled={!selected.length || locked} onClick={() => { setStatus(""); setReview(true); }}>
                 Review selected ({selected.length})
               </Button>
             </>}
