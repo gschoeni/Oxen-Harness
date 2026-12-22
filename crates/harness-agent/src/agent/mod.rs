@@ -454,10 +454,17 @@ impl Agent {
         Ok(agent)
     }
 
-    fn restore_cache_clock(&mut self) -> Result<(), AgentError> {
+    fn reset_request_state(&mut self) {
         self.cache_state = Default::default();
+        self.last_model_call = None;
         self.prev_request_hashes.clear();
         self.prev_tools_hash = None;
+        self.token_ratio = 1.0;
+        self.refused_prompt_tokens = None;
+    }
+
+    fn restore_cache_clock(&mut self) -> Result<(), AgentError> {
+        self.reset_request_state();
         self.last_model_call = self
             .store
             .last_turn_age(self.session_id())?
@@ -530,10 +537,7 @@ impl Agent {
         self.completion_tokens_used = 0;
         self.cached_prompt_tokens_used = 0;
         self.cache_write_tokens_used = 0;
-        self.last_model_call = None;
-        self.cache_state = Default::default();
-        self.prev_request_hashes = Vec::new();
-        self.prev_tools_hash = None;
+        self.reset_request_state();
         self.tokens_saved = 0;
         self.rule_history = crate::rules::RuleHistory::default();
         self.invalidate_prefire();
@@ -565,8 +569,8 @@ impl Agent {
         self.rule_history = rule_history;
         // Seed the cumulative count from the loaded transcript so a resumed
         // session's dashboard reflects prior usage instead of starting at 0.
-        self.tokens_used = self.context_tokens();
         self.restore_cache_clock()?;
+        self.tokens_used = self.context_tokens();
         self.rehydrate_file_state();
         self.invalidate_prefire();
         Ok(())
@@ -647,11 +651,7 @@ impl Agent {
     pub fn set_model(&mut self, model: impl Into<String>) {
         let model = model.into();
         if self.config.model != model {
-            self.cache_state = Default::default();
-            self.last_model_call = None;
-            self.token_ratio = 1.0;
-            self.prev_request_hashes.clear();
-            self.prev_tools_hash = None;
+            self.reset_request_state();
         }
         self.config.model = model;
     }
@@ -661,6 +661,9 @@ impl Agent {
     /// disturbing the transcript or session. Pair with [`Self::set_model`] so the
     /// request's model matches the new endpoint.
     pub fn set_client(&mut self, client: OxenClient) {
+        if self.client.base_url() != client.base_url() {
+            self.reset_request_state();
+        }
         self.client = client;
     }
 

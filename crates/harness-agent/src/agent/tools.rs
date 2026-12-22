@@ -896,6 +896,36 @@ mod tests {
         Arc::new(gate)
     }
 
+    #[tokio::test]
+    async fn verification_obeys_the_shell_gate_and_disabled_tool() {
+        let _env = env_guard();
+        let home = tempfile::tempdir().unwrap();
+        let workspace = harness_tools::Workspace::new(home.path()).unwrap();
+        for disabled in [false, true] {
+            let mut tools = ToolRegistry::default_for_workspace(workspace.clone());
+            if disabled {
+                tools.remove(harness_tools::RUN_SHELL_TOOL);
+            }
+            let (agent, _, _) = agent_with(
+                "http://127.0.0.1:1".into(),
+                tools,
+                Some(plan_mode_gate(home.path())),
+            );
+            let error = agent
+                .verify_command("touch unexpected")
+                .await
+                .err()
+                .unwrap();
+            let reason = if disabled {
+                "requires run_shell"
+            } else {
+                "verification refused"
+            };
+            assert!(error.to_string().contains(reason), "{error}");
+            assert!(!home.path().join("unexpected").exists());
+        }
+    }
+
     /// A lane's gate never asks — it auto-denies — and hosts turn the
     /// resolved-as-denied event into the lane's "could not run … (needs
     /// approval)" note. That event has to fire for a headless gate too, or

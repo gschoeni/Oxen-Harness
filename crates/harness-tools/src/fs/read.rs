@@ -369,7 +369,7 @@ impl ReadBatch {
 
 struct Page<'a> {
     selection: &'a Selection,
-    ranges: std::iter::Peekable<std::iter::Copied<std::slice::Iter<'a, (usize, usize)>>>,
+    ranges: &'a [(usize, usize)],
     result: FileRead,
     remaining: usize,
     byte_limit: bool,
@@ -380,7 +380,7 @@ impl<'a> Page<'a> {
     fn new(selection: &'a Selection, page: Option<usize>) -> Self {
         Self {
             selection,
-            ranges: selection.ranges.iter().copied().peekable(),
+            ranges: &selection.ranges,
             result: FileRead::default(),
             remaining: page.unwrap_or(MAX_READ_CHARS),
             byte_limit: page.is_some(),
@@ -394,14 +394,13 @@ impl<'a> Page<'a> {
         if self.resume.is_some() {
             return;
         }
-        while self.ranges.peek().is_some_and(|&(_, end)| end < number) {
-            self.ranges.next();
+        while let Some(((_, end), rest)) = self.ranges.split_first() {
+            if *end >= number {
+                break;
+            }
+            self.ranges = rest;
         }
-        if !self
-            .ranges
-            .peek()
-            .is_some_and(|&(start, _)| start <= number)
-        {
+        if self.ranges.first().is_none_or(|(start, _)| *start > number) {
             return;
         }
         let text = String::from_utf8_lossy(bytes);

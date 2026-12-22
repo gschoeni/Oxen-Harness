@@ -90,7 +90,11 @@ fn read_delta(previous: &str, text: &str) -> Option<String> {
         .peekable();
     let mut result = String::new();
     let mut omitted = None;
+    let mut copy_from = 0;
+    let mut pos = 0;
     for line in text.split_inclusive('\n') {
+        let start = pos;
+        pos += line.len();
         if let Some(n) = line_number(line) {
             while earlier.peek().is_some_and(|(i, _)| *i < n) {
                 earlier.next();
@@ -99,7 +103,11 @@ fn read_delta(previous: &str, text: &str) -> Option<String> {
                 && !line.contains("[line truncated]")
                 && omitted.is_none_or(|(_, last): (usize, usize)| last.checked_add(1) == Some(n))
             {
+                if omitted.is_none() {
+                    result.push_str(&text[copy_from..start]);
+                }
                 omitted.get_or_insert((n, n)).1 = n;
+                copy_from = pos;
                 earlier.next();
                 continue;
             }
@@ -109,13 +117,16 @@ fn read_delta(previous: &str, text: &str) -> Option<String> {
                 "[Lines {first}-{last} unchanged from the earlier read]\n"
             ));
         }
-        result.push_str(line);
+    }
+    if copy_from == 0 {
+        return None;
     }
     if let Some((first, last)) = omitted {
         result.push_str(&format!(
             "[Lines {first}-{last} unchanged from the earlier read]\n"
         ));
     }
+    result.push_str(&text[copy_from..]);
     (result.len() + 256 < text.len()).then_some(result)
 }
 
@@ -125,7 +136,12 @@ pub(crate) fn repeated_reads(
     messages: &[ChatMessage],
 ) -> impl Iterator<Item = (usize, String)> + '_ {
     const MAX_DISTANCE: usize = 12;
-    let mut recent = std::collections::VecDeque::<(usize, String, &str)>::new();
+    #[derive(serde::Deserialize)]
+    struct PathArg<'a> {
+        #[serde(borrow)]
+        path: std::borrow::Cow<'a, str>,
+    }
+    let mut recent = std::collections::VecDeque::<(usize, std::borrow::Cow<'_, str>, &str)>::new();
     paired_tool_results(messages).filter_map(move |(i, call, text)| {
         if call.name != harness_tools::READ_FILE_TOOL {
             return None;
@@ -133,14 +149,15 @@ pub(crate) fn repeated_reads(
         while recent.front().is_some_and(|(j, ..)| i - j > MAX_DISTANCE) {
             recent.pop_front();
         }
-        #[derive(serde::Deserialize)]
-        struct PathArg {
-            path: String,
-        }
         let key = serde_json::from_str::<PathArg>(&call.arguments).ok()?.path;
         if let Some((previous, _, original)) = recent.iter().rev().find(|(_, p, _)| p == &key) {
             if !messages[*previous..i].iter().any(|m| m.role == "user") {
                 if let Some(delta) = read_delta(original, text) {
+                    // A partial delta can supersede rows in the full copy.
+                    // Never label a subsequent revert as unchanged.
+                    if *original != text {
+                        recent.retain(|(_, path, _)| path != &key);
+                    }
                     return Some((i, delta));
                 }
             }
@@ -620,6 +637,22 @@ mod tests {
         assert!(!replacement.contains("row 44\n") && !replacement.contains("row 90\n"));
         messages.insert(2, ChatMessage::user("show me again"));
         assert!(repeated_reads(&messages).next().is_none());
+    }
+
+    #[test]
+    fn a_reverted_line_is_visible_after_a_partial_delta() {
+        let original = (1..=100)
+            .map(|i| format!("{i}\tinitial value\n"))
+            .collect::<String>();
+        let changed = original.replacen("initial", "changed", 1);
+        let mut messages = Vec::new();
+        for result in [&original, &changed, &original] {
+            messages.push(read("r", serde_json::json!({"path":"a"})));
+            messages.push(tool_msg("r", result));
+        }
+        let deltas: Vec<_> = repeated_reads(&messages).collect();
+        assert_eq!(deltas.len(), 1, "never call a reverted row unchanged");
+        assert!(deltas[0].1.contains("changed value"));
     }
 
     #[test]

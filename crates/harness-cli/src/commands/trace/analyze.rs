@@ -137,6 +137,7 @@ fn requests(log: impl BufRead, since: u64, session: Option<&str>) -> Result<Valu
                 "tools" => "tools",
                 "compression" => "compression",
                 "reminder" => "reminder",
+                "messages" => "messages",
                 _ => "other",
             };
             *operations.entry(key).or_default() += 1;
@@ -158,7 +159,9 @@ const INSTRUCTIONS: &str = "In at most 350 words, rank three engineering experim
     These are independent populations. Never infer ordering or causality from totals, or savings from bytes. \
     Missing prices are unknown. Input not cached includes writes. Groups are exclusive, idle (5+ min) first. \
     Overlap counts requested lines in explicit windows between potential mutations, not proven duplicate results. \
-    Nonzero shell exits include expected probes. No execution or edits.";
+    Nonzero shell exits include expected probes. Existing safeguards include mandatory read-before-edit, \
+    same-wave read batching, repeated line elision, and context compaction. Do not assume historical \
+    sessions used the current build. No execution or edits.";
 
 pub(super) async fn run(options: AnalyzeArgs, args: &Args, ui: &Ui) -> Result<()> {
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();

@@ -7,9 +7,10 @@ use anyhow::{ensure, Context, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-#[derive(Deserialize, PartialEq)]
+#[derive(Deserialize)]
 struct Header {
     model: String,
+    draft_model: Option<String>,
     suite: String,
     requested_effort: Option<String>,
     tasks: usize,
@@ -59,6 +60,10 @@ fn read(input: impl BufRead) -> Result<Run> {
         }
         let t: Trial = serde_json::from_value(row)?;
         ensure!(
+            t.estimated_usd.is_none_or(|x| x.is_finite() && x >= 0.0),
+            "invalid trial price"
+        );
+        ensure!(
             (1..=header.attempts_per_task).contains(&t.attempt),
             "invalid attempt number"
         );
@@ -82,7 +87,7 @@ fn read(input: impl BufRead) -> Result<Run> {
 }
 
 impl Run {
-    fn totals(&self) -> Value {
+    fn totals(&self) -> Result<Value> {
         let rows = self.rows.values();
         let passes = rows.clone().filter(|r| r.passed).count();
         let completed = rows
@@ -90,25 +95,45 @@ impl Run {
             .filter(|r| r.passed && r.stop == "completed")
             .count();
         let usd: Option<f64> = rows.clone().map(|r| r.estimated_usd).sum();
-        json!({"attempts":self.rows.len(),"passed":passes,"completed_passes":completed,
-            "escalations":rows.clone().filter(|r|r.escalated).count(),
-            "rounds":rows.clone().map(|r|r.rounds as u64).sum::<u64>(),
-            "elapsed_ms":rows.clone().map(|r|r.elapsed_ms as u128).sum::<u128>(),
-            "prompt_tokens":rows.clone().map(|r|r.prompt_tokens as u128).sum::<u128>(),
-            "completion_tokens":rows.clone().map(|r|r.completion_tokens as u128).sum::<u128>(),
-            "tool_errors":rows.map(|r|r.tool_errors as u64).sum::<u64>(),
-            "estimated_usd":usd,
-            "usd_per_completed_pass":usd.filter(|_|completed>0).map(|v|v/completed as f64)})
+        ensure!(
+            usd.is_none_or(f64::is_finite),
+            "total benchmark price overflow"
+        );
+        let total = |field: fn(&Trial) -> u64| {
+            rows.clone()
+                .map(field)
+                .try_fold(0u64, u64::checked_add)
+                .context("benchmark counter overflow")
+        };
+        Ok(json!({
+            "attempts": self.rows.len(),
+            "passed": passes,
+            "completed_passes": completed,
+            "draft_enabled": self.header.draft_model.is_some(),
+            "escalations": rows.clone().filter(|r| r.escalated).count(),
+            "rounds": total(|r| u64::from(r.rounds))?,
+            "elapsed_ms": total(|r| r.elapsed_ms)?,
+            "prompt_tokens": total(|r| r.prompt_tokens)?,
+            "completion_tokens": total(|r| r.completion_tokens)?,
+            "tool_errors": total(|r| u64::from(r.tool_errors))?,
+            "estimated_usd": usd,
+            "usd_per_completed_pass": usd.filter(|_| completed > 0).map(|v| v / completed as f64)
+        }))
     }
+
     fn report(&self, baseline: Option<&Run>) -> Result<Value> {
-        let mut result = json!({"current":self.totals()});
+        let mut result = json!({"current": self.totals()?});
         if let Some(old) = baseline {
             ensure!(
-                old.header == self.header && old.rows.keys().eq(self.rows.keys()),
+                old.header.model == self.header.model
+                    && old.header.suite == self.header.suite
+                    && old.header.requested_effort == self.header.requested_effort
+                    && old.rows.keys().eq(self.rows.keys()),
                 "cannot pair different models, effort, suites, tasks or attempts"
             );
             let pairs = old.rows.values().zip(self.rows.values());
-            result["baseline"] = old.totals();
+            result["baseline"] = old.totals()?;
+            result["routing_changed"] = json!(old.header.draft_model != self.header.draft_model);
             result["new_passes"] =
                 json!(pairs.clone().filter(|(a, b)| !a.passed && b.passed).count());
             result["regressions"] = json!(pairs.filter(|(a, b)| a.passed && !b.passed).count());
@@ -138,6 +163,21 @@ mod tests {
             "estimated_usd":0.1,"private":"secret"}),
             json!({"summary":{"attempts":1,"secret":"secret"}})
         )
+    }
+
+    #[test]
+    fn a_different_routing_policy_is_disclosed_and_prices_can_be_unknown() {
+        let old = fixture("task", true);
+        let new = old
+            .replace("\"model\":", "\"draft_model\":\"secret\",\"model\":")
+            .replace("\"estimated_usd\":0.1", "\"estimated_usd\":null");
+        let report = read(new.as_bytes())
+            .unwrap()
+            .report(Some(&read(old.as_bytes()).unwrap()))
+            .unwrap();
+        assert_eq!(report["routing_changed"], true);
+        assert!(report["current"]["estimated_usd"].is_null());
+        assert!(!report.to_string().contains("secret"));
     }
 
     #[test]

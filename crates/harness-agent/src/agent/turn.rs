@@ -332,23 +332,13 @@ impl Agent {
             self.report_compression(&report, &mut on_event);
 
             let (prefix_diff, tools_changed) = self.classify_prefix(&outbound, tools_hash);
-            self.cache_state.gap = self.last_model_call.map(|t| t.elapsed());
-            self.cache_state.operation = if tools_changed {
-                Some("tools")
-            } else if let Some(change) = self.cache_state.rewrite.take() {
-                Some(change)
-            } else if matches!(prefix_diff, cache::PrefixDiff::Diverged { .. }) {
-                Some(if self.cache_state.prior_reminder {
-                    "reminder"
-                } else if report.results_compressed > 0 {
-                    "compression"
-                } else {
-                    "messages"
-                })
-            } else {
-                None
-            };
-            self.cache_state.prior_reminder = nudge.is_some();
+            self.cache_state.begin_request(
+                self.last_model_call.map(|t| t.elapsed()),
+                tools_changed,
+                prefix_diff,
+                report.results_compressed,
+                nudge.is_some(),
+            );
             let outbound_len = outbound.len();
 
             if let Some(reason) = turn.nudge_reason.take() {
@@ -591,7 +581,15 @@ impl Agent {
         let prompt_tokens = self.calibrated(raw_prompt_tokens);
         self.report_compression(&report, on_event);
         let outbound_len = outbound.len();
+        self.cache_state.begin_request(
+            self.last_model_call.map(|t| t.elapsed()),
+            true,
+            cache::PrefixDiff::First,
+            report.results_compressed,
+            true,
+        );
         let (assembled, outcome, _) = self.stream_reply(outbound, &[], cancel, on_event).await?;
+        self.last_model_call = Some(std::time::Instant::now());
         self.rule_history.next_round();
         if cancel.is_cancelled() {
             self.save_rule_history()?;

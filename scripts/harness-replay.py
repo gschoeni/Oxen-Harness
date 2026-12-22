@@ -63,9 +63,12 @@ def verification(binary):
     read = [call("read_file", path="VERSION")]
     loop, _, _ = replay(binary, [read] * 6)
     assert loop.returncode != 0 and "tool loop" in loop.stderr, loop
+    unknown, _, _ = replay(binary, [], ["--verify", "auto"])
+    assert unknown.returncode != 0 and "could not detect" in unknown.stderr, unknown
     check = ["--verify", "grep -qx 2 VERSION", "--draft-model", "draft"]
     ok, calls, _ = replay(binary, ["Done"], check, {"VERSION": "2\n"})
     assert ok.returncode == 0 and calls[0]["model"] == "draft", ok
+    assert "grep -qx" not in ok.stderr, ok.stderr
     fixed, calls, _ = replay(binary, ["Done", read, [
         call("edit_file", file_path="VERSION", old_string="1", new_string="2")
     ], "Fixed"], check)

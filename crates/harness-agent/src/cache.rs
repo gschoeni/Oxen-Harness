@@ -18,10 +18,9 @@
 //!   invalidated it (an edited message, a compaction splice, a tool change).
 
 use std::hash::{Hash, Hasher};
+use std::time::Duration;
 
 use harness_llm::types::ChatMessage;
-
-use std::time::Duration;
 
 /// Session and model specific observations. Never shorten the configured
 /// lifetime on a miss. Providers can evict entries for unrelated reasons.
@@ -29,12 +28,40 @@ use std::time::Duration;
 pub(crate) struct CacheState {
     pub gap: Option<Duration>,
     pub rewrite: Option<&'static str>,
-    pub prior_reminder: bool,
+    prior_reminder: bool,
     pub operation: Option<&'static str>,
     observed: Duration,
 }
 
 impl CacheState {
+    pub fn begin_request(
+        &mut self,
+        gap: Option<Duration>,
+        tools_changed: bool,
+        prefix: PrefixDiff,
+        results_compressed: usize,
+        reminder: bool,
+    ) {
+        let rewrite = self.rewrite.take();
+        self.gap = gap;
+        self.operation = if tools_changed {
+            Some("tools")
+        } else if rewrite.is_some() {
+            rewrite
+        } else if matches!(prefix, PrefixDiff::Diverged { .. }) {
+            Some(if self.prior_reminder {
+                "reminder"
+            } else if results_compressed > 0 {
+                "compression"
+            } else {
+                "messages"
+            })
+        } else {
+            None
+        };
+        self.prior_reminder = reminder;
+    }
+
     pub fn ttl(&self, base: Duration) -> Duration {
         base.max(self.observed)
     }
@@ -44,7 +71,7 @@ impl CacheState {
         if full < 4096 || base.is_zero() || gap < base {
             return;
         }
-        if cached >= full * 4 / 5 {
+        if cached >= full - full / 5 {
             self.observed = self.observed.max(gap.min(base.saturating_mul(4)));
         } else if cached == 0 {
             self.observed = Duration::ZERO;
@@ -187,11 +214,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn simultaneous_tool_change_consumes_the_pending_rewrite() {
+        let mut state = CacheState {
+            rewrite: Some("prune"),
+            ..Default::default()
+        };
+        state.begin_request(None, true, PrefixDiff::First, 0, false);
+        assert_eq!(state.operation, Some("tools"));
+        state.begin_request(None, false, PrefixDiff::AppendOnly { shared: 1 }, 0, false);
+        assert_eq!(state.operation, None);
+    }
+
+    #[test]
     fn cache_survival_is_learned_only_from_substantial_hits() {
         use std::time::Duration;
         let ttl = Duration::from_secs(300);
-        let mut state = super::CacheState::default();
-        state.gap = Some(Duration::from_secs(600));
+        let mut state = super::CacheState {
+            gap: Some(Duration::from_secs(600)),
+            ..Default::default()
+        };
         state.observe(ttl, 20_000, 18_000);
         assert_eq!(state.ttl(ttl), Duration::from_secs(600));
         state.observe(ttl, 20_000, 0);

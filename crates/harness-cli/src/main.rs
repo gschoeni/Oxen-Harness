@@ -641,6 +641,23 @@ mod tests {
     }
 
     #[test]
+    fn draft_and_comparison_need_a_verifier_and_a_candidate() {
+        for flags in [
+            &["--coding", "-p", "fix", "--draft-model", "small"][..],
+            &["-p", "fix", "--verify", "auto"],
+            &["trace", "analyze", "--baseline", "old.jsonl"],
+            &["trace", "analyze", "--days", "0"],
+            &["eval", "--draft-model", "small"],
+        ] {
+            assert!(
+                Args::try_parse_from(std::iter::once("oxen-harness").chain(flags.iter().copied()))
+                    .is_err(),
+                "{flags:?}"
+            );
+        }
+    }
+
+    #[test]
     fn print_takes_a_prompt_or_stands_alone() {
         // `-p "…"` carries the prompt; a bare `-p` is the read-stdin form
         // (empty, not absent — that's what tells the two apart).
