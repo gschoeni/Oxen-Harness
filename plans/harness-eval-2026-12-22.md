@@ -1,0 +1,41 @@
+# Harness evaluation, 22 December 2026
+
+**Takeaway.** Across 120 matched pairs, cost per correct, normally completed attempt fell from $0.00560 to $0.00488 (12.9%). The same 117 attempts left correct files on each build. More of those attempts finished normally. Keep draft routing optional.
+
+## Hosted editing trials
+
+Oxen Hub, `editing-v1`, default effort, 30 tasks, fresh temporary workspace and in-memory history on every attempt. One run per model on each side, then two more attempts per task on DeepSeek. Matched by model, task and attempt within each run. The baseline was `a5c2573`. The first candidate included the coding prompt, symbol lookup and repeated-read changes through `73b0ef7`. The repeat also included `fa11d12` and the expanded evaluation driver with drafting off. Neither the later ambiguous-match diagnostic nor the final polish was part of the matched experiment.
+
+| Model and build | Exact files | Exact and completed | Rounds | Prompt tokens | Output tokens | Sum of trial seconds | Estimated USD |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Gemini 3.8 Flash baseline | 30/30 | 29 | 204 | 400,622 | 26,917 | 602.8 | 0.4001 |
+| Gemini 3.8 Flash candidate | 30/30 | 30 | 185 | 364,099 | 26,746 | 558.2 | 0.3734 |
+| DeepSeek v4.1 Flash baseline | 87/90 | 82 | 563 | 1,420,398 | 98,926 | 583.8 | 0.2216 |
+| DeepSeek v4.1 Flash candidate | 87/90 | 86 | 521 | 1,324,899 | 85,320 | 515.4 | 0.1924 |
+| Combined baseline | 117/120 | 111 | 767 | 1,821,020 | 125,843 | 1,186.6 | 0.6217 |
+| Combined candidate | 117/120 | 116 | 706 | 1,688,998 | 112,066 | 1,073.6 | 0.5658 |
+
+Total estimated spend fell 9.0% and summed trial duration fell 9.5%. The candidate was cheaper in 73 pairs and faster in 67. It used **more** prompt tokens in 68 pairs. The largest reductions outweighed smaller increases. Tool errors totaled four on each side. The DeepSeek repeat went from two errors to three. No paired exact-file result flipped.
+
+Prices use the cached model rates, including cache discounts and failed attempts. These are estimates. Runs overlapped, provider latency and cache hits varied, and repeated attempts share tasks. The combined measure weights DeepSeek three times as heavily as Gemini. These are small editing projects. The trials cannot establish the effect of any one feature, cold resume savings or production success rates.
+
+## Additional checks
+
+* `workflows-v1` on DeepSeek, two attempts on each of four tasks. All eight passed exact grading. One widely separated configuration edit reached the session budget before finishing normally.
+* Draft DeepSeek with Gemini repair, 30 editing trials. 29 completed passes, $0.1044 estimated. The one escalation failed on `clamp-retries`. Gemini alone scored 30, and DeepSeek alone scored 29 at lower cost. No automatic model choice follows from this result.
+* On `clamp-retries` the reference leaves the Python declaration unchanged and changes the called function. Two diagnostic reruns differed on line 1. A separate DeepSeek-to-Sonnet test failed twice. A longer prompt asking for a concrete example failed twice again and cost more, so it was discarded. The original task and grader remain unchanged.
+* Scripted CLI replay on the polished build reduced a second overlapping read from 17,160 to 1,907 bytes and the three requests together from 82,049 to 66,564 bytes. A named definition returned 73 bytes vs 10,100 for a full read on the same build. Both requests together used 19,005 vs 29,994 bytes. These are payload sizes. The script forces the tool choices.
+* A scripted correct writer passed all 30 editing fixtures. With one missing edit it passed two of three attempts and the CLI exited nonzero. The headless replay also covered a loop stop, unknown project, successful first check, one repaired check and a failed recheck.
+
+## Reproduce
+
+Keep a copy of each build. Use the same model, effort and attempt count on both. Hosted tests and `--review` consume credits. Local analysis is free of model calls.
+
+```sh
+python3 scripts/harness-replay.py --baseline /path/to/baseline
+/path/to/baseline --model deepseek-v4-1-flash eval --run all --attempts 2 > before.jsonl
+target/debug/oxen-harness --model deepseek-v4-1-flash eval --run all --attempts 2 > after.jsonl
+target/debug/oxen-harness trace analyze --baseline before.jsonl --benchmark after.jsonl
+```
+
+Keep the summary even if grading returns exit code 1. Run `--suite workflows` separately. Use `trace analyze --review` for ranked hypotheses. Validate each against the code and a reproducible failing case. Review can propose redundant checks or infer causation from counts. Keep actual user activity out of version control.

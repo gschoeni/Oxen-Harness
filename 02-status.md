@@ -5,6 +5,25 @@
 
 ---
 
+## Verified coding and trace analysis — 2026-12-22
+
+The shared agent batches approved same-file windows, shortens overlapping
+read results, restores cache age on resume and supports syntax-aware
+navigation. Ambiguous edits give bounded line hints. Headless runs fail on
+incomplete turns. `--coding --verify` checks the result and permits one
+repair. Optional `--draft-model` routing needs an explicit check.
+
+`eval --suite workflows` adds four larger projects. `trace analyze` scans
+local request logs and native tool activity, compares complete eval runs
+and optionally reviews fixed aggregate metrics with `--review`. Model
+recommendations need independent reproduction.
+
+[Hosted evaluation and replay](plans/harness-eval-2026-12-22.md) covers
+120 matched attempts per build. Both sides left 117 correct workspaces.
+Normal completions with correct files rose from 111 to 116. Estimated
+spend fell 9.0%. Draft escalation failed to recover the persistent
+`clamp-retries` mismatch and remains opt-in.
+
 ## Usage accounting — 2026-12-22
 
 The agent normalizes cache usage before recording calls. Request logs keep
