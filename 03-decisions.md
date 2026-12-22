@@ -14,7 +14,9 @@ they exceed it. This preserves the cached subset for pricing and budgets
 even when a proxy reports only uncached input. Existing aggregate rows
 cannot distinguish those cases and are left intact. Evaluation prices
 come from that trial's in-memory ledger, including summary requests.
-Only use cached Hub rates for Hub trials.
+Only use cached Hub rates for Hub trials. When a request lacks usage,
+estimate the outgoing messages after compression and any one-shot
+reminders. Use the same messages for cache diagnostics.
 
 Keep the file verifier independent of how a turn ends. A turn can land
 the requested edit and exhaust its budget before checking it. Count

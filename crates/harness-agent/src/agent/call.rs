@@ -110,9 +110,8 @@ fn retries_exhausted(
 }
 
 impl Agent {
-    /// Send the prepared outbound transcript (plus the optional one-shot
-    /// nudge) to the model and stream the reply, translating provider stream
-    /// events into [`AgentEvent`]s as they arrive.
+    /// Send the prepared transcript and translate the streamed reply into
+    /// [`AgentEvent`]s as they arrive.
     ///
     /// Transient failures (provider 5xx, rate limits, network blips) are
     /// retried with exponential backoff per [`AgentConfig::retry`], emitting
@@ -124,16 +123,14 @@ impl Agent {
     /// [`AgentConfig::retry`]: crate::AgentConfig::retry
     pub(super) async fn stream_reply<F>(
         &self,
-        mut outbound: Vec<ChatMessage>,
+        outbound: Vec<ChatMessage>,
         tool_defs: &[serde_json::Value],
-        nudge: Option<&ChatMessage>,
         cancel: &CancellationToken,
         on_event: &mut F,
     ) -> Result<(AssembledMessage, CallOutcome, Vec<crate::rules::RuleHit>), AgentError>
     where
         F: FnMut(&AgentEvent),
     {
-        outbound.extend(nudge.cloned());
         // Held across the attempts: a lane backing off from a 429 keeps its
         // slot, which is the backing-off the provider asked for.
         let _slot = self.tree_call_slot(cancel).await?;
@@ -1425,6 +1422,7 @@ mod tests {
         let row: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(log).unwrap()).unwrap();
         assert_eq!(row["usage"]["prompt_tokens"], 3);
+        assert_eq!(row["usage"]["full_prompt_tokens"], 983);
         assert_eq!(row["cache_hit_ratio"], 0.916);
         assert_eq!(agent.prompt_tokens_used(), 983);
         assert_eq!(agent.tokens_used(), 1003);

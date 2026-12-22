@@ -249,12 +249,11 @@ impl Agent {
 
             // Make room for the next request, then send it and fold the round's
             // token usage back into the running totals.
-            let raw_prompt_tokens = self.fit_context(budget, window, &mut on_event).await?;
-            let prompt_tokens = self.calibrated(raw_prompt_tokens);
+            let context = self.fit_context(budget, window, &mut on_event).await?;
 
             // Stop gracefully at the session's spend ceiling rather than
             // silently running past it.
-            if let Some(message) = self.session_budget_stop(prompt_tokens, &mut turn) {
+            if let Some(message) = self.session_budget_stop(self.calibrated(context), &mut turn) {
                 self.stop = Some(super::TurnStop::SessionBudget);
                 self.push(ChatMessage::assistant(message.clone()))?;
                 return Ok(message);
@@ -315,10 +314,14 @@ impl Agent {
                 }
             }
 
-            // Reflect this call's prompt cost the moment it's sent (the transcript
-            // is `prompt_tokens` of context), so a live meter accounts for it now
-            // rather than jumping when the reply finishes. The reply then streams
-            // on top, and the post-call event below snaps to the exact figure.
+            // Account for what is sent. The transcript used for fitting
+            // still has uncompressed results and no one-shot reminder.
+            let (mut outbound, report) = self.prepare_outbound();
+            let nudge = turn.nudge.take();
+            outbound.extend(nudge.clone());
+            let raw_prompt_tokens =
+                budget::estimate_prompt_tokens_with_tool_chars(&outbound, self.tool_block().chars);
+            let prompt_tokens = self.calibrated(raw_prompt_tokens);
             on_event(&AgentEvent::Usage {
                 tokens_used: self.tokens_used + prompt_tokens,
                 context_tokens: prompt_tokens,
@@ -326,19 +329,11 @@ impl Agent {
                 completion_tokens_used: self.completion_tokens_used,
             });
 
-            // Compress stale tool output in the outbound copy (or, in audit
-            // mode, just measure what compression would save). The in-memory
-            // transcript and the store keep the originals either way.
-            let (outbound, report) = self.prepare_outbound();
             self.report_compression(&report, &mut on_event);
 
             let (prefix_diff, tools_changed) = self.classify_prefix(&outbound, tools_hash);
             let outbound_len = outbound.len();
 
-            // Correctives are one-shot: take the pending message as it is sent.
-            // A rule that matches this reply may arm a new one for the following
-            // round without the previous reminder lingering alongside it.
-            let nudge = turn.nudge.take();
             if let Some(reason) = turn.nudge_reason.take() {
                 on_event(&AgentEvent::Nudged { reason });
             }
@@ -356,7 +351,6 @@ impl Agent {
                 .stream_reply(
                     outbound,
                     &self.tool_block().definitions,
-                    nudge.as_ref(),
                     &cancel,
                     &mut on_event,
                 )
@@ -561,15 +555,13 @@ impl Agent {
                 tree.reserve_report();
             }
         }
-        let nudge = ChatMessage::user(prompt::final_report_nudge(reason));
-        let raw_prompt_tokens = budget::estimate_prompt_tokens(&self.messages, &[]);
+        let (mut outbound, report) = self.prepare_outbound();
+        outbound.push(ChatMessage::user(prompt::final_report_nudge(reason)));
+        let raw_prompt_tokens = budget::estimate_prompt_tokens(&outbound, &[]);
         let prompt_tokens = self.calibrated(raw_prompt_tokens);
-        let (outbound, report) = self.prepare_outbound();
         self.report_compression(&report, on_event);
         let outbound_len = outbound.len();
-        let (assembled, outcome, _) = self
-            .stream_reply(outbound, &[], Some(&nudge), cancel, on_event)
-            .await?;
+        let (assembled, outcome, _) = self.stream_reply(outbound, &[], cancel, on_event).await?;
         self.rule_history.next_round();
         if cancel.is_cancelled() {
             self.save_rule_history()?;
@@ -1261,6 +1253,9 @@ mod tests {
     #[tokio::test]
     async fn a_round_budget_nudges_then_stops_a_turn_that_never_converges() {
         let mut server = mockito::Server::new_async().await;
+        let log = tempfile::NamedTempFile::new().unwrap();
+        let expected = Arc::new(std::sync::OnceLock::new());
+        let observed = expected.clone();
         // Every round calls the same tool; nothing ever converges.
         let calls = server
             .mock("POST", "/chat/completions")
@@ -1277,9 +1272,16 @@ mod tests {
             .match_body(mockito::Matcher::Regex("budget of 3 model rounds".into()))
             .with_status(200)
             .with_header("content-type", "text/event-stream")
-            .with_body(crate::test_support::sse_prose(
-                "what I found before the cap",
-            ))
+            .with_body_from_request(move |request| {
+                let body: serde_json::Value =
+                    serde_json::from_slice(request.body().unwrap()).unwrap();
+                let messages: Vec<ChatMessage> =
+                    serde_json::from_value(body["messages"].clone()).unwrap();
+                observed
+                    .set(budget::estimate_prompt_tokens(&messages, &[]))
+                    .unwrap();
+                sse_prose("what I found before the cap").into_bytes()
+            })
             .expect(1)
             .create_async()
             .await;
@@ -1288,6 +1290,7 @@ mod tests {
         let client = OxenClient::new(server.url(), "key", "claude-opus-4-8");
         let config = AgentConfig {
             system_prompt: None,
+            request_log: Some(log.path().to_owned()),
             round_budget: Some(crate::config::RoundBudget {
                 wrap_up_at: 2,
                 stop_at: 3,
@@ -1301,6 +1304,15 @@ mod tests {
         calls.assert_async().await;
         report.assert_async().await;
         assert_eq!(text, "what I found before the cap");
+        let logged = std::fs::read_to_string(log.path()).unwrap();
+        let rows: Vec<serde_json::Value> = logged
+            .lines()
+            .map(|row| serde_json::from_str(row).unwrap())
+            .collect();
+        // The wrap-up request and the tool-free report each include a
+        // one-shot reminder that is absent from the stored messages.
+        assert_eq!(rows[1]["messages"], 4);
+        assert_eq!(rows[3]["est_prompt_tokens"], *expected.get().unwrap());
         assert_eq!(agent.turn_stop(), Some(crate::TurnStop::RoundBudget(3)));
         assert!(
             !agent.stopped_by_budget(),
