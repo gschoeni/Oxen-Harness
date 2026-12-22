@@ -36,6 +36,8 @@ struct Request {
     session: String,
     epoch_ms: u64,
     event: String,
+    #[serde(flatten)]
+    settings: Settings,
     prefix: Option<String>,
     prefix_operation: Option<String>,
     tools_changed: Option<bool>,
@@ -53,6 +55,84 @@ struct Usage {
     cached_prompt_tokens: u64,
     cache_write_tokens: u64,
 }
+#[derive(Deserialize, PartialEq)]
+struct Settings {
+    model: Option<String>,
+    service_tier: Option<String>,
+    reasoning_effort: Option<String>,
+}
+
+impl Usage {
+    fn full(&self) -> u64 {
+        let detailed = self
+            .cached_prompt_tokens
+            .saturating_add(self.cache_write_tokens);
+        self.full_prompt_tokens.unwrap_or_else(|| {
+            if detailed > self.prompt_tokens {
+                detailed.saturating_add(self.prompt_tokens)
+            } else {
+                self.prompt_tokens
+            }
+        })
+    }
+}
+
+struct Previous {
+    end: u64,
+    settings: Settings,
+    hit: bool,
+    miss_after_hit: bool,
+}
+
+/// A subset of append-only traffic. One miss surrounded by strong hits is
+/// particularly useful for separating transient behavior from a cold prefix.
+#[derive(Default, Serialize)]
+struct WarmMisses {
+    calls: usize,
+    input_not_cached: u64,
+    under_one_second: usize,
+    between_hits: usize,
+}
+
+impl WarmMisses {
+    fn observe(
+        &mut self,
+        r: Request,
+        prior: Option<&Previous>,
+        gap: Option<u64>,
+        group: &str,
+    ) -> Previous {
+        let comparable = group == "append_only"
+            && gap.is_some()
+            && r.settings.model.is_some()
+            && prior.is_some_and(|prev| prev.settings == r.settings)
+            && r.retries.unwrap_or(0) == 0;
+        let mut hit = false;
+        let mut miss_after_hit = false;
+        if let Some(u) = r.usage {
+            let full = u.full();
+            hit = full > 0 && u.cached_prompt_tokens >= full - full / 5;
+            if comparable && hit && prior.is_some_and(|prev| prev.miss_after_hit) {
+                self.between_hits += 1;
+            }
+            if comparable && full > 20_000 && u.cached_prompt_tokens < full.div_ceil(5) {
+                self.calls += 1;
+                self.input_not_cached = self
+                    .input_not_cached
+                    .saturating_add(full - u.cached_prompt_tokens);
+                self.under_one_second += usize::from(gap.is_some_and(|ms| ms < 1000));
+                miss_after_hit = prior.is_some_and(|prev| prev.hit);
+            }
+        }
+        Previous {
+            end: r.epoch_ms,
+            settings: r.settings,
+            hit,
+            miss_after_hit,
+        }
+    }
+}
+
 #[derive(Default, Serialize)]
 struct Bucket {
     calls: u64,
@@ -70,14 +150,7 @@ impl Bucket {
             self.missing_usage += 1;
             return;
         };
-        let cache = u.cached_prompt_tokens.saturating_add(u.cache_write_tokens);
-        let input = u.full_prompt_tokens.unwrap_or_else(|| {
-            if cache > u.prompt_tokens {
-                cache.saturating_add(u.prompt_tokens)
-            } else {
-                u.prompt_tokens
-            }
-        });
+        let input = u.full();
         self.input_tokens = self.input_tokens.saturating_add(input);
         self.input_not_cached = self
             .input_not_cached
@@ -87,7 +160,8 @@ impl Bucket {
 }
 
 fn requests(log: impl BufRead, since: u64, session: Option<&str>) -> Result<Value> {
-    let mut previous = HashMap::new();
+    let mut previous = HashMap::<String, Previous>::new();
+    let mut misses = WarmMisses::default();
     let mut malformed = 0usize;
     let mut latency = Vec::new();
     let mut groups = BTreeMap::<_, Bucket>::new();
@@ -108,13 +182,11 @@ fn requests(log: impl BufRead, since: u64, session: Option<&str>) -> Result<Valu
         {
             continue;
         }
-        let prior = previous.insert(r.session.clone(), r.epoch_ms);
+        let prior = previous.get(&r.session);
         let gap = r.idle_ms.or_else(|| {
-            prior.map(|prev| {
-                r.epoch_ms
-                    .saturating_sub(r.latency_ms.unwrap_or(0))
-                    .saturating_sub(prev)
-            })
+            r.epoch_ms
+                .checked_sub(r.latency_ms.unwrap_or(0))?
+                .checked_sub(prior?.end)
         });
         let group = if gap.is_some_and(|ms| ms >= 300_000) {
             "idle"
@@ -144,10 +216,11 @@ fn requests(log: impl BufRead, since: u64, session: Option<&str>) -> Result<Valu
         }
         total.add(&r);
         groups.entry(group).or_default().add(&r);
+        previous.insert(r.session.clone(), misses.observe(r, prior, gap, group));
     }
     latency.sort_unstable();
     Ok(
-        json!({"sessions":previous.len(),"total":total,"groups":groups,"prefix_operations":operations,
+        json!({"sessions":previous.len(),"total":total,"groups":groups,"warm_misses":misses,"prefix_operations":operations,
         "p50_latency_ms":latency.get(latency.len()/2),"p95_latency_ms":latency.get(latency.len()*95/100),
         "malformed_lines":malformed}),
     )
@@ -158,7 +231,8 @@ const INSTRUCTIONS: &str = "In at most 350 words, rank three engineering experim
     Start with the recommendations. Skip recaps. Address regressions and coverage gaps. \
     These are independent populations. Never infer ordering or causality from totals, or savings from bytes. \
     Missing prices are unknown. Input not cached includes writes. Groups are exclusive, idle (5+ min) first. \
-    Overlap counts requested lines in explicit windows between potential mutations, not proven duplicate results. \
+    Warm misses are a subset of append-only calls above 20k input with under 20% cached and unchanged model settings. \
+    They are not necessarily avoidable. Overlap counts requested lines in explicit windows between potential mutations, not proven duplicate results. \
     Nonzero shell exits include expected probes. Existing safeguards include mandatory read-before-edit, \
     same-wave read batching, repeated line elision, and context compaction. Do not assume historical \
     sessions used the current build. No execution or edits.";
@@ -253,5 +327,32 @@ mod tests {
         assert!(!report.to_string().contains("secret"));
         let subset = requests(lines.as_bytes(), 1100, Some("other")).unwrap();
         assert_eq!(subset["sessions"], 0);
+    }
+    #[test]
+    fn isolates_hot_misses_and_recoveries_without_exposing_settings() {
+        let row = |session, t, model, cached, prefix| {
+            json!({
+            "event":"model_request","session":session,"epoch_ms":t,"model":model,
+            "prefix":prefix, "latency_ms":50, "usage":{"prompt_tokens":30000, "cached_prompt_tokens":cached}
+        }).to_string()
+        };
+        let lines = [
+            row("a", 100, "secret", 29000, "first"),
+            row("a", 200, "secret", 0, "append_only"),
+            row("b", 220, "secret", 0, "append_only"),
+            row("a", 300, "secret", 29000, "append_only"),
+            row("a", 400, "other", 0, "append_only"),
+            row("a", 410, "other", 0, "append_only"),
+            row("a", 400000, "other", 0, "append_only"),
+            row("a", 401000, "other", 0, "diverged"),
+        ]
+        .join("\n");
+        let report = requests(lines.as_bytes(), 0, None).unwrap();
+        let misses = &report["warm_misses"];
+        assert_eq!(misses["calls"], 1);
+        assert_eq!(misses["input_not_cached"], 30000);
+        assert_eq!(misses["under_one_second"], 1);
+        assert_eq!(misses["between_hits"], 1);
+        assert!(!report.to_string().contains("secret"));
     }
 }

@@ -39,3 +39,14 @@ target/debug/oxen-harness trace analyze --baseline before.jsonl --benchmark afte
 ```
 
 Keep the summary even if grading returns exit code 1. Run `--suite workflows` separately. Use `trace analyze --review` for ranked hypotheses. Validate each against the code and a reproducible failing case. Review can propose redundant checks or infer causation from counts. Keep actual user activity out of version control.
+
+## Large prompt cache control
+
+An isolated, synthetic Oxen Hub run with Gemini 4 Neon kept the serialized
+message prefix byte-identical across 16 requests of about 40,000 input
+tokens each. The first three reported zero cached tokens. Calls 4 through 16
+reported 37,660 to 37,887 cached tokens. A delayed warm-up is consistent
+with this run. It cannot establish why a warm prefix sometimes loses its
+hit or how much of that cost the harness can avoid. Reproduce with
+`cargo test -p harness-agent --test live_cache_probe large_prefix -- --ignored --nocapture`.
+This uses real credits.

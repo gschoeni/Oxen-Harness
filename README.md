@@ -829,6 +829,11 @@ benchmark free text stay local. No suggestions are applied automatically.
 
 Request groups count each call once, with idle gaps of at least five minutes
 taking precedence. Input without a cache hit includes cache writes.
+`warm_misses` counts append-only requests with over 20,000 input tokens
+and less than 20% cached after a gap under five minutes. It excludes retries,
+tool changes and changes of model, tier or effort. `between_hits` counts
+those surrounded by two requests with at least 80% cached. These are
+diagnostic leads. Stable input cannot guarantee a provider cache hit.
 `malformed_lines` counts unparseable lines in the scanned log, including
 those that cannot be dated. Missing sources appear as `null`. Tool result
 sizes count stored JSON bytes. Overlap measures requested lines for reads

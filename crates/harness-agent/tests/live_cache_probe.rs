@@ -114,3 +114,51 @@ async fn two_turns_hit_the_prompt_cache_with_catalog_limits() {
 
     std::env::remove_var(harness_config::paths::BASE_DIR_ENV);
 }
+
+/// An isolated control for misses observed on large, fast follow-ups.
+/// The application can prove prefix stability, never a provider cache hit.
+#[tokio::test]
+#[ignore = "live Oxen Hub spend. Run with --ignored --nocapture and a filter for large_prefix"]
+async fn large_prefix_only_appends() {
+    use harness_llm::types::{ChatMessage, ChatRequest};
+    let model = "gemini-4-neon";
+    let client = OxenClient::connect("https://hub.oxen.ai/api/ai", model).unwrap();
+    let mut history = vec![
+        ChatMessage::system("Reply only OK. The records below are synthetic calibration data."),
+        ChatMessage::user(
+            (0..2300)
+                .map(|i| format!("record_{i} = option_{} (enabled)\n", i * 17))
+                .collect::<String>(),
+        ),
+    ];
+    let mut previous = Vec::new();
+    for n in 1..=16 {
+        history.push(ChatMessage::user(format!("Acknowledge batch {n}.")));
+        let request = ChatRequest::new(model, history.clone())
+            .max_tokens(512)
+            .streaming(true);
+        let bytes = request.to_bytes().unwrap();
+        assert!(bytes.starts_with(&previous));
+        // No nested arrays in these text messages. Compare through the
+        // last message before the closing bracket and request options.
+        previous = bytes[..bytes.iter().position(|b| *b == b']').unwrap()].to_vec();
+        assert!(previous.len() > 50000);
+        let result = client
+            .stream_chat(
+                &request,
+                &tokio_util::sync::CancellationToken::new(),
+                |_| {},
+            )
+            .await
+            .unwrap();
+        let usage = result.usage.unwrap();
+        println!(
+            "probe {n} prompt={} cached={} write={} output={}",
+            harness_agent::budget::reported_full_prompt(&usage),
+            usage.cached_prompt_tokens(),
+            usage.cache_write_tokens(),
+            usage.completion_tokens
+        );
+        history.push(ChatMessage::assistant("OK"));
+    }
+}
