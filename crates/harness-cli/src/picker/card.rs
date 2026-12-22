@@ -40,7 +40,7 @@ pub fn select(
 }
 
 /// Restores cooked mode + the cursor when the picker exits (any path).
-pub(crate) struct RawModeGuard;
+pub(super) struct RawModeGuard;
 
 impl Drop for RawModeGuard {
     fn drop(&mut self) {

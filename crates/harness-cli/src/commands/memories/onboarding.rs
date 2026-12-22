@@ -4,17 +4,16 @@ use std::path::Path;
 
 use anyhow::Result;
 use crossterm::{
-    cursor,
     event::{KeyCode, KeyEvent, KeyModifiers},
-    execute, terminal,
+    terminal,
 };
 use harness_store::{memories::MemoryCounts, HistoryStore};
 
 use super::{answer, safe};
 use crate::{
     picker::{
-        card::{card_rules, clear_block, draw_block, read_key, RawModeGuard},
-        wrap_step,
+        card::{card_rules, clear_block, draw_block, read_key},
+        wrap_step, InputGuard,
     },
     theme::Ui,
     width::fit,
@@ -54,6 +53,12 @@ impl Choice {
         match key.code {
             Esc => Some(Self::Later),
             Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => Some(Self::Later),
+            _ if key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                None
+            }
             Up | Down | Tab | BackTab => {
                 let delta = if matches!(key.code, Up | BackTab) {
                     -1
@@ -78,41 +83,38 @@ fn offer_key(root: &Path) -> String {
     format!("memory_sync_offered:{}", root.display())
 }
 
-pub(super) fn should_offer(
-    store: &HistoryStore,
-    root: &Path,
-    counts: &MemoryCounts,
-) -> Result<bool> {
-    // Offer the full collection once to people who dismissed the old new-only
+fn should_offer(store: &HistoryStore, root: &Path, counts: &MemoryCounts) -> Result<bool> {
+    // Offer the full collection once to people who dismissed the previous
     // prompt. Subsequent skips stay quiet until an upstream version changes.
     let available = counts.additions + counts.updates;
     Ok(available > counts.skipped
         || (available > 0 && store.meta_get_i64(&offer_key(root))?.is_none()))
 }
 
-fn summary(counts: &MemoryCounts) -> Vec<String> {
-    let noun = if counts.total() == 1 {
-        "memory"
+fn total_label(counts: &MemoryCounts) -> String {
+    match counts.total() {
+        1 => "1 memory".into(),
+        n => format!("{n} memories"),
+    }
+}
+
+fn summary(counts: &MemoryCounts, width: usize) -> Vec<String> {
+    let sources = format!("{} Claude · {} Codex", counts.claude, counts.codex);
+    let total = total_label(counts);
+    let mut lines = if width < 48 {
+        vec![total, sources]
     } else {
-        "memories"
+        vec![format!("{total} · {sources}")]
     };
     let updates = if counts.updates == 1 {
         "update"
     } else {
         "updates"
     };
-    let mut lines = vec![
-        format!(
-            "{} {noun} · {} Claude · {} Codex",
-            counts.total(),
-            counts.claude,
-            counts.codex
-        ),
-        format!(
-            "{} saved · {} to add · {} {updates}",
-            counts.saved, counts.additions, counts.updates
-        ),
-    ];
+    lines.push(format!(
+        "{} saved · {} to add · {} {updates}",
+        counts.saved, counts.additions, counts.updates
+    ));
     if counts.skipped > 0 {
         lines.push(format!("Includes {} skipped earlier", counts.skipped));
     }
@@ -141,7 +143,7 @@ fn render(
     if roomy {
         lines.push(bar.clone());
     }
-    for (i, line) in summary(counts).iter().enumerate() {
+    for (i, line) in summary(counts, width).iter().enumerate() {
         let text = if i == 0 {
             ui.strong(line)
         } else {
@@ -153,15 +155,10 @@ fn render(
     let inline = width >= 68;
     for (i, option) in OPTIONS.iter().enumerate() {
         let label = format!("{:<20}", option.label(counts));
-        let marker = if *option == active {
-            ui.accent("❯")
+        let (marker, label) = if *option == active {
+            (ui.accent("❯"), ui.accent(&label))
         } else {
-            " ".into()
-        };
-        let label = if *option == active {
-            ui.accent(&label)
-        } else {
-            ui.cream(&label)
+            (" ".into(), ui.cream(&label))
         };
         let hint = if inline {
             ui.dim(option.hint())
@@ -195,9 +192,9 @@ fn select(ui: &Ui, counts: &MemoryCounts, root: &Path) -> io::Result<Choice> {
     let project = safe(&project).replace('\n', " ");
     let mut active = Choice::Review;
     let mut out = io::stdout();
-    terminal::enable_raw_mode()?;
-    let _guard = RawModeGuard;
-    execute!(out, cursor::Hide)?;
+    // Bracketed pastes arrive as one non-key event, even if the text
+    // contains shortcuts followed by a confirmation.
+    let _guard = InputGuard::enter()?;
     let mut prev = 0;
     loop {
         let (w, h) = terminal::size()?;
@@ -214,7 +211,7 @@ fn select(ui: &Ui, counts: &MemoryCounts, root: &Path) -> io::Result<Choice> {
 }
 
 fn plain(counts: &MemoryCounts, reader: &mut impl BufRead, out: &mut impl Write) -> Result<Choice> {
-    writeln!(out, "\n{}", summary(counts).join("\n"))?;
+    writeln!(out, "\n{}", summary(counts, 0).join("\n"))?;
     for (i, option) in OPTIONS.iter().enumerate() {
         writeln!(
             out,
@@ -244,9 +241,9 @@ pub(super) fn offer(
     if !should_offer(store, root, &counts)? {
         if counts.total() > 0 {
             println!(
-                "  {}  {} · /memories",
-                ui.accent("Memories"),
-                summary(&counts)[0]
+                "  {} · {} saved in this project · /memories",
+                ui.accent(&total_label(&counts)),
+                counts.saved
             );
         }
         return Ok(Choice::Later);
@@ -290,10 +287,39 @@ mod tests {
         assert_eq!(press(&mut active, Char('s')), Some(Choice::Skip));
         assert_eq!(press(&mut active, Char('2')), Some(Choice::Sync));
         assert_eq!(press(&mut active, Char('y')), None);
+        for shortcut in ['a', 's'] {
+            assert_eq!(
+                active.press(KeyEvent::new(Char(shortcut), KeyModifiers::CONTROL)),
+                None
+            );
+        }
         assert_eq!(
             active.press(KeyEvent::new(Char('c'), KeyModifiers::CONTROL)),
             Some(Choice::Later)
         );
+    }
+
+    #[test]
+    fn narrow_menu_preserves_large_counts_and_never_wraps_a_row() {
+        let counts = MemoryCounts {
+            claude: 1000,
+            codex: 1000,
+            saved: 1000,
+            additions: 1000,
+            skipped: 800,
+            updates: 0,
+        };
+        let lines = render(&Ui::plain(), &counts, "repo", Choice::Sync, 44, 14);
+        assert!(lines.len() < 14);
+        assert!(lines.iter().all(|s| display_width(s) < 44), "{lines:?}");
+        for part in [
+            "2000 memories",
+            "1000 Claude",
+            "1000 Codex",
+            "Sync all 1000",
+        ] {
+            assert!(lines.iter().any(|s| s.contains(part)));
+        }
     }
 
     #[test]

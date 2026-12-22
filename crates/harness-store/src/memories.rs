@@ -83,6 +83,11 @@ impl Inbox {
         counts
     }
 
+    /// Sync includes skipped revisions. Only pending ones need a new dismissal.
+    pub fn sync_revisions(&self) -> Vec<String> {
+        self.available.iter().map(|n| n.revision.clone()).collect()
+    }
+
     pub fn pending(&self) -> Vec<String> {
         self.available
             .iter()

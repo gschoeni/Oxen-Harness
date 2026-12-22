@@ -2,7 +2,7 @@
 use std::io::{self, Write};
 
 use crate::{
-    picker::{centered_window, wrap},
+    picker::{bracketed_paste, centered_window, wrap},
     width::ellipsize,
 };
 use crossterm::{
@@ -20,10 +20,12 @@ impl Terminal {
         terminal::enable_raw_mode()?;
         let guard = Self(true);
         execute!(io::stdout(), EnterAlternateScreen, cursor::Hide)?;
+        bracketed_paste(true)?;
         Ok(guard)
     }
     pub fn restore(&mut self) -> io::Result<()> {
         if self.0 {
+            let paste = bracketed_paste(false);
             let restored = execute!(
                 io::stdout(),
                 SetAttribute(Attribute::Reset),
@@ -33,6 +35,7 @@ impl Terminal {
             terminal::disable_raw_mode()?;
             restored?;
             self.0 = false;
+            paste?;
         }
         Ok(())
     }
@@ -154,9 +157,10 @@ pub(super) fn draw(
     row(&mut out, 0, w, &heading, true)?;
     let info = match p.mode {
         Mode::Consent => "Hosted calls can cost credits. Only these titles and texts will be sent.",
-        Mode::Review => {
-            "Excerpts can reach your model. Other notes stay available without reminders."
+        Mode::Review if rows.iter().any(|n| n.update) => {
+            "Updates replace saved text. Excerpts may reach your model."
         }
+        Mode::Review => "Excerpts may reach your model. Codex notes can span projects.",
         _ if p.searching => "Type to search · Enter browse · Esc clear",
         _ if saved => "Saved in this project · • marks memories in the last request",
         _ => "Claude is project-specific. Codex may span projects. Check for secrets.",

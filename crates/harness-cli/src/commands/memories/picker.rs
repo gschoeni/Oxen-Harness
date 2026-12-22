@@ -275,7 +275,7 @@ pub(super) async fn run(
         View::All
     });
     if choice == Some(Choice::Sync) {
-        picker.selected = inbox.available.iter().map(|n| n.revision.clone()).collect();
+        picker.selected = inbox.sync_revisions();
         picker.reset(Mode::Review);
     }
     let used = agent.map(Agent::memory_revisions).unwrap_or_default();
@@ -286,14 +286,28 @@ pub(super) async fn run(
         picker.cursor = picker.cursor.min(rows.len().saturating_sub(1));
         let current = rows.get(picker.cursor).copied();
         let page = screen::draw(&mut picker, &rows, &used, &project, destination.as_deref())?;
-        let Event::Key(key) = event::read()? else {
-            continue;
+        let key = match event::read()? {
+            Event::Key(key) => key,
+            Event::Paste(text) if picker.searching => {
+                picker
+                    .query
+                    .extend(text.chars().filter(|c| !c.is_control()));
+                picker.reset(Mode::Browse);
+                continue;
+            }
+            _ => continue,
         };
         if key.kind == KeyEventKind::Release {
             continue;
         }
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
             break None;
+        }
+        if key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+        {
+            continue;
         }
         match key.code {
             KeyCode::Up | KeyCode::Down if !matches!(picker.mode, Mode::Save | Mode::Forget) => {

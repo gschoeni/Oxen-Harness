@@ -242,11 +242,8 @@ fn inventory_counts_a_saved_copy_and_its_update_once_and_includes_skips() {
         (2, 2, 1, 1)
     );
     assert_eq!(inbox.pending().len(), 2);
-    let all = inbox
-        .available
-        .iter()
-        .map(|n| n.revision.clone())
-        .collect::<Vec<_>>();
+    let all = inbox.sync_revisions();
+    assert_eq!(all.len(), 3);
     store
         .apply_sources("/repo", &sources, &all, &inbox.pending(), &[])
         .unwrap();

@@ -10,7 +10,7 @@
 use std::io::{self, IsTerminal, Write};
 
 use crossterm::event::{self, KeyCode, KeyModifiers};
-use crossterm::{cursor, queue, terminal};
+use crossterm::{cursor, terminal};
 
 use crate::theme::Ui;
 
@@ -65,12 +65,8 @@ pub(crate) fn card_input(ui: &Ui, spec: &CardInputSpec) -> io::Result<CardInput>
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Ok(CardInput::Skipped);
     }
-    terminal::enable_raw_mode()?;
+    let _guard = InputGuard::enter()?;
     let mut out = io::stdout();
-    let _ = crossterm::execute!(out, event::EnableBracketedPaste);
-    let _guard = InputGuard;
-    queue!(out, cursor::Hide)?;
-    out.flush()?;
 
     let mut value = spec.initial.to_string();
     let mut prev_lines = 0usize;
@@ -135,12 +131,44 @@ pub(crate) fn card_input(ui: &Ui, spec: &CardInputSpec) -> io::Result<CardInput>
 }
 
 /// Restores cooked mode, bracketed paste, and the cursor on any exit path.
-struct InputGuard;
+pub(crate) struct InputGuard;
+
+// Legacy Windows consoles cannot report bracketed pastes. Cursor restoration
+// and the rest of the picker still work on those consoles.
+pub(crate) fn bracketed_paste(enable: bool) -> io::Result<()> {
+    #[cfg(windows)]
+    if !crossterm::Command::is_ansi_code_supported(&event::EnableBracketedPaste) {
+        return Ok(());
+    }
+    if enable {
+        crossterm::execute!(io::stdout(), event::EnableBracketedPaste)
+    } else {
+        crossterm::execute!(io::stdout(), event::DisableBracketedPaste)
+    }
+}
+
+impl InputGuard {
+    pub(crate) fn enter() -> io::Result<Self> {
+        terminal::enable_raw_mode()?;
+        let guard = Self;
+        bracketed_paste(true)?;
+        crossterm::execute!(io::stdout(), cursor::Hide)?;
+        Ok(guard)
+    }
+}
 
 impl Drop for InputGuard {
     fn drop(&mut self) {
-        let _ = terminal::disable_raw_mode();
-        let _ = crossterm::execute!(io::stdout(), event::DisableBracketedPaste, cursor::Show);
+        // Best effort on early exits, including a failed card draw.
+        if let Err(e) = terminal::disable_raw_mode() {
+            eprintln!("Unable to restore terminal input ({e})");
+        }
+        if let Err(e) = bracketed_paste(false) {
+            eprintln!("Unable to restore paste mode ({e})");
+        }
+        if let Err(e) = crossterm::execute!(io::stdout(), cursor::Show) {
+            eprintln!("Unable to restore terminal cursor ({e})");
+        }
     }
 }
 
