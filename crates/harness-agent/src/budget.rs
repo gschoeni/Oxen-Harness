@@ -188,28 +188,27 @@ pub fn estimate_completion_tokens(content: &str, tool_calls: &[ToolCall]) -> usi
     chars / CHARS_PER_TOKEN
 }
 
-/// Split one side-completion's usage into (prompt, completion) tokens:
-/// provider-reported counts when the stream carried them, else
-/// `fallback_prompt` plus an estimate of the generated reply. The one policy
-/// for accounting one-shot calls ([`Agent::complete`], the prefire
-/// summarizer), so speculative and synchronous spend can't drift.
-///
-/// [`Agent::complete`]: crate::Agent::complete
-pub fn split_oneshot_usage(
+/// Normalize each request before adding it to the ledger. Cache reads and
+/// writes are subsets of the recorded prompt, even on a pass-through endpoint.
+/// Once requests are added up their counting styles cannot be inferred.
+pub fn split_usage(
     assembled: &harness_llm::stream::AssembledMessage,
     fallback_prompt: usize,
 ) -> (usize, usize) {
-    match &assembled.usage {
-        Some(usage) if usage.prompt_tokens + usage.completion_tokens > 0 => (
-            usage.prompt_tokens as usize,
-            usage.completion_tokens as usize,
-        ),
-        _ => (
-            fallback_prompt,
-            estimate_completion_tokens(&assembled.content, &assembled.tool_calls),
-        ),
+    if let Some(usage) = &assembled.usage {
+        let prompt = reported_full_prompt(usage);
+        if prompt > 0 || usage.completion_tokens > 0 {
+            return (prompt, usage.completion_tokens as usize);
+        }
     }
+    (
+        fallback_prompt,
+        estimate_completion_tokens(&assembled.content, &assembled.tool_calls),
+    )
 }
+
+/// Original public name for callers accounting for one-shot completions.
+pub use split_usage as split_oneshot_usage;
 
 /// The prompt-token budget for a context `window`, reserving room for the reply.
 ///
@@ -298,6 +297,18 @@ mod tests {
         let without = estimate_prompt_tokens(&[ChatMessage::user("hi")], &[]);
         let with = estimate_prompt_tokens(&[ChatMessage::user("hi")], &tools);
         assert!(with > without);
+    }
+
+    #[test]
+    fn a_cache_only_request_counts_the_reported_input_even_without_a_completion() {
+        let assembled = harness_llm::stream::AssembledMessage {
+            usage: Some(harness_llm::Usage {
+                cache_read_input_tokens: Some(800),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert_eq!(split_oneshot_usage(&assembled, 300), (800, 0));
     }
 
     #[test]

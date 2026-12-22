@@ -87,6 +87,40 @@ fn repeated_reads_count_once_per_repeat_and_reset_after_a_change() {
 }
 
 #[test]
+fn trial_usage_includes_compaction_and_refuses_to_guess_a_missing_tier_rate() {
+    let store = HistoryStore::open_in_memory().unwrap();
+    let session = store.create_session(&SessionMeta::default()).unwrap();
+    let detail = |kind| harness_store::UsageDetail {
+        session_id: &session,
+        kind,
+        cached_prompt_tokens: 900,
+        cache_write_tokens: 80,
+        ..Default::default()
+    };
+    store
+        .record_model_usage_detailed("model", "oxen_cloud", 983, 20, &detail("turn"))
+        .unwrap();
+    store
+        .record_model_usage_detailed("other", "oxen_cloud", 983, 20, &detail("summary"))
+        .unwrap();
+    let rate = ModelPricing {
+        input_cost_per_token: 0.001,
+        output_cost_per_token: 0.002,
+        cached_input_cost_per_token: Some(0.0001),
+    };
+    let mut rates = BTreeMap::from([("model".into(), rate)]);
+    let usage = trial_usage(&store, &session, &rates).unwrap();
+    assert_eq!(usage.prompt_tokens, 1966);
+    assert_eq!(usage.completion_tokens, 40);
+    assert_eq!(usage.cached_tokens, 1800);
+    assert_eq!(usage.cache_write_tokens, 160);
+    assert!(usage.estimated_usd.is_none());
+    rates.insert("other".into(), rate);
+    let usage = trial_usage(&store, &session, &rates).unwrap();
+    assert!((usage.estimated_usd.unwrap() - 0.466).abs() < 1e-9);
+}
+
+#[test]
 fn summary_prices_failed_attempts_and_distinguishes_first_from_always() {
     let mut totals = Totals::default();
     totals.add(&[true, true, true], Some(0.12));
@@ -165,12 +199,15 @@ async fn a_claim_of_success_needs_an_actual_fix_and_each_trial_starts_clean() {
         context_window: Some(8192),
         local_server: None,
     };
-    let first = trial(&task, &endpoint, None, None, 1).await.unwrap();
+    let rates = BTreeMap::new();
+    let first = trial(&task, &endpoint, None, &rates, 1).await.unwrap();
     assert!(first.passed);
     assert_eq!(first.metrics.tool_calls, 2);
     assert_eq!(first.metrics.tool_sequence, ["read_file", "edit_file"]);
     assert_eq!(first.stop, "completed");
-    let next = trial(&task, &endpoint, None, None, 2).await.unwrap();
+    assert!(first.usage.prompt_tokens > 0);
+    assert!(first.usage.estimated_usd.is_none());
+    let next = trial(&task, &endpoint, None, &rates, 2).await.unwrap();
     assert!(!next.passed);
     assert_eq!(next.metrics.tool_calls, 0);
     fix.assert_async().await;

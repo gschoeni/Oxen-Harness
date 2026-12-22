@@ -1,9 +1,20 @@
 # Working Decisions & Rationale
 
 **Purpose:** Currently relevant decisions with enough "why" to be useful during implementation. For full deep-dive analysis, cite the source in each entry.
-**Updated:** 2026-12-21
+**Updated:** 2026-12-22
 
 ---
+
+## Usage accounting — 2026-12-22
+
+Normalize reported prompt tokens per request, before adding them to the
+usage ledger. As in context calibration, count cache reads and writes as
+included when both fit inside the reported prompt count. Add them when
+they exceed it. This preserves the cached subset for pricing and budgets
+even when a proxy reports only uncached input. Existing aggregate rows
+cannot distinguish those cases and are left intact. Evaluation prices
+come from that trial's in-memory ledger, including summary requests.
+Only use cached Hub rates for Hub trials.
 
 ## Repeated reads and command output — 2026-12-21
 

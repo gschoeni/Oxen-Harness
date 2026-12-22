@@ -16,7 +16,7 @@ use harness_tools::Workspace;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::{endpoint, theme::Ui, Args};
+use crate::{endpoint, spend, theme::Ui, Args};
 
 #[cfg(test)]
 mod tests;
@@ -174,20 +174,53 @@ struct Trial<'a> {
     stop: &'static str,
     elapsed_ms: u128,
     rounds: u32,
+    #[serde(flatten)]
+    usage: TrialUsage,
+    #[serde(flatten)]
+    metrics: Metrics,
+}
+
+#[derive(Serialize)]
+struct TrialUsage {
     prompt_tokens: usize,
     completion_tokens: usize,
     cached_tokens: usize,
     cache_write_tokens: usize,
     estimated_usd: Option<f64>,
-    #[serde(flatten)]
-    metrics: Metrics,
+}
+
+/// Include compaction calls and bill each answering model at its own rate.
+/// Mixing known and unknown prices would understate the cost of a pass.
+fn trial_usage(
+    store: &HistoryStore,
+    session: &str,
+    rates: &BTreeMap<String, ModelPricing>,
+) -> Result<TrialUsage> {
+    let rows = store.usage_for_tree_by_model(session)?;
+    let spend = spend::price_rows_with(&rows, !rates.is_empty(), |model| rates.get(model).copied());
+    Ok(TrialUsage {
+        prompt_tokens: spend.prompt_tokens,
+        completion_tokens: spend.completion_tokens,
+        cached_tokens: rows
+            .iter()
+            .map(|r| r.cached_prompt_tokens.max(0) as usize)
+            .sum(),
+        cache_write_tokens: rows
+            .iter()
+            .map(|r| r.cache_write_tokens.max(0) as usize)
+            .sum(),
+        estimated_usd: match spend.price {
+            spend::Price::Priced(usd) if !rows.is_empty() => Some(usd),
+            _ => None,
+        },
+    })
 }
 
 async fn trial<'a>(
     task: &'a Task,
     endpoint: &endpoint::Endpoint,
     effort: Option<&str>,
-    rate: Option<ModelPricing>,
+    rates: &BTreeMap<String, ModelPricing>,
     attempt: u8,
 ) -> Result<Trial<'a>> {
     let dir = tempfile::tempdir().context("creating trial workspace")?;
@@ -215,7 +248,13 @@ async fn trial<'a>(
         model: endpoint.model.clone(),
         ..Default::default()
     })?;
-    let mut agent = Agent::new(endpoint.client.clone(), tools, history, session, config)?;
+    let mut agent = Agent::new(
+        endpoint.client.clone(),
+        tools,
+        history.clone(),
+        session,
+        config,
+    )?;
     let prompt = format!(
         "{} Change only the requested files. Preserve all other bytes including whitespace \
          and line endings. New text files end in a single newline. Do not create extra files.",
@@ -242,15 +281,11 @@ async fn trial<'a>(
     };
     let passed = !timed_out && task.passes(dir.path())?;
     let elapsed_ms = start.elapsed().as_millis();
-    // A cancelled stream can be missing billed tokens.
-    let estimated_usd = rate.filter(|_| !timed_out).map(|r| {
-        r.cost_of_call(
-            agent.prompt_tokens_used(),
-            agent.cached_prompt_tokens_used(),
-            agent.cache_write_tokens_used(),
-            agent.completion_tokens_used(),
-        )
-    });
+    let mut usage = trial_usage(&history, agent.session_id(), rates)?;
+    if timed_out {
+        // A cancelled stream can be missing billed tokens.
+        usage.estimated_usd = None;
+    }
     Ok(Trial {
         task: &task.id,
         attempt,
@@ -258,11 +293,7 @@ async fn trial<'a>(
         stop,
         elapsed_ms,
         rounds: agent.rounds_last_turn(),
-        prompt_tokens: agent.prompt_tokens_used(),
-        completion_tokens: agent.completion_tokens_used(),
-        cached_tokens: agent.cached_prompt_tokens_used(),
-        cache_write_tokens: agent.cache_write_tokens_used(),
-        estimated_usd,
+        usage,
         metrics,
     })
 }
@@ -326,10 +357,10 @@ pub(crate) async fn run(args: &Args, eval: EvalArgs, ui: &Ui) -> Result<()> {
         "unknown task {selection}. Run oxen-harness eval to list task IDs."
     );
     let endpoint = endpoint::resolve_endpoint(args, None, false, ui).await;
-    let rate = if endpoint.local_server.is_some() {
-        None
+    let rates = if harness_llm::host_from_base_url(endpoint.client.base_url()) == "hub.oxen.ai" {
+        harness_local::rates::load()
     } else {
-        harness_local::rates::load().get(&endpoint.model).copied()
+        BTreeMap::new()
     };
     writeln!(
         out,
@@ -340,7 +371,7 @@ pub(crate) async fn run(args: &Args, eval: EvalArgs, ui: &Ui) -> Result<()> {
             "requested_effort": eval.effort,
             "tasks": selected.len(),
             "attempts_per_task": eval.attempts,
-            "rates": rate
+            "rates": rates.get(&endpoint.model)
         })
     )?;
     let mut totals = Totals::default();
@@ -348,11 +379,13 @@ pub(crate) async fn run(args: &Args, eval: EvalArgs, ui: &Ui) -> Result<()> {
         let mut passes = Vec::new();
         let mut cost = Some(0.0);
         for attempt in 1..=eval.attempts {
-            let result = trial(task, &endpoint, eval.effort.as_deref(), rate, attempt)
+            let result = trial(task, &endpoint, eval.effort.as_deref(), &rates, attempt)
                 .await
                 .with_context(|| format!("evaluating {} attempt {attempt}", task.id))?;
             passes.push(result.passed);
-            cost = cost.zip(result.estimated_usd).map(|(total, n)| total + n);
+            cost = cost
+                .zip(result.usage.estimated_usd)
+                .map(|(total, n)| total + n);
             writeln!(out, "{}", serde_json::to_string(&result)?)?;
         }
         totals.add(&passes, cost);

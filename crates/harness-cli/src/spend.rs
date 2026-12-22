@@ -232,7 +232,7 @@ pub(crate) fn price_rows(rows: &[ModelUsage]) -> Spend {
 /// [`price_rows`] with the cache state passed in, so the pricing rules can
 /// be tested without a shared, order-dependent cache: `warm` is whether any
 /// catalog has landed, `rate` the per-model lookup.
-fn price_rows_with(
+pub(crate) fn price_rows_with(
     rows: &[ModelUsage],
     warm: bool,
     rate: impl Fn(&str) -> Option<ModelPricing>,

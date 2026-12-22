@@ -1,9 +1,16 @@
 # Project Status & Roadmap
 
 **Purpose:** Where we are, what's next, what's done. Pull this in for any working session.
-**Updated:** 2026-12-21
+**Updated:** 2026-12-22
 
 ---
+
+## Usage accounting — 2026-12-22
+
+The agent normalizes cache usage before recording calls. Request logs keep
+the raw prompt count alongside the full count. Editing trials include
+summary calls in their token counts and price each billed model or service
+tier separately. Unknown costs stay unpriced.
 
 ## Tool result efficiency — 2026-12-21
 

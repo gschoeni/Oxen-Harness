@@ -415,16 +415,7 @@ impl Agent {
             outcome.cached_prompt_tokens = usage.cached_prompt_tokens() as usize;
             outcome.cache_write_tokens = usage.cache_write_tokens() as usize;
         }
-        let (prompt_delta, completion_delta) = match &assembled.usage {
-            Some(u) if u.prompt_tokens + u.completion_tokens > 0 => {
-                (u.prompt_tokens as usize, u.completion_tokens as usize)
-            }
-            _ => {
-                let completion =
-                    budget::estimate_completion_tokens(&assembled.content, &assembled.tool_calls);
-                (prompt_tokens, completion)
-            }
-        };
+        let (prompt_delta, completion_delta) = budget::split_usage(assembled, prompt_tokens);
         self.prompt_tokens_used += prompt_delta;
         self.completion_tokens_used += completion_delta;
         self.tokens_used += prompt_delta + completion_delta;
@@ -482,7 +473,7 @@ impl Agent {
             ),
         };
         let usage = assembled.usage.as_ref();
-        let prompt = usage.map(|u| u.prompt_tokens).unwrap_or(0) as usize;
+        let prompt = usage.map_or(0, budget::reported_full_prompt);
         let cache_hit_ratio = if prompt > 0 {
             outcome.cached_prompt_tokens as f64 / prompt as f64
         } else {
@@ -509,6 +500,7 @@ impl Agent {
                     .flatten(),
                 "usage": usage.map(|u| serde_json::json!({
                     "prompt_tokens": u.prompt_tokens,
+                    "full_prompt_tokens": prompt,
                     "completion_tokens": u.completion_tokens,
                     "cached_prompt_tokens": u.cached_prompt_tokens(),
                     "cache_write_tokens": u.cache_write_tokens(),
@@ -1393,6 +1385,57 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn separately_reported_cache_tokens_count_once_in_the_ledger_and_log() {
+        let mut server = mockito::Server::new_async().await;
+        let usage = serde_json::json!({"choices": [], "usage": {
+            "prompt_tokens": 3, "completion_tokens": 20,
+            "cache_read_input_tokens": 900, "cache_creation_input_tokens": 80
+        }});
+        let body =
+            sse_prose("done").replace("data: [DONE]", &format!("data: {usage}\n\ndata: [DONE]"));
+        let mock = server
+            .mock("POST", "/chat/completions")
+            .with_header("content-type", "text/event-stream")
+            .with_body(body)
+            .expect(2)
+            .create_async()
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("requests.jsonl");
+        let store = Arc::new(HistoryStore::open_in_memory().unwrap());
+        let session = test_session(&store, "m");
+        let client = OxenClient::new(server.url(), "key", "m");
+        let mut agent = Agent::new(
+            client,
+            ToolRegistry::new(),
+            store.clone(),
+            session,
+            AgentConfig {
+                request_log: Some(log.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        agent.run_turn("go", |_| {}).await.unwrap();
+        let (_, tokens) = agent
+            .complete_as("side", "summarize", "oneshot")
+            .await
+            .unwrap();
+        mock.assert_async().await;
+        let row: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(log).unwrap()).unwrap();
+        assert_eq!(row["usage"]["prompt_tokens"], 3);
+        assert_eq!(row["cache_hit_ratio"], 0.916);
+        assert_eq!(agent.prompt_tokens_used(), 983);
+        assert_eq!(agent.tokens_used(), 1003);
+        assert_eq!(tokens, 1003);
+        let totals = store.cache_usage_totals().unwrap();
+        assert_eq!(totals.prompt_tokens, 1966);
+        assert_eq!(totals.cached_prompt_tokens, 1800);
+        assert_eq!(totals.cache_write_tokens, 160);
+    }
+
+    #[tokio::test]
     async fn claude_requests_carry_cache_anchors_and_cached_usage_is_tallied() {
         let mut server = mockito::Server::new_async().await;
         // The mock only matches a request whose body carries a cache_control
@@ -1421,6 +1464,7 @@ mod tests {
         let out = agent.run_turn("hello", |_| {}).await.unwrap();
         assert_eq!(out, "done");
         // The provider's cache split is tallied on the agent…
+        assert_eq!(agent.prompt_tokens_used(), 1000);
         assert_eq!(agent.cached_prompt_tokens_used(), 900);
         assert_eq!(agent.cache_write_tokens_used(), 80);
         // …and persisted on the usage ledger.

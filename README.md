@@ -779,10 +779,10 @@ repeated reads, compactions and stop reason per attempt. Attempts have a
 counts as a failure. A failed check makes the command exit nonzero after
 writing the summary.
 
-Estimated cost per passing attempt uses cached model rates and includes
-spend on failures. The estimate is `null` for local models, missing rates,
-incomplete usage after a timeout or zero passes. Check the rates in the
-first row when comparing results across hosts.
+Estimated cost per passing attempt uses cached Oxen Hub rates and includes
+summary calls and failed attempts. The estimate is `null` for local and
+custom endpoints, missing model or tier rates, incomplete usage after a
+timeout or zero passes. The first row shows the selected model's rate.
 
 ## Extending the agent
 
