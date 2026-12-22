@@ -1,11 +1,9 @@
 //! `edit_file` — exact-text replacement, one hunk or many.
 //!
-//! Every hunk is matched against the *original* text and applied back to
-//! front, so a batch is atomic and order-independent: a swap works, and one
-//! bad hunk leaves the file untouched rather than half-edited. Line endings
-//! and a leading BOM survive the round trip, and an edit that lands on a
-//! region the model never saw — or on a file that moved since it was read —
-//! is refused rather than written.
+//! Match every hunk against the original text before stitching the file
+//! together in one pass. A swap works, and a bad hunk leaves the file
+//! untouched. Line endings and a leading BOM survive the round trip.
+//! Refuse edits to unseen regions or files changed since the last read.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -354,9 +352,6 @@ struct LineHunk {
     end: usize,
     text: String,
     note: String,
-    /// For an insertion, the line it goes after — the only line the model
-    /// is pointing at, so the only one the read-gate asks it to have seen.
-    insert_after: Option<usize>,
     /// Lines the hunk adds, for moving seen-ranges (an insertion's leading
     /// newline that terminates an unterminated last line is not a line).
     new_lines: usize,
@@ -409,7 +404,6 @@ fn line_hunk(
             end: at,
             text,
             note: format!("inserted after line {after}"),
-            insert_after: Some(after),
             new_lines,
         });
     }
@@ -466,12 +460,11 @@ fn line_hunk(
         end,
         text: replacement,
         note: format!("{what} {range} (was: {echo})"),
-        insert_after: None,
         new_lines,
     })
 }
 
-/// Nonempty byte ranges use inclusive line numbers. Searching byte
+/// Zero-width insertions return an empty line range. Searching byte
 /// offsets works even when the last character spans several bytes.
 fn line_span(offsets: &[usize], start: usize, end: usize) -> (usize, usize) {
     (
@@ -487,72 +480,93 @@ struct Span<'a> {
     text: &'a str,
     /// Index into the caller's `edits`, for error messages.
     idx: usize,
-    /// Original lines the model must have seen for this hunk — the replaced
-    /// range, or an insertion's anchor line (none at the top of the file).
-    touched: Option<(usize, usize)>,
-    applied: state::AppliedEdit,
+    /// Inclusive original lines. An insertion after N covers N+1 through N.
+    first: usize,
+    last: usize,
+}
+
+impl Span<'_> {
+    fn touched(&self) -> Option<(usize, usize)> {
+        if self.start == self.end {
+            // An insertion only needs sight of the anchor, never its neighbour.
+            (self.last > 0).then_some((self.last, self.last))
+        } else {
+            Some((self.first, self.last))
+        }
+    }
 }
 
 const PREVIEW_BYTES: usize = 1_200;
 
-/// Show the final state of a changed line once, even when several hunks
-/// edited it. Limit the preview independently of syntax and project notes.
-fn append_preview(
-    out: &mut String,
-    before: &str,
-    after: &str,
-    offsets: &[usize],
-    spans: &[Span<'_>],
-) {
-    let mut removed = 0;
-    let mut added = 0;
-    let mut lines_removed = 0;
-    let mut lines_added = 0;
-    let mut edits = spans.iter().peekable();
-    while let Some(span) = edits.next() {
-        if out.len() >= PREVIEW_BYTES {
-            out.push('…');
+fn preview_lines(out: &mut String, sign: char, first: usize, block: &str) {
+    for (i, line) in block.lines().enumerate() {
+        if out.len() > PREVIEW_BYTES {
             break;
         }
-        let first = span.applied.first_line;
-        let start = if span.start == span.end {
-            span.start
-        } else {
-            offsets[first - 1]
-        };
-        let mut end = if span.start == span.end {
-            span.end
-        } else {
-            offsets[span.applied.last_line]
-        };
-        let new_start = start - removed + added;
-        let new_first = first - lines_removed + lines_added;
-        removed += span.end - span.start;
-        added += span.text.len();
-        while let Some(next) = edits.next_if(|next| next.start < end) {
-            end = offsets[next.applied.last_line];
-            removed += next.end - next.start;
-            added += next.text.len();
-        }
-        let old = &before[start..end];
-        let new = &after[new_start..end - removed + added];
-        lines_removed += old.bytes().filter(|&c| c == b'\n').count();
-        lines_added += new.bytes().filter(|&c| c == b'\n').count();
-        for (sign, number, block) in [('-', first, old), ('+', new_first, new)] {
-            for (i, line) in block.lines().enumerate() {
-                if out.len() > PREVIEW_BYTES {
-                    break;
-                }
-                out.push_str(&format!("\n{sign}{}\t", number + i));
-                let limit = PREVIEW_BYTES.saturating_sub(out.len()) + 1;
-                out.push_str(&line[..line.ceil_char_boundary(limit.min(line.len()))]);
-            }
-        }
+        // A minified line should leave space for both sides of the edit.
+        let line = harness_core::text::ellipsize(line, 120);
+        out.push_str(&format!("\n{sign}{}\t{line}", first + i));
     }
-    if out.len() > PREVIEW_BYTES {
-        out.truncate(out.floor_char_boundary(PREVIEW_BYTES));
-        out.push_str("\n… [edit preview truncated]");
+}
+
+/// Stitch disjoint matches in one forward pass. Group changes to the same
+/// line so the preview and the read guard both use the actual final text.
+fn stitch(
+    original: &str,
+    offsets: &[usize],
+    spans: &[Span<'_>],
+    preview: &mut String,
+) -> (String, Vec<state::AppliedEdit>) {
+    let mut text = String::with_capacity(original.len());
+    let mut applied = Vec::new();
+    let mut cursor = 0;
+    let mut delta = 0isize;
+    let mut edits = spans.iter().peekable();
+    while let Some(mut span) = edits.next() {
+        let first = span.first;
+        let start = offsets[first - 1];
+        text.push_str(&original[cursor..start]);
+        cursor = start;
+        let new_start = text.len();
+        let last = loop {
+            text.push_str(&original[cursor..span.start]);
+            text.push_str(span.text);
+            cursor = span.end;
+            let Some(next) = edits.next_if(|next| next.start < offsets[span.last]) else {
+                break span.last;
+            };
+            span = next;
+        };
+        let end = offsets[last];
+        text.push_str(&original[cursor..end]);
+        cursor = end;
+
+        let mut new = &text[new_start..];
+        // Appending to an unterminated file closes the previous line first.
+        if first > last && new_start > 0 && !text[..new_start].ends_with('\n') {
+            new = new.strip_prefix('\n').unwrap_or(new);
+        }
+        let mut new_lines = new.lines().count();
+        if end < original.len() && !new.is_empty() && !new.ends_with('\n') {
+            // A removed newline joins the next line. Its visibility must
+            // follow that neighbour, which the model may never have read.
+            new_lines -= 1;
+        }
+        preview_lines(preview, '-', first, &original[start..end]);
+        preview_lines(preview, '+', first.saturating_add_signed(delta), new);
+        applied.push(state::AppliedEdit {
+            first_line: first,
+            last_line: last,
+            new_lines,
+        });
+        delta += new_lines as isize - (last + 1 - first) as isize;
     }
+    text.push_str(&original[cursor..]);
+    if preview.len() > PREVIEW_BYTES {
+        preview.truncate(preview.floor_char_boundary(PREVIEW_BYTES));
+        preview.push_str("\n… [edit preview truncated]");
+    }
+    (text, applied)
 }
 
 /// Apply every replacement against the *original* text, atomically: each match
@@ -621,57 +635,27 @@ fn apply_edits(original: &str, edits: &[Replacement]) -> Result<EditOutcome, Too
                 end,
                 text: &edit.new_string,
                 idx: i,
-                touched: Some((first_line, last_line)),
-                applied: state::AppliedEdit {
-                    first_line,
-                    last_line,
-                    new_lines: edit.new_string.lines().count().max(1),
-                },
+                first: first_line,
+                last: last_line,
             });
             replaced_lines += edit.old_string.lines().count();
             inserted_lines += edit.new_string.lines().count();
         }
     }
 
-    let line_count = offsets.len().saturating_sub(1);
     for (hunk, i) in &line_hunks {
         if preview.len() < PREVIEW_BYTES {
             preview.push('\n');
             preview.push_str(&hunk.note);
         }
-        let (touched, applied) = match hunk.insert_after {
-            // An insertion touches nothing; the gate only asks that the model
-            // has seen the line it is anchoring on (none, at the top of the
-            // file). For seen-range bookkeeping it reads as "the following
-            // line became itself plus the new lines" — or, past the last
-            // line, as brand-new lines the model wrote.
-            Some(after) => (
-                (after >= 1).then_some((after, after)),
-                state::AppliedEdit {
-                    first_line: after + 1,
-                    last_line: after + 1,
-                    new_lines: hunk.new_lines + usize::from(after < line_count),
-                },
-            ),
-            None => {
-                let lines = line_span(&offsets, hunk.start, hunk.end);
-                (
-                    Some(lines),
-                    state::AppliedEdit {
-                        first_line: lines.0,
-                        last_line: lines.1,
-                        new_lines: hunk.new_lines.max(1),
-                    },
-                )
-            }
-        };
+        let (first, last) = line_span(&offsets, hunk.start, hunk.end);
         spans.push(Span {
             start: hunk.start,
             end: hunk.end,
             text: &hunk.text,
             idx: *i,
-            touched,
-            applied,
+            first,
+            last,
         });
     }
 
@@ -694,20 +678,9 @@ fn apply_edits(original: &str, edits: &[Replacement]) -> Result<EditOutcome, Too
         }
     }
 
-    let touched_lines: Vec<(usize, usize)> = spans.iter().filter_map(|span| span.touched).collect();
-    let applied: Vec<state::AppliedEdit> = spans.iter().map(|span| span.applied).collect();
-
-    // The sorted, disjoint spans can be stitched in one pass. Repeated
-    // in-place splices shift the rest of a large file for every match.
-    let mut text = String::with_capacity(original.len());
-    let mut cursor = 0;
-    for span in &spans {
-        text.push_str(&original[cursor..span.start]);
-        text.push_str(span.text);
-        cursor = span.end;
-    }
-    text.push_str(&original[cursor..]);
-    append_preview(&mut preview, original, &text, &offsets, &spans);
+    // One guard lookup per contiguous region, even for a dense replace_all.
+    let touched_lines = state::coalesce(spans.iter().filter_map(Span::touched).collect());
+    let (text, applied) = stitch(original, &offsets, &spans, &mut preview);
     let summary = if many {
         format!(
             "{} edits, {replaced_lines} lines replaced by {inserted_lines}",
@@ -825,13 +798,17 @@ mod tests {
     async fn appending_after_the_last_line_and_bad_ranges() {
         let (_dir, ws) = workspace();
         write(&ws, "f.txt", "a\nb").await;
-        EditFileTool::new(ws.clone())
+        let result = EditFileTool::new(ws.clone())
             .invoke(serde_json::json!({"path": "f.txt", "edits": [
                 {"insert_after_line": 2, "new_string": "c"}
             ]}))
             .await
             .unwrap();
         assert_eq!(read_raw(&ws, "f.txt").await, "a\nb\nc\n");
+        assert!(
+            result.contains("+3\tc") && !result.contains("+4\t"),
+            "{result}"
+        );
         let err = EditFileTool::new(ws.clone())
             .invoke(serde_json::json!({"path": "f.txt", "edits": [
                 {"line_start": 9, "new_string": "x"}
@@ -983,6 +960,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn deleting_or_joining_lines_never_grants_sight_of_the_next_line() {
+        for change in [
+            serde_json::json!({"line_start":1,"new_string":""}),
+            serde_json::json!({"old_string":"shown\n","new_string":""}),
+            serde_json::json!({"old_string":"\n","new_string":" ","replace_all":false}),
+        ] {
+            let (_dir, ws) = workspace();
+            let original = "shown\nhidden";
+            write(&ws, "f.txt", original).await;
+            let path = ws.resolve("f.txt").unwrap();
+            let state = FileState::gated();
+            state.record_parts(
+                &path,
+                state::fingerprint(original.as_bytes()),
+                2,
+                vec![(1, 1)],
+            );
+            let tool = EditFileTool::with_state(ws.clone(), state.clone());
+            let result = tool
+                .invoke(serde_json::json!({"path":"f.txt","edits":[change]}))
+                .await
+                .unwrap();
+            assert!(!result.contains("hidden"), "{result}");
+            let err = tool
+                .invoke(serde_json::json!({"path":"f.txt","edits":[
+                    {"line_start":1,"new_string":"cannot overwrite"}
+                ]}))
+                .await
+                .unwrap_err();
+            assert!(err.to_string().contains("elided in your read"), "{err}");
+            assert!(state.seen_ranges(&path).is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn one_long_line_leaves_preview_room_for_the_new_value() {
+        let (_dir, ws) = workspace();
+        let old = "🌲".repeat(500);
+        write(&ws, "f.txt", &old).await;
+        let result = EditFileTool::new(ws)
+            .invoke(serde_json::json!({
+                "path":"f.txt", "old_string":old,"new_string":"forest"
+            }))
+            .await
+            .unwrap();
+        assert!(result.contains("-1\t🌲") && result.contains("+1\tforest"));
+        assert!(result.len() < 1000);
+    }
+
+    #[tokio::test]
     async fn an_insertion_only_needs_its_anchor_line_seen() {
         let (_dir, ws) = workspace();
         write(&ws, "f.txt", "a\nb\nc\nd\ne\n").await;
@@ -1002,6 +1029,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(read_raw(&ws, "f.txt").await, "a\nb\nx\nc\nd\ne\n");
+        assert_eq!(state.seen_ranges(&ws.resolve("f.txt").unwrap()), [(1, 3)]);
         // But anchoring on a line the model never saw is still refused.
         let err = tool
             .invoke(serde_json::json!({"path": "f.txt", "edits": [

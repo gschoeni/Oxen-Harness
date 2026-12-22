@@ -22,6 +22,12 @@ code. It also rejects alternative correct solutions, so use these results
 to compare revisions on narrow edits. A model ranking or a broader coding
 claim would require independent functional tests on real projects.
 
+Build edit previews and track which lines were read from the same disjoint
+blocks of changed text. An insertion touches zero original lines, and a
+deletion can produce zero new lines. Counting either as one can authorize
+an edit to an unread neighbour. A cumulative line shift per block also
+avoids rescanning every match for each replacement in a large batch.
+
 ## Focused reads — 2026-12-21
 
 [Goose Code Mode](https://goose.vcorp.ai/docs/guides/managing-tools/code-mode/)

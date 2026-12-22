@@ -372,6 +372,8 @@ impl FileState {
 
 /// One applied replacement, in the coordinates the edit was matched in:
 /// the original lines it covered, and how many lines replaced them.
+/// Insertions have an empty range (first_line = last_line + 1).
+/// A deletion can leave zero lines, including when it joins a following line.
 #[derive(Debug, Clone, Copy)]
 pub struct AppliedEdit {
     pub first_line: usize,
@@ -389,49 +391,34 @@ pub struct AppliedEdit {
 /// by the accumulated delta, and a range that spanned an edit stretches to
 /// cover the replacement — the model wrote that text, so it has seen it.
 pub fn remap_seen(seen: &[(usize, usize)], edits: &[AppliedEdit]) -> Vec<(usize, usize)> {
-    let mut sorted: Vec<AppliedEdit> = edits.to_vec();
-    sorted.sort_by_key(|e| e.first_line);
+    let mut sorted = edits.to_vec();
+    sorted.sort_by_key(|e| (e.first_line, e.last_line));
+    // Index the cumulative shift once. A replace_all with thousands of
+    // matches used to scan every other match to position each new line.
+    let mut shifts = vec![0isize];
+    let mut delta = 0isize;
+    let mut out = Vec::new();
+    for edit in &sorted {
+        let start = edit.first_line.saturating_add_signed(delta);
+        if edit.new_lines > 0 {
+            out.push((start, start + edit.new_lines - 1));
+        }
+        let removed = edit.last_line + 1 - edit.first_line;
+        delta += edit.new_lines as isize - removed as isize;
+        shifts.push(delta);
+    }
 
-    // Lines added (or removed) by every edit that ends before `line`.
-    let delta_before = |line: usize| -> isize {
-        sorted
-            .iter()
-            .filter(|e| e.last_line < line)
-            .map(|e| e.new_lines as isize - (e.last_line - e.first_line + 1) as isize)
-            .sum()
-    };
-    // …and by every edit that has started by `line`, for the far end of a
-    // range the edit landed inside.
-    let delta_through = |line: usize| -> isize {
-        sorted
-            .iter()
-            .filter(|e| e.first_line <= line)
-            .map(|e| e.new_lines as isize - (e.last_line - e.first_line + 1) as isize)
-            .sum()
-    };
-
-    let shift = |line: usize, delta: isize| -> usize { (line as isize + delta).max(1) as usize };
-
-    let mut out: Vec<(usize, usize)> = seen
-        .iter()
-        .map(|&(start, end)| {
-            (
-                shift(start, delta_before(start)),
-                shift(end, delta_through(end)),
-            )
-        })
-        .filter(|(start, end)| start <= end)
-        .collect();
-
-    // The replacement text is seen too — the model wrote it. Without this, an
-    // edit that spans the gap between two seen ranges leaves its own new lines
-    // marked unseen, and a follow-up edit there is refused.
-    out.extend(sorted.iter().map(|edit| {
-        let start = shift(edit.first_line, delta_before(edit.first_line));
-        (start, start + edit.new_lines.saturating_sub(1))
-    }));
-
-    // Overlaps are possible once ranges stretch.
+    // Original ranges cover whole edited blocks (checked before writing).
+    // The end can shift all the way to zero when deleting the first line.
+    for &(start, end) in seen {
+        let before = sorted.partition_point(|e| e.last_line < start);
+        let through = sorted.partition_point(|e| e.first_line <= end);
+        let start = start.saturating_add_signed(shifts[before]);
+        let end = end.saturating_add_signed(shifts[through]);
+        if start <= end {
+            out.push((start, end));
+        }
+    }
     coalesce(out)
 }
 
@@ -601,6 +588,20 @@ mod tests {
         assert_eq!(moved[0], (1, 12));
         // …and the later range shifts by the two lines gained above it.
         assert_eq!(moved[1], (32, 42));
+    }
+
+    #[test]
+    fn a_large_batch_accounts_for_each_shift_and_keeps_the_gap_unseen() {
+        let edits: Vec<_> = (1..=1000)
+            .rev()
+            .map(|i| AppliedEdit {
+                first_line: i * 2,
+                last_line: i * 2,
+                new_lines: if i % 2 == 0 { 1 } else { 2 },
+            })
+            .collect();
+        let visible = remap_seen(&[(1, 1000), (1002, 2000)], &edits);
+        assert_eq!(visible, [(1, 1250), (1252, 2500)]);
     }
 
     #[test]
