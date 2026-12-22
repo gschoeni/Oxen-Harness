@@ -1,6 +1,6 @@
 //! The alternate screen holds an uncommitted review. Only an explicit
 //! confirmation in a second view can save, forget, or contact the model.
-use super::safe;
+use super::{onboarding::Choice, safe};
 use crate::picker::wrap_step;
 use anyhow::Result;
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
@@ -262,15 +262,22 @@ pub(super) async fn run(
     root: &Path,
     inbox: &Inbox,
     agent: Option<&Agent>,
+    choice: Option<Choice>,
 ) -> Result<()> {
     let mut terminal = screen::Terminal::enter()?;
-    let mut picker = Picker::new(if inbox.available.iter().any(|n| !n.dismissed) {
+    let mut picker = Picker::new(if choice.is_some() {
+        View::All
+    } else if inbox.available.iter().any(|n| !n.dismissed) {
         View::New
     } else if !inbox.saved.is_empty() {
         View::Saved
     } else {
         View::All
     });
+    if choice == Some(Choice::Sync) {
+        picker.selected = inbox.available.iter().map(|n| n.revision.clone()).collect();
+        picker.reset(Mode::Review);
+    }
     let used = agent.map(Agent::memory_revisions).unwrap_or_default();
     let destination = agent.map(Agent::memory_destination);
     let project = root.display().to_string();

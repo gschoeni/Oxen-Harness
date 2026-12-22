@@ -438,10 +438,23 @@ irrelevant details. Rescanning keeps your picks when their versions still
 match. **Review selected** shows every chosen copy, including any hidden
 by a filter. **Import selected** saves them in the current project.
 
-**Terminal.** Type `r` at startup to review, `s` to skip these versions or
-Enter to decide later. Reopen with `/memories` in chat. For offline review
-run `oxen-harness memories` from the project directory. Scripts and resumed
-chats skip onboarding.
+**Terminal.** New chats count the whole collection by source, including
+saved copies and previously skipped notes. An update counts once. Use ↑ ↓
+or Tab to move, then Enter to choose. Number keys choose directly.
+
+1. **Review & choose** opens All, with new changes first. Tab to Saved
+   to inspect copies already in this project.
+2. **Sync all** preselects every addition and update, including skipped
+   versions. Unchanged copies keep your edits. Check updates with `d`
+   because they replace the saved text. Space removes a selection and
+   `y` confirms the one-time import.
+3. **Not now** or Esc defers the prompt until your next new chat.
+4. **Skip these versions** silences the prompt until memories change.
+
+If you skipped everything in the older prompt, the new menu offers the
+full collection once. When everything is saved or skipped, startup shows
+a count and continues into chat. Reopen with `/memories` or run
+`oxen-harness memories` offline. Scripts and resumed chats skip onboarding.
 
 | Key | Action |
 | --- | --- |

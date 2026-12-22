@@ -23,7 +23,7 @@
 //! Selection is blocking, so callers in async contexts should run it on a
 //! blocking thread.
 
-mod card;
+pub(crate) mod card;
 mod core;
 mod input;
 

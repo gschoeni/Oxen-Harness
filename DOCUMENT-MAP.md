@@ -143,7 +143,8 @@ When adding a new file to the project, update this document map.
 - `crates/harness-store/src/memories/sources.rs` — bounded discovery of Claude files and Codex sections.
 - `crates/harness-store/src/memories/tests.rs` — privacy, project isolation, stale approvals and scan limits.
 - `crates/harness-agent/src/agent/memory.rs` — relevance ranking, snippet budget and outbound projection.
-- `crates/harness-cli/src/commands/memories.rs` — interactive onboarding and the numbered fallback.
+- `crates/harness-cli/src/commands/memories.rs` — review entry points and the numbered fallback.
+- `crates/harness-cli/src/commands/memories/onboarding.rs` — startup inventory, keyboard menu and project reminder behavior.
 - `crates/harness-cli/src/commands/memories/picker.rs` — search, selection, drafts, model review and confirmation.
 - `crates/harness-cli/src/commands/memories/picker/screen.rs` and `tests.rs` — alternate screen, paging and keyboard tests.
 - `crates/harness-agent/src/agent/advice.rs` — bounded review of user-selected drafts and validation of model suggestions.

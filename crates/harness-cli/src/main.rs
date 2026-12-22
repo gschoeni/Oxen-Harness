@@ -259,7 +259,7 @@ async fn main() -> Result<()> {
             return commands::memories::run(
                 &open_store()?,
                 Workspace::new(root)?.root(),
-                false,
+                None,
                 None,
             )
             .await;
@@ -528,7 +528,7 @@ async fn main() -> Result<()> {
 
     if interactive && args.resume.is_none() {
         if let Err(error) =
-            commands::memories::run(&store, workspace.root(), true, Some(&agent)).await
+            commands::memories::run(&store, workspace.root(), Some(&ui), Some(&agent)).await
         {
             eprintln!("Memory onboarding unavailable ({error:#}). Try /memories again.");
         }

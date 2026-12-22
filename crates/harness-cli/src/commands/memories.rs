@@ -1,5 +1,6 @@
 //! Local review from onboarding or /memories. The terminal renders plain
 //! text and the store rechecks all selected revisions before committing.
+mod onboarding;
 mod picker;
 use std::collections::BTreeSet;
 use std::io::{self, BufRead, IsTerminal, Write};
@@ -74,11 +75,14 @@ fn list(out: &mut impl Write, notes: &[Note], label: &str) -> Result<()> {
 pub(crate) async fn run(
     store: &HistoryStore,
     root: &Path,
-    onboarding: bool,
+    onboarding: Option<&crate::theme::Ui>,
     agent: Option<&harness_agent::Agent>,
 ) -> Result<()> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
-        ensure!(onboarding, "Open a terminal to review project memories");
+        ensure!(
+            onboarding.is_some(),
+            "Open a terminal to review project memories"
+        );
         return Ok(());
     }
     let inbox = store
@@ -87,84 +91,39 @@ pub(crate) async fn run(
     for warning in &inbox.warnings {
         eprintln!("{}", safe(warning));
     }
-    if onboarding
-        && !offer(
-            store,
-            root,
-            &inbox,
-            &mut io::stdin().lock(),
-            &mut io::stdout().lock(),
-        )?
-    {
-        return Ok(());
-    }
-    if (!inbox.available.is_empty() || !inbox.saved.is_empty())
-        && std::env::var("TERM").as_deref() != Ok("dumb")
-        && crossterm::terminal::size().is_ok_and(|(w, h)| w >= 44 && h >= 14)
-    {
-        return picker::run(store, root, &inbox, agent).await;
+    let interactive = std::env::var("TERM").as_deref() != Ok("dumb")
+        && crossterm::terminal::size().is_ok_and(|(w, h)| w >= 44 && h >= 14);
+    let choice = if let Some(ui) = onboarding {
+        use onboarding::Choice;
+        match onboarding::offer(store, root, &inbox, ui, interactive)? {
+            Choice::Skip | Choice::Later => return Ok(()),
+            choice => Some(choice),
+        }
+    } else {
+        None
+    };
+    if interactive && (!inbox.available.is_empty() || !inbox.saved.is_empty()) {
+        return picker::run(store, root, &inbox, agent, choice).await;
     }
     review(
         store,
         root,
         inbox,
-        onboarding,
+        choice == Some(onboarding::Choice::Sync),
         &mut io::stdin().lock(),
         &mut io::stdout().lock(),
     )
 }
 
-fn offer(
-    store: &HistoryStore,
-    root: &Path,
-    inbox: &Inbox,
-    reader: &mut impl BufRead,
-    out: &mut impl Write,
-) -> Result<bool> {
-    let pending = inbox.pending();
-    if pending.is_empty() {
-        return Ok(false);
-    }
-    let claude = inbox
-        .available
-        .iter()
-        .filter(|n| !n.dismissed && n.source == "Claude")
-        .count();
-    let codex = pending.len() - claude;
-    writeln!(
-        out,
-        "\nNew or updated memories found · {claude} Claude · {codex} Codex"
-    )?;
-    match answer(
-        reader,
-        out,
-        "Review for this project? [r]eview · [s]kip these versions · Enter for later",
-    )?
-    .as_str()
-    {
-        "r" | "review" | "y" | "yes" => Ok(true),
-        "s" | "skip" => {
-            store.review_memories(root, &[], &pending, &[])?;
-            writeln!(out, "Skipped. Reopen with /memories.")?;
-            Ok(false)
-        }
-        _ => Ok(false),
-    }
-}
-
 fn review(
     store: &HistoryStore,
     root: &Path,
-    mut inbox: Inbox,
-    onboarding: bool,
+    inbox: Inbox,
+    mut sync_all: bool,
     reader: &mut impl BufRead,
     out: &mut impl Write,
 ) -> Result<()> {
     let pending = inbox.pending();
-    if onboarding {
-        inbox.available.retain(|n| !n.dismissed);
-        inbox.saved.clear();
-    }
     writeln!(
         out,
         "\nProject memories · {}",
@@ -197,7 +156,12 @@ fn review(
             _ => "Enter numbers to preview (1,3-5), f 1 to review and forget, or Enter to leave.",
         };
         writeln!(out)?;
-        let input = answer(reader, out, prompt)?;
+        let input = if sync_all {
+            sync_all = false;
+            format!("1-{}", inbox.available.len())
+        } else {
+            answer(reader, out, prompt)?
+        };
         if input.is_empty() {
             return Ok(());
         }

@@ -19,6 +19,12 @@ excerpts without prompting about the same upstream version. Bind incoming
 updates to the saved copy they would replace. Send only opaque revision
 IDs in recall events. Resolve them locally when the user opens the list.
 
+Count saved copies plus unsaved origins in the terminal inventory. An
+update replaces one copy. Sync all preselects every available revision
+for the usual approval step. Keep a project flag in `app_meta` so people
+who skipped the old prompt can see the expanded choice once. Future
+prompts still follow the source fingerprints.
+
 Model critique is separate from import. Require a preview of the destination
 and selected drafts before a bounded, tool-free request. Check the destination
 again on submission. Suggestions refer to positions in that request. Resolve

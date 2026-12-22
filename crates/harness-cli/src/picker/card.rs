@@ -40,7 +40,7 @@ pub fn select(
 }
 
 /// Restores cooked mode + the cursor when the picker exits (any path).
-pub(super) struct RawModeGuard;
+pub(crate) struct RawModeGuard;
 
 impl Drop for RawModeGuard {
     fn drop(&mut self) {
@@ -436,7 +436,7 @@ pub(crate) fn clear_block(out: &mut io::Stdout, prev: usize) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn read_key() -> io::Result<Option<KeyEvent>> {
+pub(crate) fn read_key() -> io::Result<Option<KeyEvent>> {
     match event::read()? {
         // Windows reports key release events too; act only on presses.
         Event::Key(k) if k.kind == KeyEventKind::Press => Ok(Some(k)),

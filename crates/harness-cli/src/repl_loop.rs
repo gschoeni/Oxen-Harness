@@ -411,7 +411,7 @@ async fn handle_line(
         Command::Skills => print_skills(ui, ctx.workspace_root),
         Command::Memories => {
             if let Err(e) =
-                commands::memories::run(ctx.store, ctx.workspace_root, false, Some(agent)).await
+                commands::memories::run(ctx.store, ctx.workspace_root, None, Some(agent)).await
             {
                 eprintln!("Memory review failed ({e:#})");
             }
