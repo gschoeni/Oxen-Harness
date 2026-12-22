@@ -143,7 +143,12 @@ When adding a new file to the project, update this document map.
 - `crates/harness-store/src/memories/sources.rs` — bounded discovery of Claude files and Codex sections.
 - `crates/harness-store/src/memories/tests.rs` — privacy, project isolation, stale approvals and scan limits.
 - `crates/harness-agent/src/agent/memory.rs` — relevance ranking, snippet budget and outbound projection.
-- `crates/harness-cli/src/commands/memories.rs` — interactive onboarding and manual review.
+- `crates/harness-cli/src/commands/memories.rs` — interactive onboarding and the numbered fallback.
+- `crates/harness-cli/src/commands/memories/picker.rs` — search, selection, drafts, model review and confirmation.
+- `crates/harness-cli/src/commands/memories/picker/screen.rs` and `tests.rs` — alternate screen, paging and keyboard tests.
+- `crates/harness-agent/src/agent/advice.rs` — bounded review of user-selected drafts and validation of model suggestions.
+- `crates/harness-agent/tests/live_memory_review.rs` — opt-in synthetic merge exercise with a hosted model.
+- `app/src/features/settings/MemoryReview.tsx` — final copy list, destination confirmation and individual suggested edits.
 - `app/src-tauri/src/commands/memories.rs` — project validation and native review commands.
 - `app/src/features/settings/MemoriesPage.tsx`, `MemoriesPage.test.tsx` and `memories.css` — chat notice, review page, UI tests and layout.
 - `crates/harness-agent/tests/live_cache_probe.rs` — opt-in hosted cache probes.

@@ -13,6 +13,18 @@ save time re-read the allowlisted sources and bind selections to their
 project, source and preview. Track skipped versions by fingerprints only.
 Store approved snapshots so a source edit cannot silently affect a turn.
 
+The source version in SQLite controls discovery. Derive the saved version
+from the approved text and origin, so a correction invalidates cached
+excerpts without prompting about the same upstream version. Bind incoming
+updates to the saved copy they would replace. Send only opaque revision
+IDs in recall events. Resolve them locally when the user opens the list.
+
+Model critique is separate from import. Require a preview of the destination
+and selected drafts before a bounded, tool-free request. Check the destination
+again on submission. Suggestions refer to positions in that request. Resolve
+them to revision IDs before acting on any merge. Each proposed change stays
+a draft until the user approves the final copies.
+
 Rank matching passages locally and quote them as untrusted context on
 the outbound user turn. Keep each excerpt anchored there across follow-ups
 to preserve the prompt prefix. Drop excerpts with compacted turns and

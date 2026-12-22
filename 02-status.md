@@ -8,7 +8,10 @@
 ## Project memory and cache diagnosis — 2026-12-22
 
 Desktop Settings and the CLI share a selective Claude and Codex memory
-inbox. Fresh interactive starts surface new versions. The agent retrieves
+inbox. Fresh interactive starts surface new versions. Desktop and terminal
+review support search, editing, diffs, selection review and an optional
+model critique of specific drafts. A chat indicator opens the recalled
+copies. The agent retrieves
 bounded excerpts from approved project snapshots. Context pruning favors
 file reads explicitly named in the latest prompt. See [the review
 flow](README.md#bring-project-memories-from-claude-or-codex).

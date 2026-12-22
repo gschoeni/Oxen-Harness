@@ -429,17 +429,44 @@ You may:
 
 ### Bring project memories from Claude or Codex
 
-In a new desktop chat, **Review memories** opens **Settings → Memories**.
-Search by source, title or contents, preview a note and check the ones you
-want. **Import selected** saves those copies in the current project. Use
-**Rescan** after editing a source or **Saved → Forget** to remove a copy.
+**Desktop.** In a new chat, **Review memories** opens **Settings → Memories**.
+The New list contains just the new and updated notes. All includes skipped
+ones. Search by title, source or contents and group by source or topic.
+Select all affects only visible matches in that group. **Changes** compares
+incoming text with your saved copy. **Edit copy** lets you remove private or
+irrelevant details. Rescanning keeps your picks when their versions still
+match. **Review selected** shows every chosen copy, including any hidden
+by a filter. **Import selected** saves them in the current project.
 
-A fresh interactive terminal offers the same review. Type `r`, enter
-numbers like `1,3-5`, read the previews and confirm with `y`. Enter defers
-the offer. `s` skips those versions. Run `/memories` in chat or
-`oxen-harness memories` from the project directory to review later without
-a model call. Use `f 1` to preview and forget saved note 1. Scripts and
-resumed chats skip onboarding.
+**Terminal.** Type `r` at startup to review, `s` to skip these versions or
+Enter to decide later. Reopen with `/memories` in chat. For offline review
+run `oxen-harness memories` from the project directory. Scripts and resumed
+chats skip onboarding.
+
+| Key | Action |
+| --- | --- |
+| ↑ ↓ / ← → | Move through notes / page through the preview |
+| `/`, then Enter | Search, then browse the matches |
+| Tab | Switch between New, All and Saved |
+| Space / `*` | Toggle one note / all visible matches |
+| `d` / `e` | Compare an update / edit a copy in `$VISUAL`, `$EDITOR` or vi |
+| Enter, then `y` | Review selected drafts, then confirm the import |
+| `f` in Saved | Preview removal of a saved copy and confirm with `y` |
+| Esc | Clear search, go back or leave |
+
+Small or limited terminals use a numbered list. Enter `1,3-5` to preview
+a selection or `f 1` to review a saved copy for removal. Confirm with `y`.
+
+**Optional model review.** In the selection review, choose **Ask model**
+or press `a` in the interactive picker. Check the model, host and copies,
+then choose **Send for review** or press `y`. Hosted reviews use credits.
+The tool-free request contains review instructions and the selected titles
+and current draft text. No chat history is included. Select at most 12 notes
+and 48 KiB of encoded text. A local credential check catches some common
+patterns. Always inspect the text yourself. The model can flag conflicts,
+sensitive or outdated details, duplicates and useful notes. Accept individual
+suggestions (`m` in the picker) or ignore them. Merging edits one draft and
+deselects the related duplicate. You still confirm the final import.
 
 Discovery reads local Markdown in the current project's
 `~/.claude/projects/<project>/memory/` and sections of
@@ -454,7 +481,9 @@ Approved copies live in local SQLite, scoped to the project path. On a
 matching prompt the agent can send up to two excerpts to your model.
 The current conversation can retain up to four excerpts (6,000 bytes
 combined) across follow-ups. Selection runs locally without a model call.
-Forgetting a copy removes it from future recall. It cannot retract past
+When a reply uses saved notes, click **Used … project memories** to
+inspect or correct those copies. In the terminal `/memories` marks active
+copies in Saved. Forgetting a copy removes it from future recall. It cannot retract past
 requests or remove material already quoted in replies or summaries.
 
 ### Steering, queuing, and watching the work
