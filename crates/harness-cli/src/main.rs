@@ -91,6 +91,10 @@ struct Args {
     #[arg(short = 'p', long, value_name = "PROMPT", num_args = 0..=1, default_missing_value = "")]
     print: Option<String>,
 
+    /// Focus a fresh -p turn on local code, search and shell tools. Keeps the permission gate.
+    #[arg(long, requires = "print", conflicts_with_all = ["resume", "continue_last"])]
+    coding: bool,
+
     /// Continue your most recent session — transcript, workspace, and model
     /// restored. Handy after a provider outage or lost internet: relaunch with
     /// -c and /retry the turn that died.
@@ -402,8 +406,15 @@ async fn main() -> Result<()> {
 
     let base_url = client.base_url().to_string();
     let hub_base_url = endpoint::hub_base_url(&args);
-    let mut tools = build_tool_registry(&workspace, &ui, &hub_base_url);
-    let config = agent_config(&model, context_window, &tools, &workspace, &ui);
+    let mut tools = if args.coding {
+        endpoint::coding_tools(&workspace, &harness_runtime::tools::load())
+    } else {
+        build_tool_registry(&workspace, &ui, &hub_base_url)
+    };
+    if !interactive {
+        tools.remove(harness_tools::ASK_USER_TOOL);
+    }
+    let config = agent_config(&model, context_window, &tools, &workspace, &ui, args.coding);
     if args.yolo {
         // The gate is one shared Arc, so this reaches the resume factory, the
         // fleet spawner, and every subagent gate derived from it.
@@ -412,7 +423,9 @@ async fn main() -> Result<()> {
         }
     }
 
-    endpoint::register_fleet_tool(&mut tools, &client, &config, &workspace, store.clone(), &ui);
+    if !args.coding {
+        endpoint::register_fleet_tool(&mut tools, &client, &config, &workspace, store.clone(), &ui);
+    }
 
     // Everything a mid-session `/resume` needs to rebuild the agent on another
     // transcript. The client, tools, and config are all cheap to clone, so the
@@ -604,6 +617,13 @@ mod tests {
 
     fn parse(argv: &[&str]) -> Args {
         Args::try_parse_from(argv).expect("valid arguments")
+    }
+
+    #[test]
+    fn coding_is_explicit_and_requires_a_fresh_headless_turn() {
+        assert!(Args::try_parse_from(["oxen-harness", "--coding"]).is_err());
+        assert!(Args::try_parse_from(["oxen-harness", "--coding", "-p", "fix", "-c"]).is_err());
+        assert!(Args::try_parse_from(["oxen-harness", "--coding", "-p", "fix"]).is_ok());
     }
 
     #[test]

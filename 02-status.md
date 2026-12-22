@@ -5,6 +5,12 @@
 
 ---
 
+## Coding efficiency — 2026-12-21
+
+`--coding -p` gives fresh headless turns a stable set of up to nine tools.
+Prompt tests cover disabled questions and planning, the coding prefix size,
+and retained tool preferences.
+
 ## Focused reads and parallel tool results — 2026-12-21
 
 The shared agent can read up to 32 sections of a file in one call and

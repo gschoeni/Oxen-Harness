@@ -5,6 +5,15 @@
 
 ---
 
+## Unattended coding — 2026-12-21
+
+The [Hugging Face Oppi experiment](https://huggingface.co/blog/harness-hub/introducing-oppi-a-pi-plugin-optimized-for-the-har)
+changed prompt and tool design together. Its results varied by model.
+Measure the changes separately here. A fresh coding turn opts into a fixed
+roster so the prompt cache stays stable. An inferred profile could hide
+tools the task needs. Keep the regular interactive mode, project context,
+permissions, checkpointing and tool preferences intact.
+
 ## Focused reads — 2026-12-21
 
 [Goose Code Mode](https://goose.vcorp.ai/docs/guides/managing-tools/code-mode/)

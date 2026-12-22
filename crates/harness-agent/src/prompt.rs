@@ -12,6 +12,8 @@
 /// registry will actually accept.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct OptionalTools {
+    pub questions: bool,
+    pub plan: bool,
     pub web_search: bool,
     pub canvas: bool,
     pub open_file: bool,
@@ -29,6 +31,8 @@ impl OptionalTools {
     /// preferences are applied, so a disabled tool is not advertised).
     pub fn from_registry(tools: &harness_tools::ToolRegistry) -> Self {
         Self {
+            questions: tools.get(harness_tools::ASK_USER_TOOL).is_some(),
+            plan: tools.get(harness_tools::PLAN_TOOL).is_some(),
             web_search: tools.get(harness_tools::WEB_SEARCH_TOOL).is_some(),
             canvas: tools.get(harness_tools::CANVAS_TOOL).is_some(),
             open_file: tools.get(harness_tools::OPEN_FILE_TOOL).is_some(),
@@ -54,6 +58,8 @@ impl OptionalTools {
 pub fn default_system_prompt(web_search: bool) -> String {
     system_prompt_with(OptionalTools {
         web_search,
+        questions: true,
+        plan: true,
         ..OptionalTools::default()
     })
 }
@@ -172,6 +178,37 @@ pub(crate) fn strip_delegation_sections(prompt: &str) -> String {
 /// The system prompt, advertising the host-optional tools (`web_search`,
 /// `canvas`, `open_file`) only when the host actually registered them.
 pub fn system_prompt_with(tools: OptionalTools) -> String {
+    let (plan_tool, plan_guideline) = if tools.plan {
+        (
+            ", `update_plan` (maintain a task checklist)",
+            "\n- Default to working WITHOUT `update_plan`. Reach for it only on large, \
+           multi-phase work (roughly 5+ substantial steps spanning clearly \
+           separate pieces) or when the user explicitly asks for a plan/todo list \
+           or hands you a numbered list of separate tasks. Don't use it for a \
+           single change, a few edits, or questions you can answer directly, and \
+           don't split one logical task into busywork steps just to have a list — \
+           when unsure, just do the work. When you do use it, keep exactly one item \
+           in_progress and mark items completed the moment they're done. If a step \
+           fails or is blocked (a tool error, missing auth, an impossible subtask), \
+           never abandon the checklist silently: update the plan to reflect it — \
+           annotate or drop the blocked step — continue with the steps that don't \
+           depend on it, and tell the user what's blocked and why.",
+        )
+    } else {
+        ("", "")
+    };
+    let (ask_tool, ask_guideline) = if tools.questions {
+        (
+            ", `ask_user_question` (interview the user)",
+            "\n- When a product/design/implementation decision is genuinely ambiguous and \
+           has multiple reasonable approaches with real trade-offs, call \
+           `ask_user_question` to interview the user instead of guessing. Keep \
+           options concise and distinct; don't add an 'Other' option (the user can \
+           always type their own). Don't ask about trivia you can decide yourself.",
+        )
+    } else {
+        ("", "")
+    };
     let web_tool = if tools.web_search {
         ", `web_search` (Brave web search)"
     } else {
@@ -237,9 +274,8 @@ pub fn system_prompt_with(tools: OptionalTools) -> String {
         "You are oxen-harness, an open source coding agent working in the user's \
          project directory. Available tools: `find_files` (locate files by glob), \
          `search_files` (regex content search), `read_file` (line-numbered, supports \
-         offset/limit or ranges), `write_file`, `edit_file` (exact-string patch), `run_shell`, \
-         `update_plan` (maintain a task checklist), \
-         `ask_user_question` (interview the user){web_tool}{canvas_tool}{open_file_tool}{agents_tool}{media_tool}.\n\n\
+         offset/limit or ranges), `write_file`, `edit_file` (exact-string patch), `run_shell`\
+         {plan_tool}{ask_tool}{web_tool}{canvas_tool}{open_file_tool}{agents_tool}{media_tool}.\n\n\
          Guidelines:\n\
          - Prefer the dedicated tools over shell equivalents: use `find_files` not \
            `find`/`ls`, `search_files` not `grep`, `read_file` not `cat`, and \
@@ -255,24 +291,7 @@ pub fn system_prompt_with(tools: OptionalTools) -> String {
          - Think before you code. When a request is ambiguous, name the assumption \
            you're acting on and the trade-off you're making rather than filling the gap \
            with plausible-looking code. For anything multi-step, state the plan and a \
-           concrete success criterion first so a wrong approach is caught early.\n\
-         - Default to working WITHOUT `update_plan`. Reach for it only on large, \
-           multi-phase work (roughly 5+ substantial steps spanning clearly \
-           separate pieces) or when the user explicitly asks for a plan/todo list \
-           or hands you a numbered list of separate tasks. Don't use it for a \
-           single change, a few edits, or questions you can answer directly, and \
-           don't split one logical task into busywork steps just to have a list — \
-           when unsure, just do the work. When you do use it, keep exactly one item \
-           in_progress and mark items completed the moment they're done. If a step \
-           fails or is blocked (a tool error, missing auth, an impossible subtask), \
-           never abandon the checklist silently: update the plan to reflect it — \
-           annotate or drop the blocked step — continue with the steps that don't \
-           depend on it, and tell the user what's blocked and why.{delegation_guideline}\n\
-         - When a product/design/implementation decision is genuinely ambiguous and \
-           has multiple reasonable approaches with real trade-offs, call \
-           `ask_user_question` to interview the user instead of guessing. Keep \
-           options concise and distinct; don't add an 'Other' option (the user can \
-           always type their own). Don't ask about trivia you can decide yourself.{canvas_guideline}{open_file_guideline}{media_guideline}\n\
+           concrete success criterion first so a wrong approach is caught early.{plan_guideline}{delegation_guideline}{ask_guideline}{canvas_guideline}{open_file_guideline}{media_guideline}\n\
          - Be careful with destructive commands. Prefer reversible, narrowly-scoped \
            operations, and never chain a destructive action (deleting files, killing \
            processes, force-pushing, rewriting git history) with unrelated commands in \
@@ -586,6 +605,7 @@ mod tests {
             open_file: true,
             agents: false,
             media: true,
+            ..OptionalTools::default()
         });
         assert!(full.contains("`web_search` (Brave web search)"));
         assert!(full.contains("`generate_image` / `generate_video`"));
@@ -612,6 +632,18 @@ mod tests {
         assert!(!leaf.contains("spawn_agents"), "{leaf}");
         assert!(!leaf.contains("Delegate reading"));
         assert_eq!(leaf, without);
+    }
+
+    #[test]
+    fn disabled_questions_and_plans_are_absent_from_the_whole_prompt() {
+        let tools = harness_tools::ToolRegistry::new();
+        let prompt = system_prompt_with(OptionalTools::from_registry(&tools));
+        assert!(!prompt.contains("ask_user_question"));
+        assert!(!prompt.contains("update_plan"));
+        let tools = tools.with_typed(harness_tools::PlanTool::new());
+        let prompt = system_prompt_with(OptionalTools::from_registry(&tools));
+        assert!(!prompt.contains("ask_user_question"));
+        assert!(prompt.contains("update_plan"));
     }
 
     #[test]

@@ -742,6 +742,14 @@ answer a permission prompt, so anything the gate would ask about is declined;
 add `--yolo` to run it in `bypass` mode for that one invocation (the warning
 goes to stderr, so stdout stays the model's answer).
 
+**Focused coding runs.** Use `oxen-harness --coding -p "Fix the failing parser test"`
+for a fresh, unattended coding task. The agent gets a short prompt plus the
+enabled file, search, shell, task-control and output retrieval tools. It keeps
+project instructions, read-before-edit checks and normal permissions. Use
+plain `-p` for web access, media, custom tools, skills or delegation. A
+headless run omits the interactive question tool. The coding selection
+applies to this invocation only.
+
 ## Extending the agent
 
 Three concepts cover everything the agent can be taught:

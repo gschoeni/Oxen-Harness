@@ -259,6 +259,44 @@ async fn first_run_pick(endpoint: Endpoint, args: &Args, interactive: bool, ui: 
     }
 }
 
+/// A fixed roster keeps the request prefix stable for the whole turn.
+pub(crate) fn coding_tools(
+    workspace: &Workspace,
+    prefs: &harness_runtime::tools::ToolPrefs,
+) -> ToolRegistry {
+    let mut tools = ToolRegistry::default_for_workspace(workspace.clone());
+    prefs.apply(&mut tools);
+    tools.only(&[
+        harness_tools::READ_FILE_TOOL,
+        harness_tools::EDIT_FILE_TOOL,
+        harness_tools::WRITE_FILE_TOOL,
+        harness_tools::FIND_FILES_TOOL,
+        harness_tools::SEARCH_FILES_TOOL,
+        harness_tools::RUN_SHELL_TOOL,
+        harness_tools::TASK_OUTPUT_TOOL,
+        harness_tools::KILL_TASK_TOOL,
+        harness_tools::RETRIEVE_ORIGINAL_TOOL,
+    ])
+}
+
+pub(crate) fn coding_prompt(workspace: &Workspace, tools: &ToolRegistry) -> String {
+    let mut text = format!(
+        "You are Oxen, working unattended in {}. Follow the task and project instructions. \
+         Act on the evidence in the workspace. State necessary assumptions and report blockers. \
+         Batch independent reads and use ranges for distant sections. Read the relevant lines \
+         before editing. Omit displayed line numbers from replacements. Preserve unrelated work. \
+         Prefer small, targeted changes. Respect permission denials. Avoid destructive actions. ",
+        workspace.root().display()
+    );
+    if tools.get(harness_tools::RUN_SHELL_TOOL).is_some() {
+        text.push_str("Reproduce the issue and run relevant checks. Inspect their actual output. ");
+    }
+    text.push_str(
+        "Complete the work before replying. Summarize changes, checks and any unverified behavior.",
+    );
+    text
+}
+
 /// The CLI's tool set: the workspace file/shell/git/web tools, plus the
 /// interactive question picker and the canvas document viewer wired to their CLI
 /// front ends, with the user's saved tool preferences and skills applied — the
@@ -451,6 +489,7 @@ pub(crate) fn agent_config(
     tools: &ToolRegistry,
     workspace: &Workspace,
     ui: &Ui,
+    coding: bool,
 ) -> AgentConfig {
     let conventions = harness_runtime::context_files::discover(workspace.root());
     // Path-scoped conventions stay out of the prompt; the fs tools surface
@@ -458,13 +497,17 @@ pub(crate) fn agent_config(
     if let Some(files) = tools.files() {
         files.set_rules(conventions.path_rules());
     }
-    let system_prompt = format!(
-        "{}{}{}",
+    let instructions = if coding {
+        coding_prompt(workspace, tools)
+    } else {
         harness_agent::system_prompt_with_env(
             harness_agent::OptionalTools::from_registry(tools)
-                .with_agents(harness_runtime::tools::load().is_enabled(harness_agent::FLEET_TOOL),),
+                .with_agents(harness_runtime::tools::load().is_enabled(harness_agent::FLEET_TOOL)),
             workspace.root(),
-        ),
+        )
+    };
+    let system_prompt = format!(
+        "{instructions}{}{}",
         // The repository's own conventions (AGENTS.md and friends) before the
         // user's project metadata: general to specific, most authoritative last.
         conventions.prompt_section(),
@@ -582,6 +625,39 @@ mod tests {
 
     fn args(argv: &[&str]) -> Args {
         Args::try_parse_from(argv).expect("valid arguments")
+    }
+
+    #[test]
+    fn coding_turns_honor_tool_preferences_and_keep_a_small_prefix() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = Workspace::new(dir.path()).unwrap();
+        let mut prefs = harness_runtime::tools::ToolPrefs::default();
+        let tools = coding_tools(&workspace, &prefs);
+        assert_eq!(tools.definitions().len(), 9);
+        let prompt = coding_prompt(&workspace, &tools);
+        assert!(prompt.contains("run relevant checks"));
+        assert!(tools.files().unwrap().requires_read());
+        let bytes =
+            prompt.len() + harness_agent::budget::tool_definition_chars(&tools.definitions());
+        assert!(bytes < 10_000, "coding prefix grew to {bytes} bytes");
+        prefs.set_enabled("run_shell", false);
+        prefs.set_enabled("edit_file", false);
+        prefs.set_description("read_file", Some("project reader"));
+        let tools = coding_tools(&workspace, &prefs);
+        assert_eq!(
+            tools.description_override("read_file"),
+            Some("project reader")
+        );
+        assert!(!coding_prompt(&workspace, &tools).contains("run relevant checks"));
+        for tool in [
+            "run_shell",
+            "edit_file",
+            "web_fetch",
+            "spawn_agents",
+            "ask_user_question",
+        ] {
+            assert!(tools.get(tool).is_none(), "{tool}");
+        }
     }
 
     #[test]
