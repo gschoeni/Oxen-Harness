@@ -139,6 +139,13 @@ When adding a new file to the project, update this document map.
 
 ## Project memory and cache diagnosis (2026-12-22)
 
+- `crates/harness-store/src/memories/native.rs` — SQLite notes, worktree ownership, learning modes and revision-safe undo.
+- `crates/harness-store/src/memories/portable.rs` — scoped import and export to new Claude and Codex Markdown folders.
+- `crates/harness-agent/src/agent/learn.rs` — local learning from standalone user signals.
+- `crates/harness-agent/src/agent/assisted.rs` — opt-in batched model selection from exact excerpts.
+- `crates/harness-cli/src/commands/memories/actions.rs` — memory commands shared by the shell and REPL.
+- `app/src/features/settings/MemoryControls.tsx` — learning, note creation, undo and source shortcuts.
+- `scripts/bench-memory.py` — synthetic cross-session recall, correction, isolation and prompt cost checks.
 - `crates/harness-store/src/memories.rs` — review transactions, saved copies and notification metadata.
 - `crates/harness-store/src/memories/sources.rs` — bounded discovery of Claude files and Codex sections.
 - `crates/harness-store/src/memories/tests.rs` — privacy, project isolation, stale approvals and scan limits.

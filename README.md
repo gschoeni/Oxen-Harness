@@ -427,7 +427,71 @@ You may:
   9. Make camp / End         — /exit  (or Ctrl-D)
 ```
 
+### Remember something across chats
+
+Say “Remember that integration tests need Redis.” To save a note without
+starting a model request, open **Settings → Memories → Add memory** or type
+`/remember Integration tests need Redis` in the terminal. Project notes
+persist in local SQLite and are shared with linked Git worktrees. Turn on
+**All projects** or use `/remember --personal Keep answers concise` to
+make a note available to other projects on this device.
+
+The terminal confirms a save or correction once. Use `/memories undo` or
+**Undo last save** to remove a new note or restore its previous text. Open
+**Saved** to find, edit or forget individual notes. Forgetting a personal
+note affects every project. Duplicate saves in the same scope are silent
+in chat. Recall is driven by the words and related terms in each request.
+Use project rules for instructions that must apply to every request.
+
+Choose **Learning** in Settings or use one of these per-workspace commands.
+
+| Setting | Terminal command | What happens |
+| --- | --- | --- |
+| Local (default) | `/memories auto` | Saves explicit requests and short, standalone preferences, decisions and corrections such as “I prefer pnpm” or “Actually, use yarn instead.” No extra model calls. |
+| On request | `/memories manual` | Learns only when asked to remember something. Existing notes remain available for recall. |
+| Model assisted | `/memories assisted` | Adds a periodic model review. This can use credits and send additional text to the configured endpoint. |
+| Off | `/memories off` | Pauses chat learning and recall. Existing notes remain available for manual management. |
+
+Automatic capture uses English phrases and skips questions, multiline
+pastes and turns with attachments. It can miss a fact or misread intent.
+Use Add memory for exact wording. Avoid saving secrets. Credential checks
+are a precaution and can miss sensitive text.
+
+Assisted review runs after four eligible exchanges in a chat when there
+are candidates. The configured `smol` model (or the chat model if unset)
+can see short user excerpts, selected lines from replies and up to eight
+recent short native project notes. Personal and imported library entries
+are excluded from that list. Chat excerpts can still mention them. The
+model can select one excerpt as written, or select a user correction
+to replace a project note. It has no tools. Review is skipped under an
+explicit session or round budget.
+
 ### Bring project memories from Claude or Codex
+
+**Quick start.** Choose **Review Claude** or **Review Codex** in
+**Settings → Memories** to preview all available copies from one source,
+including skipped revisions. Use **Back to notes** to refine the selection.
+In a terminal chat, type `/memories claude` or `/memories codex`. Press
+Space to pick notes or `*` to select all visible notes, Enter to review
+and `y` to import.
+
+From the shell, run these from the destination project. Omit the folder
+to use automatic discovery, or point to a memory directory you copied
+from another machine.
+
+```sh
+oxen-harness memories import claude
+oxen-harness memories import codex
+oxen-harness memories import claude ~/transfer/claude
+oxen-harness memories import codex ~/transfer/codex
+```
+
+To take a copy with you, run `oxen-harness memories export ~/transfer`
+from the source project. Choose a new directory. It creates two Markdown
+representations of the same notes, `claude/*.md` and `codex/MEMORY.md`.
+Import one of them. Export includes saved project copies, excludes personal
+notes and leaves other apps' stores untouched. Review the files before
+sharing. This is a one-time transfer. There is no background sync.
 
 **Desktop.** In a new chat, **Review memories** opens **Settings → Memories**.
 The New list contains just the new and updated notes. All includes skipped

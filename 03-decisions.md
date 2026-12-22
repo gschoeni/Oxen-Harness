@@ -5,6 +5,25 @@
 
 ---
 
+## Native memory and portability — 2026-12-22
+
+Keep native notes separate from imported snapshots. Local learning can
+correct a narrowly identified preference without overwriting a reviewed
+Claude or Codex copy. An opaque revision identifies each save. Retain one
+previous body per note for undo. Delete it on forget. Use the main checkout
+as owner only after validating the linked worktree's backlink. Global scope
+requires a deliberate choice. Modes and undo targets stay workspace-local.
+
+Keep recall bounded, with exact terms weighted ahead of related terms.
+Only opt-in assisted learning uses an extra request. Limit the model to
+selecting an existing excerpt by position, check the current mode again
+before saving and validate revision and project on replacement.
+
+Re-read the chosen source at commit time. A folder override is scoped to
+one interactive review. Export to a new private directory so another app's
+files cannot be silently replaced. The two layouts contain the same
+project notes and exclude personal entries.
+
 ## Reviewed project memory — 2026-12-22
 
 Keep imported notes separate from conversation imports, transcript exports

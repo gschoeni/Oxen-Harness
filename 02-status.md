@@ -7,6 +7,14 @@
 
 ## Project memory and cache diagnosis — 2026-12-22
 
+Native project and personal notes persist across sessions. Local learning
+is the default. Manual, off and optional model-assisted modes are available
+in both interfaces. Project notes follow linked Git worktrees. Use the
+[quick start](README.md#remember-something-across-chats) for saves, undo,
+single-source review and portable Markdown. The
+[offline benchmark](plans/harness-eval-2026-12-22.md#cross-session-memory)
+covers recall, corrections and isolation across fresh CLI processes.
+
 Desktop Settings and the CLI share a selective Claude and Codex memory
 inbox. The terminal startup menu counts the full library and offers a
 one-time sync of all additions and updates, including skipped versions.
