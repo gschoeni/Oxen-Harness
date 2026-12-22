@@ -49,14 +49,22 @@ fn checker_requires_the_right_files_and_preserves_unrelated_work() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     seed(root, &fixture.before).unwrap();
-    assert!(!fixture.passes(root).unwrap());
+    assert!(fixture.grade(root).unwrap().is_some());
     seed(root, &fixture.after).unwrap();
-    assert!(fixture.passes(root).unwrap());
+    assert!(fixture.grade(root).unwrap().is_none());
     std::fs::write(root.join(".hidden"), "oops").unwrap();
-    assert!(!fixture.passes(root).unwrap());
+    assert_eq!(fixture.grade(root).unwrap(), Some(Mismatch::UnexpectedFile));
     std::fs::remove_file(root.join(".hidden")).unwrap();
     std::fs::write(root.join("b"), "clobbered").unwrap();
-    assert!(!fixture.passes(root).unwrap());
+    assert_eq!(fixture.grade(root).unwrap(), Some(Mismatch::CollateralEdit));
+    std::fs::write(root.join("b"), "keep").unwrap();
+    std::fs::write(root.join("src/a"), "incorrect").unwrap();
+    assert_eq!(
+        fixture.grade(root).unwrap(),
+        Some(Mismatch::Content { first_line: 1 })
+    );
+    std::fs::remove_file(root.join("src/a")).unwrap();
+    assert_eq!(fixture.grade(root).unwrap(), Some(Mismatch::MissingFile));
 }
 
 #[test]
@@ -127,6 +135,7 @@ fn summary_prices_failed_attempts_and_distinguishes_first_from_always() {
         task: "fixture",
         attempt: 1,
         passed,
+        mismatch: None,
         escalated: false,
         stop,
         elapsed_ms: 10,
@@ -315,11 +324,11 @@ fn workflow_fixtures_grade_the_entire_workspace() {
         assert!(ids.insert(task.id.clone()));
         let dir = tempfile::tempdir().unwrap();
         seed(dir.path(), &task.before).unwrap();
-        assert!(!task.passes(dir.path()).unwrap());
+        assert!(task.grade(dir.path()).unwrap().is_some());
         seed(dir.path(), &task.after).unwrap();
-        assert!(task.passes(dir.path()).unwrap());
+        assert!(task.grade(dir.path()).unwrap().is_none());
         std::fs::write(dir.path().join("extra"), "unrequested").unwrap();
-        assert!(!task.passes(dir.path()).unwrap());
+        assert!(task.grade(dir.path()).unwrap().is_some());
     }
 }
 
@@ -333,7 +342,7 @@ async fn an_incorrect_draft_escalates_once_without_showing_the_expected_files() 
     task.after
         .insert("VERSION".into(), "SECRET_EXPECTATION".into());
     let mut server = mockito::Server::new_async().await;
-    let response="data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Done.\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+    let response = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Done.\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
     let mut mocks = Vec::new();
     for model in ["draft", "test"] {
         mocks.push(
@@ -342,6 +351,10 @@ async fn an_incorrect_draft_escalates_once_without_showing_the_expected_files() 
                 .match_request(move |r| {
                     let body: Value = serde_json::from_slice(r.body().unwrap()).unwrap();
                     body["model"] == model
+                        && (model == "draft"
+                            || body["messages"]
+                                .to_string()
+                                .contains("independent file check failed"))
                         && !body["messages"].to_string().contains("SECRET_EXPECTATION")
                 })
                 .with_header("content-type", "text/event-stream")

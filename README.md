@@ -790,7 +790,10 @@ counts as a failure. A failed check makes the command exit nonzero after
 writing the summary.
 
 `passed` counts attempts that leave the correct files. `completed_passes`
-counts those that also finish normally. Check `stops` for repeated tool
+counts those that also finish normally. On a failed grade, `mismatch`
+distinguishes a missing or extra file, an unrelated edit and the first
+line differing from the required contents. This diagnostic stays out of
+the model request. Check `stops` for repeated tool
 loops, budget limits and timeouts. The summary also totals elapsed time,
 prompt and completion tokens, cache reads and writes, repeated file reads
 and tool errors across all attempts.

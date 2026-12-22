@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -97,13 +97,24 @@ fn seed(root: &Path, files: &Files) -> Result<()> {
     Ok(())
 }
 
+/// Keep enough information to investigate failures without printing
+/// generated source or feeding the reference implementation to the model.
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(tag = "reason", rename_all = "snake_case")]
+enum Mismatch {
+    UnexpectedFile,
+    MissingFile,
+    CollateralEdit,
+    Content { first_line: usize },
+}
+
 impl Task {
-    fn passes(&self, root: &Path) -> Result<bool> {
+    fn grade(&self, root: &Path) -> Result<Option<Mismatch>> {
         let mut expected: BTreeMap<_, _> = self
             .before
             .iter()
             .chain(&self.after)
-            .map(|(name, text)| (root.join(name), text))
+            .map(|(name, text)| (root.join(name), (name, text)))
             .collect();
         let mut dirs = vec![root.to_owned()];
         // Include hidden files and reject links. A gitignore-aware search
@@ -119,19 +130,27 @@ impl Task {
                     dirs.push(path);
                     continue;
                 }
-                let Some(text) = expected.remove(&path) else {
-                    return Ok(false);
+                let Some((name, text)) = expected.remove(&path).filter(|_| kind.is_file()) else {
+                    return Ok(Some(Mismatch::UnexpectedFile));
                 };
-                if !kind.is_file()
-                    || entry.metadata()?.len() != text.len() as u64
-                    || fs::read(&path).with_context(|| format!("grading {}", path.display()))?
-                        != text.as_bytes()
-                {
-                    return Ok(false);
+                let mut actual = Vec::new();
+                fs::File::open(&path)
+                    .and_then(|f| f.take(text.len() as u64 + 1).read_to_end(&mut actual))
+                    .with_context(|| format!("grading {}", path.display()))?;
+                if actual != text.as_bytes() {
+                    if !self.after.contains_key(name) {
+                        return Ok(Some(Mismatch::CollateralEdit));
+                    }
+                    let matched = actual
+                        .iter()
+                        .zip(text.as_bytes())
+                        .take_while(|(a, b)| a == b);
+                    let first_line = 1 + matched.filter(|(byte, _)| **byte == b'\n').count();
+                    return Ok(Some(Mismatch::Content { first_line }));
                 }
             }
         }
-        Ok(expected.is_empty())
+        Ok((!expected.is_empty()).then_some(Mismatch::MissingFile))
     }
 }
 
@@ -194,6 +213,8 @@ struct Trial<'a> {
     task: &'a str,
     attempt: u8,
     passed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mismatch: Option<Mismatch>,
     escalated: bool,
     stop: Stop,
     elapsed_ms: u128,
@@ -292,32 +313,33 @@ async fn trial<'a>(
     let mut metrics = Metrics::default();
     let start = Instant::now();
     let mut escalated = false;
-    let mut rounds = 0;
-    let result=tokio::time::timeout(Duration::from_secs(180),async {
-        let mut instruction=prompt;
+    let mut draft_rounds = 0;
+    let run = async {
+        let mut instruction = prompt;
         loop {
-            agent.run_turn(instruction,|e|metrics.observe(e)).await?;
-            rounds+=agent.rounds_last_turn();
-            let stop=match agent.turn_stop() {
+            agent.run_turn(instruction, |e| metrics.observe(e)).await?;
+            let stop = match agent.turn_stop() {
                 None => Stop::Completed,
                 Some(TurnStop::ToolLoop) => Stop::ToolLoop,
                 Some(TurnStop::RoundBudget(_)) => Stop::RoundBudget,
                 Some(TurnStop::SessionBudget | TurnStop::TreeBudget) => Stop::TokenBudget,
             };
-            let passed=task.passes(dir.path())?;
-            if passed || stop!=Stop::Completed || draft.is_none() || escalated {
-                return Ok::<_,anyhow::Error>((stop,passed));
+            let mismatch = task.grade(dir.path())?;
+            if mismatch.is_none() || stop != Stop::Completed || draft.is_none() || escalated {
+                return Ok::<_, anyhow::Error>((stop, mismatch));
             }
-            // Feedback is only the verdict, never the answer key or diff.
-            escalated=true;
+            draft_rounds = agent.rounds_last_turn();
+            escalated = true;
             agent.set_model(&endpoint.model);
             agent.set_context_window(endpoint.context_window);
-            instruction="The independent file check failed. Recheck the original request and repair only the discrepancies. You have one repair attempt.".to_owned();
+            instruction = "The independent file check failed. Recheck the original request and \
+                repair only the discrepancies. You have one repair attempt."
+                .to_owned();
         }
-    }).await;
-    let (stop, passed) = match result {
+    };
+    let (stop, mismatch) = match tokio::time::timeout(Duration::from_secs(180), run).await {
         Ok(outcome) => outcome?,
-        Err(_) => (Stop::Timeout, false),
+        Err(_) => (Stop::Timeout, None),
     };
     let elapsed_ms = start.elapsed().as_millis();
     let mut usage = trial_usage(&history, agent.session_id(), rates)?;
@@ -328,10 +350,11 @@ async fn trial<'a>(
     Ok(Trial {
         task: &task.id,
         attempt,
-        passed,
+        passed: stop != Stop::Timeout && mismatch.is_none(),
+        mismatch,
         stop,
         elapsed_ms,
-        rounds,
+        rounds: draft_rounds + agent.rounds_last_turn(),
         escalated,
         usage,
         metrics,
