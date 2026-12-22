@@ -53,12 +53,11 @@ fn list(out: &mut impl Write, notes: &[Note], label: &str) -> Result<()> {
     }
     writeln!(out, "\n{label}")?;
     for (i, n) in notes.iter().enumerate() {
-        let status = if n.update {
-            " · updated"
-        } else if n.dismissed {
-            " · skipped"
-        } else {
-            ""
+        let status = match (n.update, n.dismissed) {
+            (true, true) => " · skipped update",
+            (true, false) => " · updated",
+            (false, true) => " · skipped",
+            _ => "",
         };
         writeln!(
             out,
@@ -92,7 +91,7 @@ pub(crate) fn run(store: &HistoryStore, root: &Path, onboarding: bool) -> Result
 fn review(
     store: &HistoryStore,
     root: &Path,
-    inbox: Inbox,
+    mut inbox: Inbox,
     onboarding: bool,
     reader: &mut impl BufRead,
     out: &mut impl Write,
@@ -122,7 +121,11 @@ fn review(
         )?
         .as_str()
         {
-            "r" | "review" | "y" | "yes" => {}
+            "r" | "review" | "y" | "yes" => {
+                // A single new note should not reopen a hundred old choices.
+                inbox.available.retain(|n| !n.dismissed);
+                inbox.saved.clear();
+            }
             "s" | "skip" => {
                 store.review_memories(root, &[], &pending, &[])?;
                 writeln!(out, "Skipped. Reopen with /memories.")?;
@@ -144,6 +147,12 @@ fn review(
         out,
         "Relevant excerpts from approved notes can be sent to your model. Check for secrets."
     )?;
+    if !inbox.available.is_empty() {
+        writeln!(
+            out,
+            "After import, unselected notes stay in /memories without reminders."
+        )?;
+    }
     list(out, &inbox.available, "Available to import")?;
     list(out, &inbox.saved, "Saved in this project")?;
     if inbox.available.is_empty() && inbox.saved.is_empty() {
@@ -151,7 +160,13 @@ fn review(
         return Ok(());
     }
     loop {
-        let input=answer(reader,out,"\nEnter numbers to preview (1,3-5), f 1 to review and forget a saved note, or Enter to leave.")?;
+        let prompt = match (inbox.available.is_empty(), inbox.saved.is_empty()) {
+            (_, true) => "Enter numbers to preview (1,3-5), or Enter to leave.",
+            (true, _) => "Type f 1 to review and forget a saved note, or Enter to leave.",
+            _ => "Enter numbers to preview (1,3-5), f 1 to review and forget, or Enter to leave.",
+        };
+        writeln!(out)?;
+        let input = answer(reader, out, prompt)?;
         if input.is_empty() {
             return Ok(());
         }

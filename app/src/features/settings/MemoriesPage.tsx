@@ -1,5 +1,5 @@
 import { BookOpen, RefreshCw, Search } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "../../components/ui";
 import { memoryInbox, reviewMemories, type MemoryInbox, type MemoryTarget } from "../../lib/ipc";
 import { useActiveProject, useStore } from "../../lib/store";
@@ -17,42 +17,50 @@ export function MemoryNotice() {
   const target = useTarget();
   const settings = useStore((s) => s.settingsOpen);
   const open = useStore((s) => s.openSettings);
-  const [notice, setNotice] = useState<{ target: MemoryTarget; inbox: MemoryInbox }>();
+  return target && !settings
+    ? <ProjectNotice key={target.workspace} target={target} open={() => open("memories")} />
+    : null;
+}
+
+function ProjectNotice({ target, open }: { target: MemoryTarget; open: () => void }) {
+  const [notice, setNotice] = useState<MemoryInbox>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
+  // Invalidate a late focus scan when a dismissal starts. It must not
+  // resurrect skipped notes or erase a failed save.
+  const request = useRef(0);
   useEffect(() => {
-    if (!target || settings) return;
-    let version = 0;
-    async function check(scope: MemoryTarget) {
-      const ticket = ++version;
+    async function check() {
+      const ticket = ++request.current;
       try {
-        const inbox = await memoryInbox(scope, false);
-        if (version === ticket) {
-          setNotice(inbox.available.length ? { target: scope, inbox } : undefined);
+        const inbox = await memoryInbox(target, false);
+        if (request.current === ticket) {
+          setNotice(inbox.available.length ? inbox : undefined);
           setError("");
         }
       } catch (e) {
-        if (version === ticket) setError(String(e));
+        if (request.current === ticket) setError(String(e));
       }
     }
-    const scan = () => void check(target);
+    const scan = () => void check();
     scan();
     window.addEventListener("focus", scan);
-    return () => { version++; window.removeEventListener("focus", scan); };
-  }, [target, settings]);
+    return () => { request.current++; window.removeEventListener("focus", scan); };
+  }, [target]);
 
-  if (!target || settings) return null;
-  const notes = notice?.target === target ? notice.inbox.available : [];
+  const notes = notice?.available ?? [];
   if (!notes.length && !error) return null;
   const sources = [...new Set(notes.map((note) => note.source))].join(" and ");
-  async function skip(scope: MemoryTarget) {
+  async function skip() {
+    request.current++;
     setBusy(true);
     try {
-      await reviewMemories(scope, [], notes.map((n) => n.revision), []);
+      await reviewMemories(target, [], notes.map((n) => n.revision), []);
+      request.current++;
       setNotice(undefined);
       setError("");
-    } catch (e) { setError(String(e)); }
+    } catch (e) { request.current++; setError(String(e)); }
     finally { setBusy(false); }
   }
   return (
@@ -64,8 +72,8 @@ export function MemoryNotice() {
           <p>Choose what Oxen should remember for this project.</p>
         </>}
       </div>
-      <Button size="sm" variant="primary" disabled={busy} onClick={() => open("memories")}>Review memories</Button>
-      {notes.length > 0 && <Button size="sm" variant="ghost" disabled={busy} onClick={() => void skip(target)}>Skip these</Button>}
+      <Button size="sm" variant="primary" disabled={busy} onClick={open}>Review memories</Button>
+      {notes.length > 0 && <Button size="sm" variant="ghost" disabled={busy} onClick={() => void skip()}>Skip these</Button>}
     </aside>
   );
 }
@@ -105,9 +113,10 @@ function Library({ target }: { target: MemoryTarget }) {
 
   const available = inbox?.available ?? [];
   const notes = saved ? inbox?.saved ?? [] : available;
-  const filtered = notes.filter((n) =>
-    [n.title, n.source, n.body].some((s) => s.toLowerCase().includes(query.trim().toLowerCase())),
-  );
+  const search = query.trim().toLowerCase();
+  const filtered = useMemo(() => !search ? notes : notes.filter((n) =>
+    [n.title, n.source, n.body].some((s) => s.toLowerCase().includes(search)),
+  ), [notes, search]);
   const current = filtered.find((n) => n.revision === preview) ?? filtered[0];
   function switchList(viewSaved: boolean) {
     setSaved(viewSaved);
@@ -132,15 +141,13 @@ function Library({ target }: { target: MemoryTarget }) {
     <div className="settings-page memory-page">
       <section className="settings-section">
         <div className="memory-actions">
-          <h3 className="settings-heading">Project memories</h3>
+          <h3 className="settings-heading">{target.workspace}</h3>
           <Button size="sm" disabled={busy} onClick={() => { setStatus(""); setRefresh((n) => n + 1); }}>
             <RefreshCw size={14} aria-hidden="true" /> Rescan
           </Button>
         </div>
-        <p className="settings-blurb">{target.workspace}</p>
         <p className="settings-blurb">
-          Review local Claude notes for this project and Codex notes that may span projects.
-          Only selected copies are saved here. Relevant excerpts can go to your model. Check for secrets before importing.
+          Claude notes are project-specific. Codex notes may span projects. Check for secrets before importing. Your model can receive excerpts from selected notes.
         </p>
         {status && <p role="status">{status}</p>}
         {error && <p role="alert">{error}</p>}
@@ -190,7 +197,7 @@ function Library({ target }: { target: MemoryTarget }) {
             <Button variant="danger" disabled={busy} onClick={() => void save(current.revision)}>Confirm removal</Button>
           </> : <Button disabled={busy} onClick={() => setRemoving(current.revision)}>Forget</Button>) :
             <>
-              <span className="hint">Unselected notes stay available for later.</span>
+              <span className="hint">Unselected notes stay available without reminders.</span>
               <Button variant="primary" disabled={!selected.length || busy} onClick={() => void save()}>
                 Import selected ({selected.length})
               </Button>

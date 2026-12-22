@@ -19,6 +19,9 @@
 .memory-notice > svg, .memory-actions [aria-pressed="true"] { color: var(--accent); }
 .memory-notice > div { flex: 1 1 230px; }
 .memory-notice p { color: var(--text-secondary); margin: var(--space-1) 0 0; }
+.settings-page.memory-page { gap: var(--space-4); }
+.memory-page .settings-section { gap: var(--space-2); }
+.memory-page .settings-blurb { max-width: none; }
 .memory-page, .memory-notice { overflow-wrap: anywhere; }
 .memory-page [role="alert"], .memory-notice [role="alert"] { color: var(--danger); }
 .memory-actions > :last-child { margin-left: auto; }
@@ -27,7 +30,7 @@
 .memory-browser {
   display: grid;
   grid-template-columns: minmax(170px, 36%) minmax(0, 1fr);
-  height: clamp(240px, 45vh, 600px);
+  height: clamp(220px, 100vh - 430px, 600px);
   overflow: hidden;
 }
 .memory-list, .memory-preview { overflow: auto; min-width: 0; }
@@ -43,7 +46,7 @@
 .memory-list button span { display: block; font-size: var(--text-xs); color: var(--text-secondary); margin-bottom: var(--space-1); }
 .memory-preview { padding: var(--space-4); }
 .memory-preview h4 { margin: 0; }
-.memory-preview pre { font-size: var(--text-sm); white-space: pre-wrap; line-height: 1.6; }
+.memory-preview pre { font-size: var(--text-sm); white-space: pre-wrap; user-select: text; line-height: 1.6; }
 @media (max-width: 820px) {
   .memory-browser { grid-template-columns: 1fr; grid-template-rows: 42% 58%; }
   .memory-list { border: none; border-bottom: 1px solid var(--separator-strong); }

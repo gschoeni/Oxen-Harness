@@ -481,6 +481,8 @@ impl Agent {
         // it already found.
         let files = compact::files_block(&self.tools);
         let note = ChatMessage::user(format!("{}\n{}{}", compact::SUMMARY_MARKER, summary, files));
+        let first_kept = self.last_persisted_seq + 1 - (self.messages.len() - cut) as i64;
+        self.working_memory.discard_before(first_kept);
         self.messages.splice(start..cut, std::iter::once(note));
         self.invalidate_prefire();
         self.cache_state.rewrite = Some("summary");

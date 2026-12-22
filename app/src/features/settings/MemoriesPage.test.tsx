@@ -1,5 +1,5 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 vi.mock("../../lib/ipc", () => import("../../test/ipcMock"));
@@ -31,7 +31,9 @@ it("offers a local review without previewing or importing automatically", async 
 
 it("skips only the current versions and hides the notice", async () => {
   render(<MemoryNotice />);
-  await userEvent.click(await screen.findByRole("button", { name: "Skip these" }));
+  const skip = await screen.findByRole("button", { name: "Skip these" });
+  ipc.memoryInbox.mockResolvedValue({ ...inbox, available: [] });
+  await userEvent.click(skip);
   await waitFor(() => expect(screen.queryByText("Review memories")).toBeNull());
   expect(ipc.reviewMemories).toHaveBeenCalledWith(target, [], ["a", "b"], []);
 });
@@ -64,4 +66,33 @@ it("removes a saved copy only after confirmation", async () => {
   expect(ipc.reviewMemories).not.toHaveBeenCalled();
   await userEvent.click(screen.getByRole("button", { name: "Confirm removal" }));
   expect(ipc.reviewMemories).toHaveBeenCalledWith(target, [], [], ["a"]);
+});
+
+it("keeps late previews from the previous project out of the new one", async () => {
+  let release!: (data: typeof inbox) => void;
+  ipc.memoryInbox.mockReturnValueOnce(new Promise((resolve) => { release = resolve; }));
+  ipc.memoryInbox.mockResolvedValue({ ...inbox, available: [second] });
+  render(<MemoriesPage />);
+  act(() => useStore.setState({ session: { ...ipc.sampleSession, workspace: "/other", session_id: "other" } }));
+  expect(await screen.findByText(second.body)).toBeInTheDocument();
+  await act(async () => release(inbox));
+  expect(screen.queryByText(first.body)).toBeNull();
+  expect(ipc.memoryInbox).toHaveBeenLastCalledWith({ workspace: "/other", session: "other" }, true);
+});
+
+it("refreshes the notice on focus when a new source appears", async () => {
+  ipc.memoryInbox.mockResolvedValueOnce({ ...inbox, available: [] });
+  render(<MemoryNotice />);
+  expect(screen.queryByText("Review memories")).toBeNull();
+  act(() => { window.dispatchEvent(new Event("focus")); });
+  expect(await screen.findByText("Review memories")).toBeInTheDocument();
+  expect(ipc.memoryInbox).toHaveBeenCalledTimes(2);
+});
+
+it("keeps a failed dismissal visible so a successful scan cannot disguise it", async () => {
+  ipc.reviewMemories.mockRejectedValueOnce("Could not save these versions");
+  render(<MemoryNotice />);
+  await userEvent.click(await screen.findByRole("button", { name: "Skip these" }));
+  expect(screen.getByRole("alert")).toHaveTextContent("Could not save these versions");
+  expect(screen.getByText("Review memories")).toBeEnabled();
 });

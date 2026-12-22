@@ -124,7 +124,7 @@ impl Agent {
             &attachments,
             self.attachments.as_ref(),
         )?)?;
-        self.drive_turn(on_event).await
+        self.drive_turn(true, on_event).await
     }
 
     /// Retry a turn whose user message is already recorded but whose model call
@@ -138,7 +138,7 @@ impl Agent {
     where
         F: FnMut(&AgentEvent),
     {
-        self.drive_turn(on_event).await
+        self.drive_turn(true, on_event).await
     }
 
     /// Whether background work finished since the last turn and is waiting
@@ -166,7 +166,7 @@ impl Agent {
         if !self.has_pending_deliveries().await {
             return Ok(None);
         }
-        self.drive_turn(on_event).await.map(Some)
+        self.drive_turn(false, on_event).await.map(Some)
     }
 
     /// Drive the model/tool loop against the current transcript to a final reply.
@@ -175,11 +175,14 @@ impl Agent {
     ///
     /// Every terminal failure is also appended to the developer error log (see
     /// [`crate::errlog`]) so it stays debuggable after the UI moved on.
-    async fn drive_turn<F>(&mut self, on_event: F) -> Result<String, AgentError>
+    async fn drive_turn<F>(&mut self, user_turn: bool, on_event: F) -> Result<String, AgentError>
     where
         F: FnMut(&AgentEvent),
     {
-        let result = self.drive_turn_inner(on_event).await;
+        let result = match self.recall(user_turn) {
+            Ok(()) => self.drive_turn_inner(on_event).await,
+            Err(error) => Err(error),
+        };
         if let Err(e) = &result {
             crate::errlog::record(
                 self.config.error_log.as_deref(),
@@ -202,7 +205,6 @@ impl Agent {
     where
         F: FnMut(&AgentEvent),
     {
-        self.recall()?;
         // Skip even hashing large attachments when diagnostics are disabled.
         let tools_hash = self
             .config

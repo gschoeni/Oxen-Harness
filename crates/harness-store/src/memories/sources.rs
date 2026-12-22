@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 
 use super::{Inbox, Note};
 
+const NOTE_LIMIT: usize = 1_000;
 const FILE_LIMIT: u64 = 2 * 1024 * 1024;
 const SCAN_LIMIT: usize = 8 * 1024 * 1024;
 
@@ -74,7 +75,7 @@ impl Sources {
             }
             paths.sort();
             for path in paths {
-                if remaining == 0 || out.available.len() >= 1000 {
+                if remaining == 0 || out.available.len() >= NOTE_LIMIT {
                     return Err(io::Error::other("memory scan limit reached"));
                 }
                 match note_text(&path, &mut remaining) {
@@ -84,7 +85,13 @@ impl Sources {
                                 .push(format!("{source} skipped an invalid filename"));
                             continue;
                         };
-                        add(&mut out, root, source, filename, &body);
+                        add(
+                            &mut out,
+                            root,
+                            source,
+                            filename,
+                            &body.replace("\r\n", "\n"),
+                        )?;
                     }
                     Err(e) => out
                         .warnings
@@ -125,7 +132,7 @@ fn note_text(path: &Path, remaining: &mut usize) -> io::Result<String> {
     Ok(text)
 }
 
-fn add(out: &mut Inbox, root: &str, source: &str, filename: &str, body: &str) {
+fn add(out: &mut Inbox, root: &str, source: &str, filename: &str, body: &str) -> io::Result<()> {
     let mut sections = vec![0];
     if source == "Codex" {
         let marker = if filename == "MEMORY.md" { "# " } else { "## " };
@@ -143,6 +150,9 @@ fn add(out: &mut Inbox, root: &str, source: &str, filename: &str, body: &str) {
         let text = body[range[0]..range[1]].trim();
         if text.is_empty() {
             continue;
+        }
+        if out.available.len() >= NOTE_LIMIT {
+            return Err(io::Error::other("memory scan limit reached"));
         }
         let heading = text
             .lines()
@@ -168,9 +178,11 @@ fn add(out: &mut Inbox, root: &str, source: &str, filename: &str, body: &str) {
             heading.unwrap_or("")
         };
         let ordinal = occurrences.entry(key).or_insert(0usize);
-        let origin = format!("{source}/{filename}/{key}/{ordinal}");
+        // Even an unselected filename or section heading can be sensitive.
+        let identity = format!("{root}\0{source}\0{filename}\0{key}\0{ordinal}");
+        let origin = format!("{:x}", Sha256::digest(identity));
         *ordinal += 1;
-        let revision = format!("{:x}", Sha256::digest(format!("{root}\0{origin}\0{text}")));
+        let revision = format!("{:x}", Sha256::digest(format!("{origin}\0{text}")));
         out.available.push(Note {
             origin,
             revision,
@@ -181,4 +193,5 @@ fn add(out: &mut Inbox, root: &str, source: &str, filename: &str, body: &str) {
             dismissed: false,
         });
     }
+    Ok(())
 }

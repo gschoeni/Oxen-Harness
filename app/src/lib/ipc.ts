@@ -163,7 +163,7 @@ export const addCustomTool = (spec: CustomToolSpec) => invoke<void>("add_custom_
 /** Remove a custom tool (built-ins can only be disabled). */
 export const removeCustomTool = (name: string) => invoke<void>("remove_custom_tool", { name });
 
-// ---- skills (reusable SKILL.md instructions the model loads on demand) ------
+// ---- reviewed project memories ------
 
 export type MemoryTarget = { workspace: string; session: string | null };
 export type ProjectNote = {
@@ -180,6 +180,8 @@ export const memoryInbox = (target: MemoryTarget, preview: boolean) =>
   invoke<MemoryInbox>("memory_inbox", { target, preview });
 export const reviewMemories = (target: MemoryTarget, selected: string[], seen: string[], forget: string[]) =>
   invoke<void>("review_memories", { target, selected, seen, forget });
+
+// ---- skills (reusable SKILL.md instructions the model loads on demand) ------
 
 /** Every skill visible from the active project, for the Skills page. */
 export const listSkills = () => invoke<SkillInfo[]>("list_skills");

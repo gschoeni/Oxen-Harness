@@ -209,6 +209,7 @@ fn requests(log: impl BufRead, since: u64, session: Option<&str>) -> Result<Valu
                 "tools" => "tools",
                 "compression" => "compression",
                 "reminder" => "reminder",
+                "memory" => "memory",
                 "messages" => "messages",
                 _ => "other",
             };

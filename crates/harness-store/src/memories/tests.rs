@@ -122,3 +122,44 @@ fn skips_links_foreign_projects_and_oversize_notes() {
         .available
         .is_empty());
 }
+
+#[test]
+fn skipping_keeps_only_fingerprints_and_new_versions_are_listed_first() {
+    let (_dir, sources, store) = fixture();
+    let file = sources.codex.join("memories/MEMORY.md");
+    fs::write(&file, "# Private heading\nprivate body").unwrap();
+    let inbox = store.scan_sources("/repo", &sources).unwrap();
+    let pending = inbox.pending();
+    let notification = serde_json::to_string(&inbox.notification()).unwrap();
+    assert!(!notification.contains("Private") && !notification.contains("private"));
+    store
+        .apply_sources("/repo", &sources, &[], &pending, &[])
+        .unwrap();
+    let origin: String = store
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT origin FROM project_memories WHERE title IS NULL AND body IS NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(!origin.contains("Private"));
+    fs::write(file, "# Private heading\nprivate body\n# New section\nnew").unwrap();
+    let inbox = store.scan_sources("/repo", &sources).unwrap();
+    assert_eq!(inbox.available[0].title, "New section");
+    assert!(inbox.available[1].dismissed);
+}
+
+#[test]
+fn a_single_codex_index_cannot_bypass_the_note_count_limit() {
+    let (_dir, sources, store) = fixture();
+    fs::write(
+        sources.codex.join("memories/MEMORY.md"),
+        "# Same heading\nbody\n".repeat(1001),
+    )
+    .unwrap();
+    let inbox = store.scan_sources("/repo", &sources).unwrap();
+    assert_eq!(inbox.available.len(), 1000);
+    assert!(!inbox.warnings.is_empty());
+}

@@ -131,6 +131,7 @@ impl HistoryStore {
             n.update = saved.is_some();
             saved.as_ref() != Some(&n.revision)
         });
+        inbox.available.sort_by_key(|n| n.dismissed);
         Ok(inbox)
     }
 
@@ -170,10 +171,13 @@ impl HistoryStore {
         }
         for revision in import {
             let n = by_revision.get(revision).ok_or(HistoryError::StaleMemory)?;
-            tx.execute("INSERT INTO project_memories(workspace,origin,seen,revision,source,title,body)
+            tx.execute(
+                "INSERT INTO project_memories(workspace,origin,seen,revision,source,title,body)
                 VALUES (?1,?2,?3,?3,?4,?5,?6) ON CONFLICT(workspace,origin) DO UPDATE SET
-                seen=excluded.seen,revision=excluded.revision,source=excluded.source,title=excluded.title,body=excluded.body",
-                params![root,n.origin,revision,n.source,n.title,n.body])?;
+                seen=excluded.seen, revision=excluded.revision, source=excluded.source,
+                title=excluded.title, body=excluded.body",
+                params![root, n.origin, revision, n.source, n.title, n.body],
+            )?;
         }
         tx.commit()?;
         Ok(())
