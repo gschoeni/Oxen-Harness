@@ -1,0 +1,124 @@
+use super::*;
+use std::fs;
+
+fn fixture() -> (tempfile::TempDir, Sources, HistoryStore) {
+    let dir = tempfile::tempdir().unwrap();
+    let sources = Sources {
+        claude: dir.path().join("claude"),
+        codex: dir.path().join("codex"),
+    };
+    fs::create_dir_all(sources.claude.join("projects/-repo/memory")).unwrap();
+    fs::create_dir_all(sources.codex.join("memories")).unwrap();
+    (dir, sources, HistoryStore::open_in_memory().unwrap())
+}
+
+#[test]
+fn approvals_are_scoped_versioned_and_reversible() {
+    let (_dir, sources, store) = fixture();
+    let file = sources.claude.join("projects/-repo/memory/compiler.md");
+    fs::write(&file, "---\nname: Build rules\n---\nRebuild the compiler").unwrap();
+    let index = sources.codex.join("memories/MEMORY.md");
+    fs::write(
+        &index,
+        "# Task Group: First\nprivate a\n# Task Group: Second\nprivate b",
+    )
+    .unwrap();
+    fs::write(
+        sources.codex.join("memories/raw_memories.md"),
+        "private raw",
+    )
+    .unwrap();
+    let scan = || store.scan_sources("/repo", &sources);
+    let inbox = scan().unwrap();
+    assert_eq!(inbox.available.len(), 3);
+    assert!(inbox
+        .available
+        .iter()
+        .all(|n| !n.body.contains("private raw")));
+    assert_eq!(
+        inbox
+            .available
+            .iter()
+            .filter(|n| n.body.contains("private a"))
+            .count(),
+        1
+    );
+    let review = &inbox.available;
+    let note = review.iter().find(|n| n.source == "Claude").unwrap();
+    let versions = inbox.pending();
+    assert_eq!(versions.len(), 3);
+    assert!(store.project_memories("/repo").unwrap().is_empty());
+    store
+        .apply_sources(
+            "/repo",
+            &sources,
+            std::slice::from_ref(&note.revision),
+            &versions,
+            &[],
+        )
+        .unwrap();
+    assert!(scan().unwrap().pending().is_empty());
+    assert_eq!(scan().unwrap().available.len(), 2);
+    assert!(store.project_memories("/elsewhere").unwrap().is_empty());
+    let saved = store.project_memories("/repo").unwrap();
+    assert_eq!(saved.len(), 1);
+    assert!(saved[0].body.contains("Rebuild"));
+    fs::write(&file, "New compiler guidance").unwrap();
+    let changes = scan().unwrap();
+    assert_eq!(changes.pending().len(), 1);
+    assert!(changes.available.iter().any(|n| n.update));
+    store
+        .apply_sources("/repo", &sources, &changes.pending(), &[], &[])
+        .unwrap();
+    assert_eq!(
+        store.project_memories("/repo").unwrap()[0].body,
+        "New compiler guidance"
+    );
+    assert!(store
+        .apply_sources("/repo", &sources, &[], &[], &[saved[0].revision.clone()])
+        .is_err());
+    store
+        .apply_sources("/repo", &sources, &[], &[], &changes.pending())
+        .unwrap();
+    assert!(store.project_memories("/repo").unwrap().is_empty());
+    assert!(scan().unwrap().pending().is_empty());
+    assert_eq!(fs::read_to_string(file).unwrap(), "New compiler guidance");
+}
+
+#[test]
+fn a_changed_review_invalidates_the_entire_selection() {
+    let (_dir, sources, store) = fixture();
+    let file = sources.codex.join("memories/memory_summary.md");
+    fs::write(&file, "## preferences\nfirst\n## projects\nsecond").unwrap();
+    let selected = store.scan_sources("/repo", &sources).unwrap().pending();
+    assert_eq!(selected.len(), 2);
+    fs::write(file, "## preferences\nfirst\n## projects\nNEW").unwrap();
+    let error = store
+        .apply_sources("/repo", &sources, &selected, &[], &[])
+        .unwrap_err();
+    assert!(error.to_string().contains("review"));
+    assert!(store.project_memories("/repo").unwrap().is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn skips_links_foreign_projects_and_oversize_notes() {
+    use std::os::unix::fs::symlink;
+    let (dir, sources, store) = fixture();
+    let memory = sources.claude.join("projects/-repo/memory");
+    let foreign = dir.path().join("private");
+    fs::write(&foreign, "secret").unwrap();
+    symlink(&foreign, memory.join("linked.md")).unwrap();
+    fs::write(memory.join("huge.md"), vec![b'a'; 2 * 1024 * 1024 + 1]).unwrap();
+    symlink(&memory, sources.claude.join("projects/-other")).unwrap();
+    fs::write(memory.join("valid.md"), "ok").unwrap();
+    let scan = store.scan_sources("/repo", &sources).unwrap();
+    assert_eq!(scan.available.len(), 1);
+    assert_eq!(scan.available[0].body, "ok");
+    assert!(!scan.warnings.is_empty());
+    assert!(store
+        .scan_sources("/other", &sources)
+        .unwrap()
+        .available
+        .is_empty());
+}

@@ -12,6 +12,7 @@ mod content;
 pub mod diagnostics;
 mod export;
 pub mod import;
+pub mod memories;
 mod netfs;
 pub mod store;
 

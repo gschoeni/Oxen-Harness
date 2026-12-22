@@ -192,6 +192,19 @@ fn migrations() -> Migrations<'static> {
              CREATE INDEX IF NOT EXISTS idx_sessions_parent
                  ON sessions(parent_session) WHERE parent_session != '';",
         ),
+        // M14 — reviewed notes are private to a workspace, outside exported messages.
+        M::up(
+            "CREATE TABLE project_memories (
+            workspace TEXT NOT NULL,
+            origin TEXT NOT NULL,
+            seen TEXT NOT NULL,
+            revision TEXT,
+            source TEXT,
+            title TEXT,
+            body TEXT,
+            PRIMARY KEY (workspace, origin)
+        );",
+        ),
     ])
 }
 
@@ -285,6 +298,8 @@ pub enum HistoryError {
     Migration(#[from] rusqlite_migration::Error),
     #[error(transparent)]
     Json(#[from] serde_json::Error),
+    #[error("Memories changed since this review. Refresh and review the selection again.")]
+    StaleMemory,
     #[error("session not found: {0}")]
     SessionNotFound(String),
     /// Writing an export to its destination failed (the store itself is fine).
@@ -698,7 +713,7 @@ impl HistoryStore {
         Ok(-1)
     }
 
-    fn lock(&self) -> Result<std::sync::MutexGuard<'_, Connection>, HistoryError> {
+    pub(crate) fn lock(&self) -> Result<std::sync::MutexGuard<'_, Connection>, HistoryError> {
         self.conn.lock().map_err(|_| HistoryError::Poisoned)
     }
 
@@ -3232,7 +3247,7 @@ mod tests {
         let user_version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(user_version, 13);
+        assert_eq!(user_version, 14);
     }
 
     #[test]

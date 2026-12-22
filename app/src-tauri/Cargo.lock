@@ -1844,12 +1844,14 @@ dependencies = [
 name = "harness-store"
 version = "0.0.16"
 dependencies = [
+ "dirs 5.0.1",
  "harness-core",
  "libc",
  "rusqlite",
  "rusqlite_migration",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror 2.0.18",
  "uuid",
 ]
