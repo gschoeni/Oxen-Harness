@@ -16,14 +16,15 @@ The evaluation summary separates verified file outcomes from normal
 completion, with totals for usage and stop reasons. A repeated tool loop
 marks a subagent's work partial and skips any structured-output retry.
 
-## Tool result efficiency — 2026-12-21
+## Tool result efficiency — 2026-12-22
 
 The shared agent sends one full copy of identical recent large reads and
 budgets command logs alongside file pages. A scripted six-request run of
 `sparse-table` read lines 1–699 and 992 three times, edited the three keys,
-then checked the same lines again. Against `45cac6c`, total estimated prompt
-tokens dropped from 47,277 to 27,936 with the same verified files. This
-measures a repeated-read workload with no provider usage or pricing data.
+then checked the same lines again. Against `45cac6c`, total request bodies
+fell from 210,295 to 122,986 bytes with the same verified files. Estimated
+prompt tokens fell from 47,277 to 27,980, including the one-shot reminder
+in the new estimate. This scripted run measures harness overhead only.
 
 ## Coding efficiency — 2026-12-21
 

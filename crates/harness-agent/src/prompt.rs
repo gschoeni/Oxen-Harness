@@ -346,10 +346,6 @@ pub(crate) const PLAN_STALL_NUDGE: &str =
      answer explaining what's blocked and what you completed instead. Do not leave \
      the checklist stale.";
 
-/// The one-shot corrective appended when the same tool call has repeated with
-/// identical arguments *and* an identical result several times in a row (see
-/// [`crate::loopguard`]). Each repeat re-bills the whole context for zero new
-/// information. Sent only on the next request and never persisted.
 /// Sent when a turn reaches its round budget's wrap-up line.
 pub(crate) const WRAP_UP_NUDGE: &str = "<system-reminder>You are near this task's round budget. \
 Wrap up now: finish the current step, then give your final report with what you did, \
@@ -387,11 +383,11 @@ pub(crate) fn final_report_nudge(reason: &str) -> String {
     )
 }
 
+/// The loop guard catches interleaved repeats too. Give the model one
+/// chance to change course before stopping the turn.
 pub(crate) const LOOP_NUDGE: &str =
-    "You have made the same tool call with identical arguments several times in a row, \
-     and it returned the identical result each time — repeating it again will not produce \
-     new information. Change your approach: use different arguments, a different tool, or \
-     explain to the user what you're blocked on.";
+    "The same tool call with identical arguments has returned the same result several times. \
+     Use different arguments, try a different tool, or explain what's blocking you.";
 
 /// The one-shot corrective sent after a reply that spent its whole output
 /// allowance and delivered nothing — a tool call too large to finish, which a

@@ -139,11 +139,11 @@ fn summary_prices_failed_attempts_and_distinguishes_first_from_always() {
         },
         metrics: Metrics::default(),
     };
-    let ok = || attempt(true, "completed", Some(0.04));
-    let fail = || attempt(false, "completed", Some(0.02));
+    let ok = || attempt(true, Stop::Completed, Some(0.04));
+    let fail = || attempt(false, Stop::Completed, Some(0.02));
     totals.add(&[ok(), ok(), ok()]);
     totals.add(&[fail(), ok(), fail()]);
-    totals.add(&[ok(), fail(), attempt(true, "token_budget", Some(0.04))]);
+    totals.add(&[ok(), fail(), attempt(true, Stop::TokenBudget, Some(0.04))]);
     let report = totals.report();
     assert_eq!(report["first_passes"], 2);
     assert_eq!(report["all_passes"], 1);
@@ -158,9 +158,18 @@ fn summary_prices_failed_attempts_and_distinguishes_first_from_always() {
     assert_eq!(report["cached_tokens"], 810);
     assert_eq!(report["elapsed_ms"], 90);
     assert!((report["estimated_usd_per_pass"].as_f64().unwrap() - 0.05).abs() < 1e-9);
-    totals.add(&[attempt(false, "timeout", None)]);
+    totals.add(&[attempt(false, Stop::Timeout, None)]);
     assert!(totals.report()["estimated_usd_per_pass"].is_null());
     assert!(Totals::default().report()["estimated_usd_per_pass"].is_null());
+}
+
+fn test_endpoint(server: &mockito::Server) -> endpoint::Endpoint {
+    endpoint::Endpoint {
+        client: harness_llm::OxenClient::new(server.url(), "test-key", "test"),
+        model: "test".into(),
+        context_window: Some(8192),
+        local_server: None,
+    }
 }
 
 #[tokio::test]
@@ -201,12 +210,7 @@ async fn a_stuck_model_has_a_distinct_stop_reason_even_if_the_files_pass() {
         .expect(harness_agent::loopguard::STOP_AFTER as usize)
         .create_async()
         .await;
-    let endpoint = endpoint::Endpoint {
-        client: harness_llm::OxenClient::new(server.url(), "test-key", "test"),
-        model: "test".into(),
-        context_window: Some(8192),
-        local_server: None,
-    };
+    let endpoint = test_endpoint(&server);
     let attempt = trial(&task, &endpoint, None, &BTreeMap::new(), 1)
         .await
         .unwrap();
@@ -214,7 +218,7 @@ async fn a_stuck_model_has_a_distinct_stop_reason_even_if_the_files_pass() {
     write.assert_async().await;
     stuck.assert_async().await;
     assert!(attempt.passed);
-    assert_eq!(attempt.stop, "tool_loop");
+    assert_eq!(attempt.stop, Stop::ToolLoop);
     let mut totals = Totals::default();
     totals.add(&[attempt]);
     let report = totals.report();
@@ -281,18 +285,13 @@ async fn a_claim_of_success_needs_an_actual_fix_and_each_trial_starts_clean() {
         .expect(2)
         .create_async()
         .await;
-    let endpoint = endpoint::Endpoint {
-        client: harness_llm::OxenClient::new(server.url(), "test-key", "test"),
-        model: "test".into(),
-        context_window: Some(8192),
-        local_server: None,
-    };
+    let endpoint = test_endpoint(&server);
     let rates = BTreeMap::new();
     let first = trial(&task, &endpoint, None, &rates, 1).await.unwrap();
     assert!(first.passed);
     assert_eq!(first.metrics.tool_calls, 2);
     assert_eq!(first.metrics.tool_sequence, ["read_file", "edit_file"]);
-    assert_eq!(first.stop, "completed");
+    assert_eq!(first.stop, Stop::Completed);
     assert!(first.usage.prompt_tokens > 0);
     assert!(first.usage.estimated_usd.is_none());
     let next = trial(&task, &endpoint, None, &rates, 2).await.unwrap();

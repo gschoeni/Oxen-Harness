@@ -166,12 +166,22 @@ impl Metrics {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Stop {
+    Completed,
+    ToolLoop,
+    RoundBudget,
+    TokenBudget,
+    Timeout,
+}
+
 #[derive(Serialize)]
 struct Trial<'a> {
     task: &'a str,
     attempt: u8,
     passed: bool,
-    stop: &'static str,
+    stop: Stop,
     elapsed_ms: u128,
     rounds: u32,
     #[serde(flatten)]
@@ -267,19 +277,19 @@ async fn trial<'a>(
         agent.run_turn(prompt, |e| metrics.observe(e)),
     )
     .await;
-    let timed_out = result.is_err();
     let stop = match result {
-        Err(_) => "timeout",
+        Err(_) => Stop::Timeout,
         Ok(turn) => {
             turn?;
             match agent.turn_stop() {
-                None => "completed",
-                Some(TurnStop::ToolLoop) => "tool_loop",
-                Some(TurnStop::RoundBudget(_)) => "round_budget",
-                Some(TurnStop::SessionBudget | TurnStop::TreeBudget) => "token_budget",
+                None => Stop::Completed,
+                Some(TurnStop::ToolLoop) => Stop::ToolLoop,
+                Some(TurnStop::RoundBudget(_)) => Stop::RoundBudget,
+                Some(TurnStop::SessionBudget | TurnStop::TreeBudget) => Stop::TokenBudget,
             }
         }
     };
+    let timed_out = stop == Stop::Timeout;
     let passed = !timed_out && task.passes(dir.path())?;
     let elapsed_ms = start.elapsed().as_millis();
     let mut usage = trial_usage(&history, agent.session_id(), rates)?;
@@ -299,7 +309,7 @@ async fn trial<'a>(
     })
 }
 
-#[derive(Default)]
+#[derive(Default, Serialize)]
 struct Totals {
     tasks: usize,
     first_passes: usize,
@@ -307,7 +317,7 @@ struct Totals {
     all_passes: usize,
     passed: usize,
     completed_passes: usize,
-    stops: BTreeMap<&'static str, usize>,
+    stops: BTreeMap<Stop, usize>,
     prompt_tokens: usize,
     completion_tokens: usize,
     cached_tokens: usize,
@@ -316,7 +326,9 @@ struct Totals {
     repeated_reads: usize,
     tool_errors: usize,
     attempts: usize,
+    #[serde(skip)]
     cost: f64,
+    #[serde(skip)]
     missing_cost: bool,
 }
 
@@ -330,7 +342,7 @@ impl Totals {
         self.attempts += trials.len();
         for trial in trials {
             self.passed += usize::from(trial.passed);
-            self.completed_passes += usize::from(trial.passed && trial.stop == "completed");
+            self.completed_passes += usize::from(trial.passed && trial.stop == Stop::Completed);
             *self.stops.entry(trial.stop).or_default() += 1;
             self.prompt_tokens += trial.usage.prompt_tokens;
             self.completion_tokens += trial.usage.completion_tokens;
@@ -348,25 +360,12 @@ impl Totals {
 
     fn report(&self) -> Value {
         let cost = (!self.missing_cost).then_some(self.cost);
-        json!({
-            "tasks": self.tasks,
-            "attempts": self.attempts,
-            "passed": self.passed,
-            "completed_passes": self.completed_passes,
-            "stops": self.stops,
-            "elapsed_ms": self.elapsed_ms,
-            "prompt_tokens": self.prompt_tokens,
-            "completion_tokens": self.completion_tokens,
-            "cached_tokens": self.cached_tokens,
-            "cache_write_tokens": self.cache_write_tokens,
-            "repeated_reads": self.repeated_reads,
-            "tool_errors": self.tool_errors,
-            "first_passes": self.first_passes,
-            "any_passes": self.any_passes,
-            "all_passes": self.all_passes,
-            "estimated_usd": cost,
-            "estimated_usd_per_pass": cost.filter(|_| self.passed > 0).map(|n| n / self.passed as f64),
-        })
+        let mut report = json!(self);
+        report["estimated_usd"] = json!(cost);
+        report["estimated_usd_per_pass"] = json!(cost
+            .filter(|_| self.passed > 0)
+            .map(|n| n / self.passed as f64));
+        report
     }
 }
 

@@ -75,23 +75,23 @@ pub(crate) const REPEATED_READ: &str =
 pub(crate) fn repeated_reads(
     messages: &[ChatMessage],
 ) -> impl Iterator<Item = (usize, usize)> + '_ {
-    let mut recent = std::collections::HashMap::<&str, (usize, &str)>::new();
+    const MAX_DISTANCE: usize = 12;
+    let mut recent = std::collections::VecDeque::<(usize, &str, &str)>::new();
     paired_tool_results(messages).filter_map(move |(i, call, text)| {
         if call.name != harness_tools::READ_FILE_TOOL {
             return None;
         }
-        let args = call.arguments.as_str();
-        if text.len() < 1024
-            || !text
-                .split_once('\t')
-                .is_some_and(|(n, _)| n.trim().parse::<usize>().is_ok())
-        {
-            recent.remove(args);
-            return None;
+        while recent.front().is_some_and(|(j, ..)| i - j > MAX_DISTANCE) {
+            recent.pop_front();
         }
-        if let Some(&(previous, original)) = recent.get(args) {
-            if i - previous <= 12
+        let args = call.arguments.as_str();
+        if let Some(&(previous, _, original)) = recent.iter().rev().find(|(_, key, _)| *key == args)
+        {
+            if text.len() >= 1024
                 && text == original
+                && text
+                    .split_once('\t')
+                    .is_some_and(|(n, _)| n.trim().parse::<usize>().is_ok())
                 && !messages[previous..i].iter().any(|m| m.role == "user")
             {
                 // Keep the original index. A chain of references could
@@ -99,7 +99,8 @@ pub(crate) fn repeated_reads(
                 return Some((i, text.len() - REPEATED_READ.len()));
             }
         }
-        recent.insert(args, (i, text));
+        // Even a failed read supersedes the last successful one.
+        recent.push_back((i, args, text));
         None
     })
 }
@@ -537,6 +538,25 @@ mod tests {
                 },
             }],
         )
+    }
+
+    #[test]
+    fn repeated_reads_refresh_after_a_gap_or_an_intervening_failure() {
+        let body = "1\ttext\n".repeat(160);
+        let pair = |text: &str| {
+            [
+                read("r", serde_json::json!({"path":"a"})),
+                tool_msg("r", text),
+            ]
+        };
+        let mut messages: Vec<_> = (0..8).flat_map(|_| pair(&body)).collect();
+        messages.extend(pair("file not found"));
+        messages.extend(pair(&body));
+        messages.extend(pair(&body));
+        // Message 15 is too far from the first full copy. Message 19
+        // is the first successful read since the failure.
+        let elided: Vec<_> = repeated_reads(&messages).map(|(i, _)| i).collect();
+        assert_eq!(elided, [3, 5, 7, 9, 11, 13, 21]);
     }
 
     #[test]

@@ -682,9 +682,8 @@ impl Agent {
             }),
         );
         format!(
-            "Stopping this turn: the `{name}` tool was called with identical \
-             arguments and returned an identical result {repeats} times. \
-             I stopped to avoid spending more tokens on the same result."
+            "I stopped after `{name}` returned the same result {repeats} times \
+             for identical arguments."
         )
     }
 

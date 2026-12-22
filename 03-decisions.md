@@ -24,7 +24,7 @@ that file outcome and separately report how many correct attempts
 finished normally. Carry repeated tool loops through the same stop signal
 so a structured lane cannot try to turn a stop notice into a verdict.
 
-## Repeated reads and command output — 2026-12-21
+## Repeated reads and command output — 2026-12-22
 
 Compare fresh results at request time. A filesystem cache could miss an
 external change or skip approval. Only replace a later copy of the same
