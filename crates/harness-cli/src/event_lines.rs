@@ -226,10 +226,17 @@ pub(crate) fn cue_for(ui: &Ui, event: &AgentEvent) -> Cue {
         },
         // /memories marks active copies on demand. Recall can repeat on every turn.
         AgentEvent::MemoriesUsed { .. } => Cue::Ignore,
-        AgentEvent::MemoryNotice { text } => Cue::Block {
-            lines: vec![format!("  {} {}", ui.accent("✦"), ui.dim(text))],
-            then: NextSpinner::Thinking,
-        },
+        AgentEvent::MemoryNotice { text, saved } => {
+            let hint = if *saved { " · /memories undo" } else { "" };
+            Cue::Block {
+                lines: vec![format!(
+                    "  {} {}",
+                    ui.accent("✦"),
+                    ui.dim(&format!("{text}{hint}"))
+                )],
+                then: NextSpinner::Thinking,
+            }
+        }
         AgentEvent::Compacted { detail } => Cue::Block {
             lines: vec![format!(
                 "  {} {}",

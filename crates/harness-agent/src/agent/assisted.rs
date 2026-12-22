@@ -26,18 +26,8 @@ impl Batch {
             || user.contains(['\n', '\r'])
             || memory_sensitive(user)
             || memory_sensitive(answer)
-            || [
-                "don't remember",
-                "do not remember",
-                "don't save",
-                "do not save",
-                "private",
-                "this chat only",
-                "this time",
-                "for now",
-            ]
-            .iter()
-            .any(|x| user.to_ascii_lowercase().contains(x))
+            || super::learn::transient(user)
+            || user.to_ascii_lowercase().contains("private")
         {
             return false;
         }
@@ -116,7 +106,11 @@ impl Agent {
             .filter(|n| n.source == "Oxen" && n.body.len() <= 480 && !memory_sensitive(&n.body))
             .take(8)
             .collect();
-        let data=serde_json::json!({"candidates":facts,"saved":saved.iter().map(|n|&n.body).collect::<Vec<_>>()}).to_string();
+        let data = serde_json::json!({
+            "candidates": facts,
+            "saved": saved.iter().map(|n| &n.body).collect::<Vec<_>>(),
+        })
+        .to_string();
         let model = self.config.roles.resolve(Role::Smol, self.model());
         let request = self.one_shot_with_model(
             model,
@@ -126,8 +120,11 @@ impl Agent {
             Some(128),
         );
         let reply = tokio::select! {
-            _=self.cancel.cancelled()=>return Ok(None),
-            result=tokio::time::timeout(std::time::Duration::from_secs(10),request)=>result.map_err(|_|"Memory review timed out".to_owned())?.map_err(|e|e.to_string())?.0
+            _ = self.cancel.cancelled() => return Ok(None),
+            result = tokio::time::timeout(std::time::Duration::from_secs(10), request) => {
+                result.map_err(|_| "Memory review timed out".to_owned())?
+                    .map_err(|e| e.to_string())?.0
+            }
         };
         let invalid = "Invalid memory review. No changes saved.";
         let selection: Selection = serde_json::from_str(reply.trim()).map_err(|_| invalid)?;

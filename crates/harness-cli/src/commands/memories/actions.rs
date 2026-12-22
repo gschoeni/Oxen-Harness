@@ -109,7 +109,10 @@ pub(crate) async fn command(
                 for warning in &inbox.warnings {
                     eprintln!("{}", safe(warning));
                 }
-                println!("No {} memories to import. Check the source folder or open /memories for saved copies.",source.name());
+                println!(
+                    "No {} memories to import. Check the source folder or open /memories for saved copies.",
+                    source.name()
+                );
                 return Ok(());
             }
             open(
@@ -129,7 +132,7 @@ pub(crate) async fn command(
             println!("Memory mode · {mode:?}");
             if mode == MemoryMode::Assisted {
                 println!(
-                    "Assisted learning can send short excerpts to a review model and use credits."
+                    "Every four eligible turns, the small model (or chat model if unset) can review short chat excerpts and up to eight recent project notes. Uses credits."
                 );
             }
             Ok(())

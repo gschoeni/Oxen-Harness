@@ -99,9 +99,13 @@ fn total_label(counts: &MemoryCounts) -> String {
 }
 
 fn summary(counts: &MemoryCounts, width: usize) -> Vec<String> {
-    let sources = format!("{} Claude · {} Codex", counts.claude, counts.codex);
+    let mut sources = format!("{} Claude · {} Codex", counts.claude, counts.codex);
+    let native = counts.total().saturating_sub(counts.claude + counts.codex);
+    if native > 0 {
+        sources.push_str(&format!(" · {native} Oxen"));
+    }
     let total = total_label(counts);
-    let mut lines = if width < 48 {
+    let mut lines = if width < 48 || total.len() + sources.chars().count() + 9 > width {
         vec![total, sources]
     } else {
         vec![format!("{total} · {sources}")]
@@ -297,6 +301,22 @@ mod tests {
             active.press(KeyEvent::new(Char('c'), KeyModifiers::CONTROL)),
             Some(Choice::Later)
         );
+    }
+
+    #[test]
+    fn source_summary_counts_native_notes_too() {
+        let counts = MemoryCounts {
+            claude: 2,
+            codex: 1,
+            saved: 4,
+            additions: 1,
+            ..Default::default()
+        };
+        for width in [44, 80] {
+            let lines = summary(&counts, width);
+            assert!(lines.join(" ").contains("2 Oxen"));
+            assert!(lines.iter().all(|line| display_width(line) < width));
+        }
     }
 
     #[test]
