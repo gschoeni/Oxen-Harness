@@ -744,7 +744,12 @@ impl Agent {
             return raw;
         }
         let saved = crate::compact::repeated_reads(&self.messages)
-            .map(|(_, bytes)| bytes)
+            .map(|(i, text)| {
+                self.messages[i]
+                    .content
+                    .as_ref()
+                    .map_or(0, |c| c.budget_len().saturating_sub(text.len()))
+            })
             .sum();
         raw.saturating_sub(budget::estimate_tokens_for_chars(saved))
     }

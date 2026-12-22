@@ -113,8 +113,8 @@ impl Agent {
         // Match against what the model can actually see. If a prior copy
         // was compressed away, a fresh read must still return the text.
         let repeats: Vec<_> = crate::compact::repeated_reads(&messages).collect();
-        for (i, _) in repeats {
-            messages[i].content = Some(crate::compact::REPEATED_READ.into());
+        for (i, text) in repeats {
+            messages[i].content = Some(text.into());
         }
         (messages, report)
     }

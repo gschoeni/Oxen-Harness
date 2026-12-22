@@ -91,12 +91,14 @@ impl TypedTool for ReadFileTool {
         let file = path.clone();
         // Leave room for the continuation and always make at least one
         // line of progress, even at the end of a small context window.
-        let page = call
-            .page_bytes
-            .map(|n| n.saturating_sub(160).min(MAX_READ_CHARS));
+        let page = page_limit(call);
+        let batch = call.read_batch.clone();
         let result = tokio::task::spawn_blocking(move || match args.symbol {
             Some(name) => read_symbol(&file, &name, page),
-            None => read_text(&file, selection, page),
+            None => match batch {
+                Some(batch) => batch.read(&file, selection, page),
+                None => read_text(&file, selection, page),
+            },
         })
         .await
         .map_err(|e| ToolError::Execution(format!("read {}: {e}", path.display())))?
@@ -108,6 +110,12 @@ impl TypedTool for ReadFileTool {
     }
 }
 
+fn page_limit(call: &CallContext) -> Option<usize> {
+    call.page_bytes
+        .map(|n| n.saturating_sub(160).min(MAX_READ_CHARS))
+}
+
+#[derive(Clone, PartialEq)]
 struct Selection {
     ranges: Vec<(usize, usize)>,
     outline: bool,
@@ -152,7 +160,7 @@ impl Selection {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct FileRead {
     text: String,
     hash: u64,
@@ -260,28 +268,140 @@ async fn image_summary(path: &Path, display: &str) -> Option<String> {
     ))
 }
 
-/// One bounded pass, including skipped lines in the fingerprint so an
-/// external change between two displayed sections still invalidates an edit.
-fn read_numbered(
-    mut reader: impl Read,
-    selection: Selection,
-    page: Option<usize>,
-) -> std::io::Result<FileRead> {
-    let mut result = FileRead::default();
-    let mut ranges = selection.ranges.iter().copied().peekable();
-    let mut remaining = page.unwrap_or(MAX_READ_CHARS);
-    let mut shown = 0;
-    let mut resume = None;
-    let mut render_line = |bytes: &[u8]| {
-        result.lines += 1;
-        let number = result.lines;
-        if resume.is_some() {
+/// Planned only after gating. A batch exists for one shared wave and
+/// stores the bounded pages, never a copy of the entire file.
+#[derive(Clone)]
+pub struct ReadBatch {
+    group: Arc<Group>,
+    index: usize,
+}
+
+struct Group {
+    windows: Vec<(Selection, Option<usize>)>,
+    results: std::sync::OnceLock<(std::path::PathBuf, std::io::Result<Vec<FileRead>>)>,
+}
+
+impl std::fmt::Debug for ReadBatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReadBatch")
+            .field("index", &self.index)
+            .finish_non_exhaustive()
+    }
+}
+impl PartialEq for ReadBatch {
+    fn eq(&self, other: &Self) -> bool {
+        self.index == other.index && Arc::ptr_eq(&self.group, &other.group)
+    }
+}
+impl Eq for ReadBatch {}
+
+impl ReadBatch {
+    pub fn plan<'a>(calls: impl IntoIterator<Item = (&'a serde_json::Value, &'a mut CallContext)>) {
+        let mut groups = std::collections::HashMap::new();
+        for (args, call) in calls {
+            let Ok(args) = serde_json::from_value::<ReadFileArgs>(args.clone()) else {
+                continue;
+            };
+            let Ok(selection) = Selection::parse(&args) else {
+                continue;
+            };
+            if args.symbol.is_none() && !selection.outline {
+                groups
+                    .entry(args.path)
+                    .or_insert_with(Vec::new)
+                    .push((selection, call));
+            }
+        }
+        for group in groups.into_values().filter(|g| g.len() > 1) {
+            let (windows, calls): (Vec<_>, Vec<_>) = group
+                .into_iter()
+                .map(|(s, c)| ((s, page_limit(c)), c))
+                .unzip();
+            let group = Arc::new(Group {
+                windows,
+                results: std::sync::OnceLock::new(),
+            });
+            for (index, call) in calls.into_iter().enumerate() {
+                call.read_batch = Some(Self {
+                    group: group.clone(),
+                    index,
+                });
+            }
+        }
+    }
+
+    fn read(
+        &self,
+        path: &Path,
+        selection: Selection,
+        page: Option<usize>,
+    ) -> std::io::Result<FileRead> {
+        let (resolved, result) = self.group.results.get_or_init(|| {
+            let outputs = self
+                .group
+                .windows
+                .iter()
+                .map(|(s, n)| Page::new(s, *n))
+                .collect();
+            (
+                path.to_owned(),
+                std::fs::File::open(path).and_then(|file| scan(file, outputs)),
+            )
+        });
+        if path != resolved
+            || !self
+                .group
+                .windows
+                .get(self.index)
+                .is_some_and(|(s, n)| s == &selection && *n == page)
+        {
+            return read_text(path, selection, page);
+        }
+        let pages = result
+            .as_ref()
+            .map_err(|e| std::io::Error::new(e.kind(), e.to_string()))?;
+        pages
+            .get(self.index)
+            .cloned()
+            .ok_or_else(|| std::io::Error::other("missing read batch result"))
+    }
+}
+
+struct Page<'a> {
+    selection: &'a Selection,
+    ranges: std::iter::Peekable<std::iter::Copied<std::slice::Iter<'a, (usize, usize)>>>,
+    result: FileRead,
+    remaining: usize,
+    byte_limit: bool,
+    shown: usize,
+    resume: Option<usize>,
+}
+impl<'a> Page<'a> {
+    fn new(selection: &'a Selection, page: Option<usize>) -> Self {
+        Self {
+            selection,
+            ranges: selection.ranges.iter().copied().peekable(),
+            result: FileRead::default(),
+            remaining: page.unwrap_or(MAX_READ_CHARS),
+            byte_limit: page.is_some(),
+            shown: 0,
+            resume: None,
+        }
+    }
+    fn push(&mut self, bytes: &[u8]) {
+        self.result.lines += 1;
+        let number = self.result.lines;
+        if self.resume.is_some() {
             return;
         }
-        while ranges.peek().is_some_and(|&(_, end)| end < number) {
-            ranges.next();
+        while self.ranges.peek().is_some_and(|&(_, end)| end < number) {
+            self.ranges.next();
         }
-        if !ranges.peek().is_some_and(|&(start, _)| start <= number) {
+        if !self
+            .ranges
+            .peek()
+            .is_some_and(|&(start, _)| start <= number)
+        {
             return;
         }
         let text = String::from_utf8_lossy(bytes);
@@ -293,25 +413,74 @@ fn read_numbered(
         let rendered = format!("{number:>6}\t{visible}{note}\n");
         // A standalone read has a character limit. An agent also asks
         // for a byte budget. Let the first line through so paging advances.
-        let cost = if page.is_some() {
+        let cost = if self.byte_limit {
             rendered.len()
         } else {
             rendered.chars().count()
         };
-        if shown >= DEFAULT_READ_LIMIT || (shown > 0 && cost > remaining) {
-            resume = Some(number);
+        if self.shown >= DEFAULT_READ_LIMIT || (self.shown > 0 && cost > self.remaining) {
+            self.resume = Some(number);
             return;
         }
-        remaining = remaining.saturating_sub(cost);
-        shown += 1;
-        result.text.push_str(&rendered);
+        self.remaining = self.remaining.saturating_sub(cost);
+        self.shown += 1;
+        self.result.text.push_str(&rendered);
         if cut.is_none() {
-            match result.seen.last_mut() {
+            match self.result.seen.last_mut() {
                 Some((_, end)) if *end == number - 1 => *end = number,
-                _ => result.seen.push((number, number)),
+                _ => self.result.seen.push((number, number)),
             }
         }
-    };
+    }
+    fn finish(self, hash: u64) -> FileRead {
+        let Self {
+            mut result,
+            resume,
+            selection,
+            shown,
+            ..
+        } = self;
+        result.hash = hash;
+        let total = result.lines;
+        let first = selection.ranges.first().map_or(1, |r| r.0);
+        if total == 0 {
+            result.text = "(file is empty)".into();
+        } else if first > total {
+            result.text = format!(
+                "(offset {first} is past the end of the file, which has {total} line{})",
+                if total == 1 { "" } else { "s" }
+            );
+        } else if let Some(next) = resume {
+            result.text.push_str(&format!("… [showing lines from {first} of {total}; output capped, continue with offset={next}]\n"));
+        } else if selection.sparse {
+            result
+                .text
+                .push_str(&format!("… [{shown} of {total} lines selected]\n"));
+        } else if shown == 0 {
+            result.text = format!("(no lines requested; file has {total} lines)");
+        } else if first - 1 + shown < total {
+            result.text.push_str(&format!(
+                "… [showing lines {first}-{} of {total}; continue with offset={}]\n",
+                first - 1 + shown,
+                first + shown
+            ));
+        }
+        result
+    }
+}
+
+fn read_numbered(
+    reader: impl Read,
+    selection: Selection,
+    page: Option<usize>,
+) -> std::io::Result<FileRead> {
+    scan(reader, vec![Page::new(&selection, page)])?
+        .pop()
+        .ok_or_else(|| std::io::Error::other("missing read result"))
+}
+
+/// Hash even the skipped lines to detect edits anywhere in the file.
+fn scan(mut reader: impl Read, mut outputs: Vec<Page<'_>>) -> std::io::Result<Vec<FileRead>> {
     let mut line = Vec::new();
     let mut hasher = state::StreamingFingerprint::default();
     let mut chunk = [0u8; 32768];
@@ -325,42 +494,22 @@ fn read_numbered(
             if bytes.len() == part.len() {
                 continue;
             }
-            render_line(&line);
+            for output in &mut outputs {
+                output.push(&line);
+            }
             line.clear();
         }
         if n == 0 {
             if !line.is_empty() {
-                render_line(&line);
+                for output in &mut outputs {
+                    output.push(&line);
+                }
             }
             break;
         }
     }
-    result.hash = hasher.finish();
-    let total = result.lines;
-    let first = selection.ranges.first().map_or(1, |r| r.0);
-    if total == 0 {
-        result.text = "(file is empty)".into();
-    } else if first > total {
-        result.text = format!(
-            "(offset {first} is past the end of the file, which has {total} line{})",
-            if total == 1 { "" } else { "s" }
-        );
-    } else if let Some(next) = resume {
-        result.text.push_str(&format!("… [showing lines from {first} of {total}; output capped, continue with offset={next}]\n"));
-    } else if selection.sparse {
-        result
-            .text
-            .push_str(&format!("… [{shown} of {total} lines selected]\n"));
-    } else if shown == 0 {
-        result.text = format!("(no lines requested; file has {total} lines)");
-    } else if first - 1 + shown < total {
-        result.text.push_str(&format!(
-            "… [showing lines {first}-{} of {total}; continue with offset={}]\n",
-            first - 1 + shown,
-            first + shown
-        ));
-    }
-    Ok(result)
+    let hash = hasher.finish();
+    Ok(outputs.into_iter().map(|p| p.finish(hash)).collect())
 }
 
 #[cfg(test)]
@@ -370,6 +519,29 @@ mod tests {
     use crate::fs::testkit::*;
     use crate::fs::PathRule;
     use crate::{ToolError, TypedTool};
+
+    #[tokio::test]
+    async fn gated_sibling_windows_use_one_snapshot_then_expire() {
+        let (_dir, ws) = workspace();
+        let (read, _, _, state) = gated_tools(&ws);
+        write(&ws, "f", "one\ntwo\nthree\n").await;
+        let a = serde_json::json!({"path":"f","offset":1,"limit":1});
+        let b = serde_json::json!({"path":"f","offset":3,"limit":1});
+        let mut first = CallContext::default();
+        let mut second = CallContext::default();
+        ReadBatch::plan([(&a, &mut first), (&b, &mut second)]);
+        assert!(read.invoke_from(a, &first).await.unwrap().contains("one"));
+        write(&ws, "f", "one\ntwo\nnew\n").await;
+        let third = read.invoke_from(b.clone(), &second).await.unwrap();
+        assert!(third.contains("three") && !third.contains("two"));
+        let path = ws.resolve("f").unwrap();
+        assert_eq!(state.seen_ranges(&path), [(1, 1), (3, 3)]);
+        assert!(matches!(
+            state.verify(&path, "one\ntwo\nnew\n"),
+            super::super::Freshness::Changed { .. }
+        ));
+        assert!(read.invoke(b).await.unwrap().contains("new"));
+    }
 
     #[tokio::test]
     async fn symbol_read_only_authorizes_the_matching_definition() {

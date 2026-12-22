@@ -5,6 +5,15 @@
 
 ---
 
+## Sharing reads — 2026-12-22
+
+Group explicit windows for the same file after gating within one shared
+wave. Never share over a mutation. Stream the file once, retaining one
+bounded page per call and a common whole-file fingerprint. Delta rendering
+compares numbered lines against a full, visible earlier result. Same path
+or requested coordinates alone are insufficient. Keep the full record
+for restore, audit and the loop guard.
+
 ## Verified headless turns — 2026-12-22
 
 A stopped turn and a failed check must both fail automation. The user

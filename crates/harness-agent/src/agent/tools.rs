@@ -574,6 +574,15 @@ impl Agent {
             results.push((index, result));
             return results;
         }
+        harness_tools::fs::ReadBatch::plan(wave.iter_mut().filter_map(|p| match &mut p.outcome {
+            Prepared::Run {
+                tool,
+                args,
+                context,
+                ..
+            } if tool.name() == harness_tools::READ_FILE_TOOL => Some((&*args, context)),
+            _ => None,
+        }));
         let mut set = tokio::task::JoinSet::new();
         let mut calls = std::collections::HashMap::new();
         for prepared in wave {

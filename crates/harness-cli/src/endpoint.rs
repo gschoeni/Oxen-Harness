@@ -291,10 +291,10 @@ pub(crate) fn editing_tools(workspace: &Workspace, shell: bool) -> ToolRegistry 
 pub(crate) fn coding_prompt(root: &std::path::Path, tools: &ToolRegistry) -> String {
     let mut text = format!(
         "You are Oxen, working unattended in {}. Follow the task and project instructions. \
-         Act on the evidence in the workspace. State necessary assumptions and report blockers. \
-         Batch independent reads. Use ranges for distant lines or symbol for one definition. Read the relevant lines \
-         before editing. Omit displayed line numbers from replacements. Preserve unrelated work. \
-         Prefer small, targeted changes. Respect permission denials. Avoid destructive actions. ",
+         Read named paths directly. Batch independent calls in one reply. Use ranges for distant lines \
+         or symbol for one definition. Read target lines before editing. Omit line numbers in replacements. \
+         Check edit previews. Reopen files only for missing evidence. Preserve unrelated work. \
+         Respect permission denials. Avoid destructive actions. ",
         root.display()
     );
     if tools.get(harness_tools::RUN_SHELL_TOOL).is_some() {
@@ -665,6 +665,7 @@ mod tests {
         assert_eq!(tools.definitions().len(), 9);
         let prompt = coding_prompt(workspace.root(), &tools);
         assert!(prompt.contains("run relevant checks"));
+        assert!(prompt.contains("Read named paths directly"));
         assert!(tools.files().unwrap().requires_read());
         let bytes =
             prompt.len() + harness_agent::budget::tool_definition_chars(&tools.definitions());

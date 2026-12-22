@@ -21,7 +21,7 @@ mod write;
 
 pub use edit::{EditFileArgs, EditFileTool, Replacement};
 pub use find::{workspace_paths, FindFilesArgs, FindFilesTool, OutputMode, SearchArgs, SearchTool};
-pub use read::{ReadFileArgs, ReadFileTool};
+pub use read::{ReadBatch, ReadFileArgs, ReadFileTool};
 pub use state::{FileState, Freshness, PathRule};
 pub use write::{WriteFileArgs, WriteFileTool};
 

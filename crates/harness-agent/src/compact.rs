@@ -67,16 +67,65 @@ pub(crate) fn pending_results(messages: &[ChatMessage]) -> usize {
 }
 
 pub(crate) const REPEATED_READ: &str =
-    "[Read again. Output identical to the earlier read with these arguments.]";
+    "[Read again. Output identical to the earlier read of this file.]";
 
-/// Elide only later copies of large numbered reads. The read itself still
-/// ran, including permission and freshness checks. Rebuild the matches from
-/// the current request so removing the first copy restores the next one.
+fn line_number(line: &str) -> Option<usize> {
+    line.split_once('\t')?.0.trim().parse().ok()
+}
+
+/// Compare actual rendered rows, never just requested offsets. Paging,
+/// outlines and clipped lines may leave holes inside a requested window.
+fn read_delta(previous: &str, text: &str) -> Option<String> {
+    if text.len() < 1024 || previous.len() < 512 {
+        return None;
+    }
+    line_number(text.lines().next()?)?;
+    line_number(previous.lines().next()?)?;
+    if text == previous {
+        return Some(REPEATED_READ.to_owned());
+    }
+    let mut earlier = previous
+        .split_inclusive('\n')
+        .map_while(|line| Some((line_number(line)?, line)))
+        .peekable();
+    let mut result = String::new();
+    let mut omitted = None;
+    for line in text.split_inclusive('\n') {
+        if let Some(n) = line_number(line) {
+            while earlier.peek().is_some_and(|(i, _)| *i < n) {
+                earlier.next();
+            }
+            if earlier.peek() == Some(&(n, line))
+                && !line.contains("[line truncated]")
+                && omitted.is_none_or(|(_, last): (usize, usize)| last.checked_add(1) == Some(n))
+            {
+                omitted.get_or_insert((n, n)).1 = n;
+                earlier.next();
+                continue;
+            }
+        }
+        if let Some((first, last)) = omitted.take() {
+            result.push_str(&format!(
+                "[Lines {first}-{last} unchanged from the earlier read]\n"
+            ));
+        }
+        result.push_str(line);
+    }
+    if let Some((first, last)) = omitted {
+        result.push_str(&format!(
+            "[Lines {first}-{last} unchanged from the earlier read]\n"
+        ));
+    }
+    (result.len() + 256 < text.len()).then_some(result)
+}
+
+/// Only refer to a full copy still in this request. Pruning it or crossing
+/// a user turn automatically refreshes the next copy.
 pub(crate) fn repeated_reads(
     messages: &[ChatMessage],
-) -> impl Iterator<Item = (usize, usize)> + '_ {
+) -> impl Iterator<Item = (usize, String)> + '_ {
     const MAX_DISTANCE: usize = 12;
-    let mut recent = std::collections::VecDeque::<(usize, &str, &str)>::new();
+    let mut recent = std::collections::VecDeque::<(usize, String, &str)>::new();
     paired_tool_results(messages).filter_map(move |(i, call, text)| {
         if call.name != harness_tools::READ_FILE_TOOL {
             return None;
@@ -84,23 +133,19 @@ pub(crate) fn repeated_reads(
         while recent.front().is_some_and(|(j, ..)| i - j > MAX_DISTANCE) {
             recent.pop_front();
         }
-        let args = call.arguments.as_str();
-        if let Some(&(previous, _, original)) = recent.iter().rev().find(|(_, key, _)| *key == args)
-        {
-            if text.len() >= 1024
-                && text == original
-                && text
-                    .split_once('\t')
-                    .is_some_and(|(n, _)| n.trim().parse::<usize>().is_ok())
-                && !messages[previous..i].iter().any(|m| m.role == "user")
-            {
-                // Keep the original index. A chain of references could
-                // otherwise point to a read arbitrarily far in the past.
-                return Some((i, text.len() - REPEATED_READ.len()));
+        #[derive(serde::Deserialize)]
+        struct PathArg {
+            path: String,
+        }
+        let key = serde_json::from_str::<PathArg>(&call.arguments).ok()?.path;
+        if let Some((previous, _, original)) = recent.iter().rev().find(|(_, p, _)| p == &key) {
+            if !messages[*previous..i].iter().any(|m| m.role == "user") {
+                if let Some(delta) = read_delta(original, text) {
+                    return Some((i, delta));
+                }
             }
         }
-        // Even a failed read supersedes the last successful one.
-        recent.push_back((i, args, text));
+        recent.push_back((i, key, text));
         None
     })
 }
@@ -541,6 +586,40 @@ mod tests {
                 },
             }],
         )
+    }
+
+    #[test]
+    fn overlapping_windows_keep_changed_lines_and_continuations() {
+        let window = |first, end| {
+            (first..=end)
+                .map(|i| format!("{i:>6}\tdata on row {i}\n"))
+                .collect::<String>()
+        };
+        let old = window(1, 160);
+        let latest =
+            window(11, 170).replace("row 70\n", "edited\n") + "… [continue with offset=171]\n";
+        let mut messages = vec![
+            read(
+                "r",
+                serde_json::json!({"path":"src/a","offset":1,"limit":160}),
+            ),
+            tool_msg("r", &old),
+            read(
+                "r",
+                serde_json::json!({"path":"src/a","offset":11,"limit":160}),
+            ),
+            tool_msg("r", &latest),
+        ];
+        let (idx, replacement) = repeated_reads(&messages).next().unwrap();
+        assert_eq!(idx, 3);
+        assert!(
+            replacement.contains("edited")
+                && replacement.contains("row 170")
+                && replacement.contains("offset=171")
+        );
+        assert!(!replacement.contains("row 44\n") && !replacement.contains("row 90\n"));
+        messages.insert(2, ChatMessage::user("show me again"));
+        assert!(repeated_reads(&messages).next().is_none());
     }
 
     #[test]

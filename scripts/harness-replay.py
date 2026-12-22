@@ -76,8 +76,40 @@ def verification(binary):
     print("Passed loop stop, first-pass verification, repair escalation and failed recheck")
 
 
+def workloads(binary):
+    file = "records.txt"
+    rows = {file: "".join(f"item_{i:04d}=standard_value_for_this_row\n" for i in range(600))}
+    overlap = [[call("read_file", path=file, offset=n, limit=380)] for n in (1, 41)]
+    _, calls, size = replay(binary, [*overlap, "Done"], seed=rows)
+    latest = calls[-1]["messages"][-1]["content"]
+    assert "item_0419" in latest
+    data = {"overlap_request_bytes": size, "second_result_bytes": len(latest.encode())}
+    code = "parser.py"
+    functions = {code: "".join(f"def fn_{i}():\n    return {i}\n" for i in range(240))}
+    wide = [call("read_file", path=code, offset=1, limit=480)]
+    _, calls, total = replay(binary, [wide, "Done"], seed=functions)
+    data["wide_result_bytes"] = len(calls[-1]["messages"][-1]["content"].encode())
+    data["wide_request_bytes"] = total
+    if any("symbol" in t["function"]["parameters"]["properties"]
+           for t in calls[0]["tools"] if t["function"]["name"] == "read_file"):
+        _, calls, size = replay(binary, [[call("read_file", path=code, symbol="fn_142")], "Done"], seed=functions)
+        narrow = calls[-1]["messages"][-1]["content"]
+        assert "return 142" in narrow and "return 143" not in narrow
+        assert len(narrow.encode()) * 10 < data["wide_result_bytes"]
+        data.update(symbol_result_bytes=len(narrow.encode()), symbol_request_bytes=size)
+    return data
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--binary", default="target/debug/oxen-harness", type=Path)
+    parser.add_argument("--baseline", type=Path)
     args = parser.parse_args()
     verification(args.binary.resolve())
+    current = workloads(args.binary.resolve())
+    print("Current", current)
+    assert current["second_result_bytes"] < 2500
+    if args.baseline:
+        old = workloads(args.baseline.resolve())
+        print("Baseline", old)
+        assert current["overlap_request_bytes"] < old["overlap_request_bytes"]

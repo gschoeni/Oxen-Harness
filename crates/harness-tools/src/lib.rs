@@ -193,6 +193,9 @@ pub struct CallContext {
     /// the same units as the prompt estimator, including for non-ASCII text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page_bytes: Option<usize>,
+    /// In-process only. Never persist file contents in a call context.
+    #[serde(skip)]
+    pub read_batch: Option<fs::ReadBatch>,
 }
 
 impl CallContext {
@@ -207,6 +210,7 @@ impl CallContext {
             turn_seq,
             call_id: Some(call_id.into()),
             page_bytes: None,
+            read_batch: None,
         }
     }
 }
