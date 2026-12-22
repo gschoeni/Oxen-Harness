@@ -1,0 +1,132 @@
+//! The verifier must reject unfinished work even when the agent reports success.
+use super::*;
+
+#[test]
+fn catalog_has_thirty_distinct_tasks_with_real_changes() {
+    let tasks = catalog().unwrap();
+    let names: std::collections::HashSet<_> = tasks.iter().map(|t| &t.id).collect();
+    assert_eq!(names.len(), 30);
+    assert_eq!(names.len(), tasks.len());
+    for task in tasks {
+        assert!(!task.prompt.trim().is_empty());
+        assert!(!task.after.is_empty());
+        for (path, expected) in &task.after {
+            assert_ne!(task.before.get(path), Some(expected), "{}", task.id);
+        }
+    }
+}
+
+#[test]
+fn checker_requires_the_right_files_and_preserves_unrelated_work() {
+    let fixture = Task {
+        id: "unit".into(),
+        prompt: "fix".into(),
+        before: [("src/a".into(), "old".into()), ("b".into(), "keep".into())].into(),
+        after: [
+            ("src/a".into(), "new".into()),
+            ("docs/c".into(), "added".into()),
+        ]
+        .into(),
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    seed(root, &fixture.before).unwrap();
+    assert!(!fixture.passes(root).unwrap());
+    seed(root, &fixture.after).unwrap();
+    assert!(fixture.passes(root).unwrap());
+    std::fs::write(root.join(".hidden"), "oops").unwrap();
+    assert!(!fixture.passes(root).unwrap());
+    std::fs::remove_file(root.join(".hidden")).unwrap();
+    std::fs::write(root.join("b"), "clobbered").unwrap();
+    assert!(!fixture.passes(root).unwrap());
+}
+
+#[test]
+fn repeated_reads_count_once_per_repeat_and_reset_after_a_change() {
+    let mut events = Metrics::default();
+    let read = |args: &str| AgentEvent::ToolStart {
+        call_id: "c".into(),
+        name: "read_file".into(),
+        arguments: args.into(),
+    };
+    events.observe(&read(r#"{"path":"a","offset":1}"#));
+    events.observe(&read(r#"{"offset":1,"path":"a"}"#));
+    events.observe(&read(r#"{"offset":2,"path":"a"}"#));
+    events.observe(&AgentEvent::ToolEnd {
+        call_id: "x".into(),
+        name: "edit_file".into(),
+        result: "tool error: no match".into(),
+    });
+    events.observe(&read(r#"{"path":"a","offset":1}"#));
+    events.observe(&AgentEvent::ToolEnd {
+        call_id: "x".into(),
+        name: "edit_file".into(),
+        result: "edited a".into(),
+    });
+    events.observe(&read(r#"{"path":"a","offset":1}"#));
+    assert_eq!(events.repeated_reads, 2);
+    assert_eq!(events.tool_errors, 1);
+}
+
+#[test]
+fn summary_prices_failed_attempts_and_distinguishes_first_from_always() {
+    let mut totals = Totals::default();
+    totals.add(&[true, true, true], Some(0.12));
+    totals.add(&[false, true, false], Some(0.08));
+    totals.add(&[true, false, true], Some(0.10));
+    let report = totals.report();
+    assert_eq!(report["first_passes"], 2);
+    assert_eq!(report["all_passes"], 1);
+    assert_eq!(report["passed"], 6);
+    assert_eq!(report["attempts"], 9);
+    assert!((report["estimated_usd_per_pass"].as_f64().unwrap() - 0.05).abs() < 1e-9);
+    totals.add(&[false], None);
+    assert!(totals.report()["estimated_usd_per_pass"].is_null());
+    assert!(Totals::default().report()["estimated_usd_per_pass"].is_null());
+}
+
+#[tokio::test]
+async fn a_claim_of_success_needs_an_actual_fix_and_each_trial_starts_clean() {
+    let task = catalog()
+        .unwrap()
+        .into_iter()
+        .find(|t| t.id == "inclusive-bound")
+        .unwrap();
+    let mut server = mockito::Server::new_async().await;
+    let reply = |delta: Value, finish: &str| {
+        let chunk = json!({"choices":[{"index":0, "delta":delta, "finish_reason":finish}]});
+        format!("data: {chunk}\n\ndata: [DONE]\n\n")
+    };
+    let fix = server.mock("POST", "/chat/completions").match_request(|r| {
+        let req: Value = serde_json::from_slice(r.body().unwrap()).unwrap();
+        let names: Vec<_> = req["tools"].as_array().unwrap().iter()
+            .map(|t| t["function"]["name"].as_str().unwrap()).collect();
+        names == ["edit_file","find_files","read_file","retrieve_original","search_files","write_file"]
+            && !req["messages"].to_string().contains("(1..=last)")
+    }).with_header("content-type","text/event-stream")
+      .with_body(reply(json!({"tool_calls":[
+        {"index":0,"id":"r","function":{"name":"read_file","arguments":r#"{"path":"src/range.rs"}"#}},
+        {"index":1,"id":"e","function":{"name":"edit_file","arguments":r#"{"path":"src/range.rs","old_string":"1..last","new_string":"1..=last"}"#}}
+      ]}), "tool_calls")).expect(1).create_async().await;
+    let claim = server
+        .mock("POST", "/chat/completions")
+        .with_header("content-type", "text/event-stream")
+        .with_body(reply(json!({"content":"Fixed and verified."}), "stop"))
+        .expect(2)
+        .create_async()
+        .await;
+    let endpoint = endpoint::Endpoint {
+        client: harness_llm::OxenClient::new(server.url(), "test-key", "test"),
+        model: "test".into(),
+        context_window: Some(8192),
+        local_server: None,
+    };
+    let first = trial(&task, &endpoint, None, None, 1).await.unwrap();
+    assert!(first.passed);
+    assert_eq!(first.metrics.tool_calls, 2);
+    let next = trial(&task, &endpoint, None, None, 2).await.unwrap();
+    assert!(!next.passed);
+    assert_eq!(next.metrics.tool_calls, 0);
+    fix.assert_async().await;
+    claim.assert_async().await;
+}

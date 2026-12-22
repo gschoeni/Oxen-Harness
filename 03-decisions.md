@@ -14,6 +14,14 @@ roster so the prompt cache stays stable. An inferred profile could hide
 tools the task needs. Keep the regular interactive mode, project context,
 permissions, checkpointing and tool preferences intact.
 
+The `editing-v1` suite isolates file editing. Use the same short prompt
+and six fixed file tools across attempts, with a fresh directory and
+in-memory history each time. Keep the answers outside the workspace.
+Checking exact bytes detects collateral edits without executing generated
+code. It also rejects alternative correct solutions, so use these results
+to compare revisions on narrow edits. A model ranking or a broader coding
+claim would require independent functional tests on real projects.
+
 ## Focused reads — 2026-12-21
 
 [Goose Code Mode](https://goose.vcorp.ai/docs/guides/managing-tools/code-mode/)

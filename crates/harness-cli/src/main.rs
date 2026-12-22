@@ -122,6 +122,8 @@ struct Args {
 
 #[derive(Debug, clap::Subcommand)]
 enum TopCommand {
+    /// List built-in editing tasks offline, or run them in isolated temporary workspaces.
+    Eval(commands::eval::EvalArgs),
     /// Save an API key for an Oxen host (default hub.oxen.ai) to the oxen CLI's
     /// auth config, and point the harness at that host. Prompts for the key
     /// when --api-key is left out; keeps an existing key unless --force.
@@ -238,6 +240,7 @@ async fn main() -> Result<()> {
 
     // Subcommands that manage state and exit before the REPL.
     match args.command.take() {
+        Some(TopCommand::Eval(eval)) => return commands::eval::run(&args, eval, &ui).await,
         Some(TopCommand::Models { action }) => return local::run_models(action, &ui).await,
         Some(TopCommand::Media { action }) => {
             return commands::media::handle_cli(action, &ui).await

@@ -51,10 +51,12 @@ unicode-width = "0.1"
 syntect = { version = "5", default-features = false, features = ["default-fancy"] }
 two-face = { version = "0.4", default-features = false, features = ["syntect-fancy"] }
 async-trait = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
+tempfile = "3"
 
 [dev-dependencies]
-tempfile = "3"
+mockito = "1"
 vt100 = "0.15"
 
 [lints]

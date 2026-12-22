@@ -13,6 +13,12 @@ and retained tool preferences. The agent normalizes unambiguous file and
 command aliases before approval, and edit results show a bounded preview
 with old and new line numbers.
 
+`oxen-harness eval` lists 30 editing tasks offline. An explicit `--run`
+grades independent attempts against the full set of expected files and
+reports per-attempt usage plus first-try and consistent success in JSONL.
+The end-to-end test uses a scripted model that claims success both with
+and without a real edit. Only the edited workspace passes.
+
 ## Focused reads and parallel tool results — 2026-12-21
 
 The shared agent can read up to 32 sections of a file in one call and

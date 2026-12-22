@@ -25,6 +25,7 @@ pub(crate) mod agents;
 pub(crate) mod auth;
 pub(crate) mod compression;
 pub(crate) mod config;
+pub(crate) mod eval;
 pub(crate) mod gallery;
 pub(crate) mod location;
 pub(crate) mod media;

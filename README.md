@@ -750,6 +750,31 @@ plain `-p` for web access, media, custom tools, skills or delegation. A
 headless run omits the interactive question tool. The coding selection
 applies to this invocation only.
 
+### Measure editing reliability
+
+Run `oxen-harness eval` to list 30 built-in tasks offline. Start with one
+task before running the full set. **Hosted runs use credits.** With the
+default three attempts, `--run all` starts 90 independent trials.
+
+```sh
+oxen-harness eval --run inclusive-bound --attempts 3
+oxen-harness --model MODEL eval --run all --effort medium > results.jsonl
+```
+
+Every attempt starts with a fresh temporary directory, in-memory history
+and six file tools. There is no shell, no user extension and no execution
+of generated code. The grader checks exact file contents, including
+whitespace, line endings, missing files and unintended edits. This measures
+precise editing on small fixtures. Equivalent rewrites can fail the check.
+
+Keep the model, effort and attempt count fixed when comparing revisions.
+The JSON Lines output records the run settings, each attempt and a summary.
+Compare tasks solved first try (`first_passes`) and every try (`all_passes`).
+Inspect time, tokens, tool errors, repeated reads and compactions per attempt.
+Estimated cost per passing attempt includes spend on failures. Missing
+pricing or no passes gives `null`. A failed check makes the command exit
+nonzero after writing the summary.
+
 ## Extending the agent
 
 Three concepts cover everything the agent can be taught:
