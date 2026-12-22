@@ -136,7 +136,18 @@ impl Agent {
                 }),
             }
         }
-        self.drive_turn(true, on_event).await
+        let reply = self.drive_turn(true, &mut on_event).await?;
+        if learn {
+            let text = match self.assisted(&input, &reply).await {
+                Ok(Some(note)) => Some(format!("{note} · /memories undo")),
+                Ok(None) => None,
+                Err(e) => Some(format!("Memory review skipped ({e})")),
+            };
+            if let Some(text) = text {
+                on_event(&AgentEvent::MemoryNotice { text });
+            }
+        }
+        Ok(reply)
     }
 
     /// Retry a turn whose user message is already recorded but whose model call

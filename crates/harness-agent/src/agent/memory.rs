@@ -15,6 +15,7 @@ const MAX_BYTES: usize = 6000;
 
 #[derive(Default)]
 pub(super) struct WorkingMemory {
+    pub(super) batch: super::assisted::Batch,
     notes: Vec<(i64, String, String)>,
 }
 

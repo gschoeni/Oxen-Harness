@@ -1,7 +1,19 @@
 pub fn memory_sensitive(text: &str) -> bool {
     let text = text.to_ascii_lowercase();
     [
-        "private key-----",
+        "password ",
+        "access token",
+        "api key",
+        "api_key",
+        "secret key",
+        "bearer ",
+        "sk-live-",
+        "sk_live_",
+        "private key",
+        "sk-",
+        "gho_",
+        "xoxp-",
+        "-----begin ",
         "sk-proj-",
         "sk-ant-",
         "ghp_",
@@ -166,6 +178,27 @@ pub(super) fn edit(
 }
 
 impl HistoryStore {
+    pub fn correct_project_memory(
+        &self,
+        root: &str,
+        revision: &str,
+        body: &str,
+    ) -> Result<(), HistoryError> {
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+        let exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM native_memories WHERE revision=? AND owner=?)",
+            params![revision, repository_root(root)],
+            |r| r.get(0),
+        )?;
+        if !exists {
+            return Err(HistoryError::StaleMemory);
+        }
+        edit(&tx, root, revision, body)?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn memory_mode(&self, root: &str) -> Result<MemoryMode, HistoryError> {
         Ok(match self.meta_get_i64(&format!("memory_mode:{root}"))? {
             Some(0) => MemoryMode::Off,

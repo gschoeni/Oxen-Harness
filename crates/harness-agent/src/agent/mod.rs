@@ -11,6 +11,7 @@
 //! - [`compression`] — the reversible outbound compression wiring.
 
 pub mod advice;
+mod assisted;
 mod call;
 mod compaction;
 mod compression;
@@ -1051,11 +1052,23 @@ impl Agent {
         kind: &str,
         max_tokens: Option<usize>,
     ) -> Result<(String, usize), AgentError> {
+        self.one_shot_with_model(&self.config.model, system, user, kind, max_tokens)
+            .await
+    }
+
+    async fn one_shot_with_model(
+        &self,
+        model: &str,
+        system: &str,
+        user: &str,
+        kind: &str,
+        max_tokens: Option<usize>,
+    ) -> Result<(String, usize), AgentError> {
         let messages = vec![
             ChatMessage::system(system.to_string()),
             ChatMessage::user(user.to_string()),
         ];
-        let mut request = ChatRequest::new(&self.config.model, messages)
+        let mut request = ChatRequest::new(model, messages)
             .streaming(true)
             .with_service_tier(self.config.service_tier.clone())
             .with_reasoning_effort(self.config.efforts.side.clone());

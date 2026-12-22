@@ -4,7 +4,7 @@ use super::Agent;
 use crate::AgentError;
 use harness_store::memories::MemoryMode;
 
-fn capture(input: &str, mode: MemoryMode) -> Option<&str> {
+pub(super) fn capture(input: &str, mode: MemoryMode) -> Option<&str> {
     let input = input.trim();
     if mode == MemoryMode::Off || input.len() > 1200 || input.contains(['\n', '\r', '?']) {
         return None;
