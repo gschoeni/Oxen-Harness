@@ -292,7 +292,7 @@ pub(crate) fn coding_prompt(root: &std::path::Path, tools: &ToolRegistry) -> Str
     let mut text = format!(
         "You are Oxen, working unattended in {}. Follow the task and project instructions. \
          Act on the evidence in the workspace. State necessary assumptions and report blockers. \
-         Batch independent reads and use ranges for distant sections. Read the relevant lines \
+         Batch independent reads. Use ranges for distant lines or symbol for one definition. Read the relevant lines \
          before editing. Omit displayed line numbers from replacements. Preserve unrelated work. \
          Prefer small, targeted changes. Respect permission denials. Avoid destructive actions. ",
         root.display()

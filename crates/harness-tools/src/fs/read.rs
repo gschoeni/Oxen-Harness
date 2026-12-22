@@ -55,6 +55,8 @@ pub struct ReadFileArgs {
     pub limit: Option<usize>,
     /// Up to 32 line ranges, e.g. ["2-9","70","92-"]. Replaces offset/limit.
     pub ranges: Option<Vec<String>>,
+    /// Exact, unique definition name instead of line selection.
+    pub symbol: Option<String>,
 }
 
 #[async_trait]
@@ -71,6 +73,13 @@ impl TypedTool for ReadFileTool {
     async fn run(&self, args: ReadFileArgs, call: &CallContext) -> Result<String, ToolError> {
         let path = self.workspace.resolve(&args.path)?;
 
+        if args.symbol.is_some()
+            && (args.ranges.is_some() || args.offset.is_some() || args.limit.is_some())
+        {
+            return Err(ToolError::InvalidArguments(
+                "use symbol without ranges, offset or limit".into(),
+            ));
+        }
         let selection = Selection::parse(&args)?;
         // A picture is shown, not dumped: the result carries an attach marker
         // the agent turns into an image part right after it, so a model that
@@ -85,10 +94,13 @@ impl TypedTool for ReadFileTool {
         let page = call
             .page_bytes
             .map(|n| n.saturating_sub(160).min(MAX_READ_CHARS));
-        let result = tokio::task::spawn_blocking(move || read_text(&file, selection, page))
-            .await
-            .map_err(|e| ToolError::Execution(format!("read {}: {e}", path.display())))?
-            .map_err(|e| ToolError::Execution(format!("read {}: {e}", path.display())))?;
+        let result = tokio::task::spawn_blocking(move || match args.symbol {
+            Some(name) => read_symbol(&file, &name, page),
+            None => read_text(&file, selection, page),
+        })
+        .await
+        .map_err(|e| ToolError::Execution(format!("read {}: {e}", path.display())))?
+        .map_err(|e| ToolError::Execution(format!("read {}: {e}", path.display())))?;
 
         self.state
             .record_parts(&path, result.hash, result.lines, result.seen);
@@ -146,6 +158,27 @@ struct FileRead {
     hash: u64,
     lines: usize,
     seen: Vec<(usize, usize)>,
+}
+
+fn read_symbol(path: &Path, symbol: &str, page: Option<usize>) -> std::io::Result<FileRead> {
+    use std::io::Error;
+    let mut source = String::new();
+    std::fs::File::open(path)?
+        .take(outline::MAX_OUTLINE_BYTES + 1)
+        .read_to_string(&mut source)?;
+    if source.len() as u64 > outline::MAX_OUTLINE_BYTES {
+        return Err(Error::other("symbol lookup exceeds 2 MiB, use line ranges"));
+    }
+    let span = super::symbols::locate(path, &source, symbol).map_err(Error::other)?;
+    read_numbered(
+        source.as_bytes(),
+        Selection {
+            ranges: vec![span],
+            outline: false,
+            sparse: true,
+        },
+        page,
+    )
 }
 
 /// Parse and render on a blocking worker. An outline that isn't worthwhile
@@ -337,6 +370,41 @@ mod tests {
     use crate::fs::testkit::*;
     use crate::fs::PathRule;
     use crate::{ToolError, TypedTool};
+
+    #[tokio::test]
+    async fn symbol_read_only_authorizes_the_matching_definition() {
+        let (_dir, ws) = workspace();
+        write(
+            &ws,
+            "code.rs",
+            "fn before() {}\nfn target() {\n    before();\n}\nfn after() {}\n",
+        )
+        .await;
+        let (read, _, _, state) = gated_tools(&ws);
+        let out = read
+            .invoke(serde_json::json!({"path":"code.rs","symbol":"target"}))
+            .await
+            .unwrap();
+        assert!(out.contains("3\t    before();"), "{out}");
+        assert_eq!(state.seen_ranges(&ws.resolve("code.rs").unwrap()), [(2, 4)]);
+        for args in [
+            serde_json::json!({"path":"code.rs","symbol":"target","limit":2}),
+            serde_json::json!({"path":"code.rs","symbol":"missing"}),
+        ] {
+            assert!(read.invoke(args).await.is_err());
+        }
+        write(
+            &ws,
+            "code.py",
+            "class A:\n def save(self): pass\nclass B:\n def save(self): pass\n",
+        )
+        .await;
+        let err = read
+            .invoke(serde_json::json!({"path":"code.py","symbol":"save"}))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("multiple"), "{err}");
+    }
 
     #[tokio::test]
     async fn sparse_reads_merge_overlaps_and_only_unlock_the_lines_shown() {

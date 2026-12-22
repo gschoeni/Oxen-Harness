@@ -145,10 +145,9 @@ impl TypedTool for SearchTool {
     type Args = SearchArgs;
 
     fn description(&self) -> &str {
-        "Search workspace file contents with a regular expression (ripgrep-style; respects \
-         .gitignore). `output_mode` is `content` (default — `path:line:text`), \
-         `files_with_matches` (just paths), or `count` (per-file match counts). Optionally \
-         restrict with `path` (a subdir or file) and `glob` (a filename filter like `*.rs`)."
+        "Search workspace text by regex, respecting .gitignore. Modes: content (path:line:text), \
+         files_with_matches, count, definitions (named spans) or references (identifier hits, \
+         no scope resolution). Symbol modes cover Rust, Python, Go, JS and TS up to 2 MiB."
     }
 
     async fn run(&self, args: SearchArgs, _call: &CallContext) -> Result<String, ToolError> {
@@ -214,6 +213,8 @@ pub enum OutputMode {
     FilesWithMatches,
     /// `path:count` of matching lines per file.
     Count,
+    Definitions,
+    References,
 }
 
 struct GrepOpts<'a> {
@@ -266,6 +267,10 @@ fn grep_blocking(opts: GrepOpts<'_>) -> Result<Found, ToolError> {
                 continue;
             }
         }
+        let symbols = matches!(opts.mode, OutputMode::Definitions | OutputMode::References);
+        if symbols && super::outline::language_for(path).is_none() {
+            continue;
+        }
         if std::fs::metadata(path).is_ok_and(|m| m.len() > MAX_SEARCH_FILE_BYTES) {
             continue;
         }
@@ -277,6 +282,32 @@ fn grep_blocking(opts: GrepOpts<'_>) -> Result<Found, ToolError> {
         // when the last one shown happens to fill it.
         let full = |out: &Vec<String>| out.len() >= opts.max_results;
         match opts.mode {
+            OutputMode::Definitions | OutputMode::References => {
+                if contents.len() as u64 > super::outline::MAX_OUTLINE_BYTES {
+                    continue;
+                }
+                let definitions = opts.mode == OutputMode::Definitions;
+                super::symbols::visit(path, &contents, definitions, |name, start, end| {
+                    if re.is_match(name) {
+                        if full(out) {
+                            found.capped = true;
+                            return false;
+                        }
+                        let lines = if definitions {
+                            format!("{start}-{end}")
+                        } else {
+                            start.to_string()
+                        };
+                        let name = harness_core::text::ellipsize(name, SEARCH_LINE_CHARS);
+                        out.push(format!("{}:{lines}:{name}", rel.display()));
+                    }
+                    true
+                })
+                .map_err(|e| ToolError::Execution(format!("parsing {}: {e}", rel.display())))?;
+                if found.capped {
+                    return Ok(found);
+                }
+            }
             OutputMode::FilesWithMatches => {
                 if contents.lines().any(|l| re.is_match(l)) {
                     if full(out) {
@@ -367,6 +398,28 @@ mod tests {
     use super::*;
     use crate::fs::testkit::*;
     use crate::TypedTool;
+
+    #[tokio::test]
+    async fn symbol_search_skips_comments_literals_and_partial_identifiers() {
+        let (_dir, ws) = workspace();
+        write(
+            &ws,
+            "f.rs",
+            "fn load() {\n}\n// load\nfn run() { load(); let _ = \"load\"; }\n",
+        )
+        .await;
+        let tool = SearchTool::new(ws);
+        for (mode, line) in [
+            ("definitions", "f.rs:1-2:load"),
+            ("references", "f.rs:4:load"),
+        ] {
+            let result = tool
+                .invoke(serde_json::json!({"pattern":"^load$","output_mode":mode}))
+                .await
+                .unwrap();
+            assert_eq!(result, line);
+        }
+    }
 
     #[tokio::test]
     async fn find_files_matches_glob_recursively() {

@@ -499,6 +499,13 @@ A whole-file overwrite requires seeing every line. If a line exceeds
 the 2,000-character display limit, the guard blocks a whole-file overwrite.
 Use `edit_file` for changes to the other lines.
 
+Use `search_files` with `output_mode: "definitions"` and a regex such as
+`^parse_config$` for declaration spans. Mode `references` finds identifier
+occurrences outside those declaration names, including names in other
+scopes. Both modes cover Rust, Python, Go, JS and TS up to 2 MiB per file.
+Read one unambiguous definition with `read_file` using `path` and `symbol`.
+If several match, use the returned line ranges instead.
+
 Reads, searches, fetches, retrievals and command logs from one reply share
 space in the next prompt. Every file read still runs. If a large numbered
 result exactly repeats a recent read with the same arguments in this turn,

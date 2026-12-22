@@ -262,7 +262,10 @@ impl ReadWindow {
     fn parse(arguments: &str) -> Option<Self> {
         let args: serde_json::Value = serde_json::from_str(arguments).ok()?;
         // A disjoint selection cannot be treated as a contiguous window.
-        if args.get("ranges").is_some_and(|r| !r.is_null()) {
+        if ["ranges", "symbol"]
+            .iter()
+            .any(|key| args.get(key).is_some_and(|r| !r.is_null()))
+        {
             return None;
         }
         let path = args.get("path")?.as_str()?;

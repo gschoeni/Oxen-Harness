@@ -15,6 +15,7 @@ mod find;
 pub mod outline;
 mod read;
 pub mod state;
+mod symbols;
 pub mod syntax;
 mod write;
 
