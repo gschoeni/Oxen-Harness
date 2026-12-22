@@ -16,6 +16,7 @@ const SCAN_LIMIT: usize = 8 * 1024 * 1024;
 pub(super) struct Sources {
     pub claude: PathBuf,
     pub codex: PathBuf,
+    pub folder: Option<super::portable::Folder>,
 }
 
 impl Sources {
@@ -29,6 +30,7 @@ impl Sources {
                 .unwrap_or_else(|| home.join(dir))
         };
         Ok(Self {
+            folder: None,
             claude: config("CLAUDE_CONFIG_DIR", ".claude"),
             codex: config("CODEX_HOME", ".codex"),
         })
@@ -37,7 +39,7 @@ impl Sources {
     pub fn scan(&self, root: &str) -> Inbox {
         let mut out = Inbox::default();
         let mut remaining = SCAN_LIMIT;
-        let slug: String = root
+        let slug: String = super::repository_root(root)
             .chars()
             .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
             .collect();
@@ -85,11 +87,19 @@ impl Sources {
                                 .push(format!("{source} skipped an invalid filename"));
                             continue;
                         };
+                        let identity = match &self.folder {
+                            Some(folder) => format!(
+                                "{}:{filename}",
+                                fingerprint(&folder.path.to_string_lossy())
+                            ),
+                            None => filename.to_owned(),
+                        };
                         add(
                             &mut out,
                             root,
                             source,
                             filename,
+                            &identity,
                             &body.replace("\r\n", "\n"),
                         )?;
                     }
@@ -100,6 +110,14 @@ impl Sources {
             }
             Ok(())
         };
+        if let Some(folder) = &self.folder {
+            let name = folder.source.name();
+            if let Err(e) = read(name, &folder.path, &[]) {
+                out.warnings
+                    .push(format!("Could not scan {name} memories ({e})"));
+            }
+            return out;
+        }
         let claude = read("Claude", &self.claude, &["projects", &slug, "memory"]);
         let codex = read("Codex", &self.codex, &["memories"]);
         for (source, result) in [("Claude", claude), ("Codex", codex)] {
@@ -132,13 +150,31 @@ fn note_text(path: &Path, remaining: &mut usize) -> io::Result<String> {
     Ok(text)
 }
 
-fn add(out: &mut Inbox, root: &str, source: &str, filename: &str, body: &str) -> io::Result<()> {
+fn add(
+    out: &mut Inbox,
+    root: &str,
+    source: &str,
+    filename: &str,
+    identity: &str,
+    body: &str,
+) -> io::Result<()> {
     let mut sections = vec![0];
     if source == "Codex" {
         let marker = if filename == "MEMORY.md" { "# " } else { "## " };
         let mut offset = 0;
+        let mut fence = None;
         for line in body.split_inclusive('\n') {
-            if offset > 0 && line.starts_with(marker) {
+            let trimmed = line.trim_start();
+            for delimiter in ["```", "~~~"] {
+                if trimmed.starts_with(delimiter) {
+                    if fence == Some(delimiter) {
+                        fence = None;
+                    } else if fence.is_none() {
+                        fence = Some(delimiter);
+                    }
+                }
+            }
+            if fence.is_none() && offset > 0 && line.starts_with(marker) {
                 sections.push(offset);
             }
             offset += line.len();
@@ -179,7 +215,7 @@ fn add(out: &mut Inbox, root: &str, source: &str, filename: &str, body: &str) ->
         };
         let ordinal = occurrences.entry(key).or_insert(0usize);
         // Even an unselected filename or section heading can be sensitive.
-        let identity = format!("{root}\0{source}\0{filename}\0{key}\0{ordinal}");
+        let identity = format!("{root}\0{source}\0{identity}\0{key}\0{ordinal}");
         let origin = fingerprint(&identity);
         *ordinal += 1;
         let revision = fingerprint(&format!("{origin}\0{text}"));

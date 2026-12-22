@@ -1,5 +1,7 @@
 //! Local review from onboarding or /memories. The terminal renders plain
 //! text and the store rechecks all selected revisions before committing.
+mod actions;
+pub(crate) use actions::{command, slash, Action};
 mod onboarding;
 mod picker;
 use std::collections::BTreeSet;
@@ -93,6 +95,17 @@ pub(crate) async fn run(
     let inbox = store
         .memory_inbox(root)
         .context("looking for local memories")?;
+    open(store, root, onboarding, agent, inbox, None).await
+}
+
+async fn open(
+    store: &HistoryStore,
+    root: &Path,
+    onboarding: Option<&crate::theme::Ui>,
+    agent: Option<&harness_agent::Agent>,
+    inbox: Inbox,
+    initial: Option<onboarding::Choice>,
+) -> Result<()> {
     for warning in &inbox.warnings {
         eprintln!("{}", safe(warning));
     }
@@ -105,7 +118,7 @@ pub(crate) async fn run(
             choice => Some(choice),
         }
     } else {
-        None
+        initial
     };
     if interactive && (!inbox.available.is_empty() || !inbox.saved.is_empty()) {
         return picker::run(store, root, &inbox, agent, choice).await;
@@ -128,7 +141,6 @@ fn review(
     reader: &mut impl BufRead,
     out: &mut impl Write,
 ) -> Result<()> {
-    let pending = inbox.pending();
     writeln!(
         out,
         "\nProject memories · {}",
@@ -204,7 +216,7 @@ fn review(
                 versions.len()
             )?;
         } else {
-            store.review_memories(root, &versions, &pending, &[])?;
+            store.import_copies(root, &inbox, &versions, &Default::default())?;
             writeln!(out, "{}", import_notice(versions.len()))?;
         }
         return Ok(());

@@ -429,13 +429,7 @@ pub(super) async fn run(
             Action::Commit => match picker.mode {
                 Mode::Review if !picker.selected.is_empty() => {
                     picker.drafts.retain(|id, _| picker.selected.contains(id));
-                    store.review_copies(
-                        root,
-                        &picker.selected,
-                        &inbox.pending(),
-                        &[],
-                        &picker.drafts,
-                    )?;
+                    store.import_copies(root, inbox, &picker.selected, &picker.drafts)?;
                     break Some(super::import_notice(picker.selected.len()));
                 }
                 Mode::Forget => {

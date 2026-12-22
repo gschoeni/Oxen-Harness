@@ -409,11 +409,21 @@ async fn handle_line(
             commands::location::handle_repl(rest, agent, ui, ctx).await?
         }
         Command::Skills => print_skills(ui, ctx.workspace_root),
-        Command::Memories => {
-            if let Err(e) =
-                commands::memories::run(ctx.store, ctx.workspace_root, None, Some(agent)).await
-            {
-                eprintln!("Memory review failed ({e:#})");
+        command @ (Command::Memories(_) | Command::Remember(_)) => {
+            let action = match command {
+                Command::Memories(arg) => commands::memories::slash(arg.as_deref(), false),
+                Command::Remember(arg) => commands::memories::slash(arg.as_deref(), true),
+                _ => None.context("Invalid memory command"),
+            };
+            let result = match action {
+                Ok(action) => {
+                    commands::memories::command(ctx.store, ctx.workspace_root, action, Some(agent))
+                        .await
+                }
+                Err(e) => Err(e),
+            };
+            if let Err(e) = result {
+                eprintln!("Memory action failed ({e:#})");
             }
         }
         Command::Context => print_context(ui, ctx.workspace_root),

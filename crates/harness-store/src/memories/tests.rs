@@ -4,6 +4,7 @@ use std::fs;
 fn fixture() -> (tempfile::TempDir, Sources, HistoryStore) {
     let dir = tempfile::tempdir().unwrap();
     let sources = Sources {
+        folder: None,
         claude: dir.path().join("claude"),
         codex: dir.path().join("codex"),
     };
@@ -337,4 +338,61 @@ fn worktree_sharing_needs_a_matching_git_backlink() {
     )
     .unwrap();
     assert_eq!(repository_root(root), base.join("main").to_str().unwrap());
+}
+
+#[test]
+fn portable_copies_round_trip_both_sources_and_revalidate_before_import() {
+    let (dir, _, store) = fixture();
+    let out = dir.path().join("export");
+    let a = dir.path().canonicalize().unwrap();
+    let root = a.to_str().unwrap();
+    store.remember(root, false, None, "Use pnpm").unwrap();
+    store
+        .remember(root, false, None, "Tests require Redis")
+        .unwrap();
+    store.remember(root, true, None, "Personal only").unwrap();
+    assert_eq!(store.export_memories(&a, &out).unwrap(), 2);
+    assert!(store.export_memories(&a, &out).is_err());
+    for source in [MemorySource::Claude, MemorySource::Codex] {
+        let base = out.join(source.name().to_lowercase());
+        let b = dir.path().join(format!("destination-{}", source.name()));
+        fs::create_dir(&b).unwrap();
+        let scan = || store.import_inbox(&b, source, Some(base.clone())).unwrap();
+        let inbox = scan();
+        assert_eq!(inbox.available.len(), 2);
+        assert!(!inbox
+            .available
+            .iter()
+            .any(|n| n.body.contains("Personal only")));
+        let picked = inbox.sync_revisions();
+        store
+            .import_copies(&b, &inbox, &picked, &HashMap::new())
+            .unwrap();
+        assert!(scan().available.is_empty());
+        let file = base.join(if source == MemorySource::Claude {
+            "0001.md"
+        } else {
+            "MEMORY.md"
+        });
+        let text = fs::read_to_string(&file).unwrap();
+        fs::write(&file, format!("{text}\nFirst change")).unwrap();
+        let preview = scan();
+        assert_eq!(preview.pending().len(), 1);
+        fs::write(file, format!("{text}\nChanged again")).unwrap();
+        assert!(store
+            .import_copies(&b, &preview, &preview.pending(), &HashMap::new())
+            .is_err());
+    }
+}
+#[test]
+fn codex_headings_inside_fenced_examples_do_not_split_a_memory() {
+    let (_dir, sources, store) = fixture();
+    fs::write(
+        sources.codex.join("memories/MEMORY.md"),
+        "# Task Group: build\n```sh\n# A comment\ncargo build\n```\n# Task Group: lint\nRun clippy",
+    )
+    .unwrap();
+    let inbox = store.scan_sources("/repo", &sources).unwrap();
+    assert_eq!(inbox.available.len(), 2);
+    assert!(inbox.available[0].body.contains("# A comment"));
 }

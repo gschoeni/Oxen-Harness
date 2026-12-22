@@ -11,7 +11,9 @@ use crate::{HistoryError, HistoryStore};
 use sources::Sources;
 
 mod native;
+mod portable;
 pub use native::{memory_sensitive, repository_root, MemoryChange, MemoryMode};
+pub use portable::MemorySource;
 mod sources;
 #[cfg(test)]
 mod tests;
@@ -38,6 +40,8 @@ pub struct Inbox {
     pub warnings: Vec<String>,
     pub mode: MemoryMode,
     pub undo: Option<String>,
+    #[serde(skip)]
+    folder: Option<portable::Folder>,
 }
 
 #[derive(Default)]

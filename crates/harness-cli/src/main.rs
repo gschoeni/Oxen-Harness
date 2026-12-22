@@ -132,7 +132,10 @@ struct Args {
 #[derive(Debug, clap::Subcommand)]
 enum TopCommand {
     /// Review Claude and Codex memories for this project without starting a model.
-    Memories,
+    Memories {
+        #[command(subcommand)]
+        action: Option<commands::memories::Action>,
+    },
     /// List built-in editing tasks offline, or run them in isolated temporary workspaces.
     Eval(commands::eval::EvalArgs),
     /// Save an API key for an Oxen host (default hub.oxen.ai) to the oxen CLI's
@@ -251,15 +254,15 @@ async fn main() -> Result<()> {
 
     // Subcommands that manage state and exit before the REPL.
     match args.command.take() {
-        Some(TopCommand::Memories) => {
+        Some(TopCommand::Memories { action }) => {
             let root = match args.workspace {
                 Some(p) => p,
                 None => std::env::current_dir()?,
             };
-            return commands::memories::run(
+            return commands::memories::command(
                 &open_store()?,
                 Workspace::new(root)?.root(),
-                None,
+                action,
                 None,
             )
             .await;

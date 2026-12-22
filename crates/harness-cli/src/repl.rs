@@ -40,7 +40,8 @@ pub enum Command {
     /// List the convention files (AGENTS.md and friends) folded into the
     /// system prompt for this workspace, and what they cost.
     Context,
-    Memories,
+    Memories(Option<String>),
+    Remember(Option<String>),
     /// Stream rules: the raw text after `/rules` (`add`, `on <name>`,
     /// `off <name>`, `rm <name>`, `test <name>`), or `None` to list them.
     Rules(Option<String>),
@@ -182,9 +183,16 @@ pub(crate) const SLASH_COMMANDS: &[SlashSpec] = &[
     },
     SlashSpec {
         name: "/memories",
+        aliases: &["/memory"],
+        description: "review or import · claude | codex | undo | auto | manual | assisted | off",
+        build: Command::Memories,
+        completer: ArgCompleter::None,
+    },
+    SlashSpec {
+        name: "/remember",
         aliases: &[],
-        description: "review, import or forget project memories",
-        build: |_| Command::Memories,
+        description: "save a project note locally · --personal for all projects",
+        build: Command::Remember,
         completer: ArgCompleter::None,
     },
     SlashSpec {
@@ -401,6 +409,22 @@ pub fn parse_command(line: &str) -> Command {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn memory_commands_never_fall_through_to_the_model() {
+        assert_eq!(
+            parse_command("/remember use pnpm"),
+            Command::Remember(Some("use pnpm".into()))
+        );
+        assert_eq!(
+            parse_command("/memory claude"),
+            Command::Memories(Some("claude".into()))
+        );
+        assert_eq!(
+            parse_command("/memories undo"),
+            Command::Memories(Some("undo".into()))
+        );
+    }
+
     #[test]
     fn a_custom_command_expands_to_its_prompt_and_unknown_ones_fall_through() {
         crate::custom_commands::install(vec![harness_runtime::commands::CustomCommand {
