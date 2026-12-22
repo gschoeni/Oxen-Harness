@@ -5,6 +5,14 @@
 
 ---
 
+## Verified headless turns — 2026-12-22
+
+A stopped turn and a failed check must both fail automation. The user
+selects the check before any model edits and it runs in a fresh shell under
+the same permission gate. Recheck once after repair. Only opt into a
+second model with a concrete verifier. Carry over the session and its
+spend so escalation cannot renew the allowance.
+
 ## Usage accounting — 2026-12-22
 
 Normalize reported prompt tokens per request, before adding them to the

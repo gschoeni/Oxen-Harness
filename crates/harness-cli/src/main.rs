@@ -95,6 +95,15 @@ struct Args {
     #[arg(long, requires = "print", conflicts_with_all = ["resume", "continue_last"])]
     coding: bool,
 
+    /// Run this project check after --coding. Use "auto" to detect a known test runner.
+    /// A failed check gets one repair attempt, including bounded diagnostics.
+    #[arg(long, requires = "coding", value_name = "COMMAND")]
+    verify: Option<String>,
+
+    /// Try this less expensive model first. Use --model for repairs if verification fails.
+    #[arg(long, requires = "verify", conflicts_with = "local")]
+    draft_model: Option<String>,
+
     /// Continue your most recent session — transcript, workspace, and model
     /// restored. Handy after a provider outage or lost internet: relaunch with
     /// -c and /retry the turn that died.
@@ -520,7 +529,7 @@ async fn main() -> Result<()> {
         if args.yolo {
             eprintln!("{}", commands::permissions::yolo_notice(&ui, false));
         }
-        let code = commands::print::run(&mut agent, &ui, prompt).await;
+        let code = commands::print::run(&mut agent, &ui, prompt, &args, workspace.root()).await;
         preview::shutdown().await;
         // `exit` runs no destructors: stop the local model now.
         local::release();

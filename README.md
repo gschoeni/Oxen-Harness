@@ -101,7 +101,6 @@ of focused crates:
 | `harness-theme` | Configurable, shareable themes (palette + voice + style): built-ins, TOML/JSON load/save, partial overrides |
 | `harness-oxen` | Version control for config, project data, and shareable traces, via the `oxen` CLI |
 | `harness-agent` | The agent loop, wiring the LLM, tools, and store together |
-| `harness-loop` | Goal-driven, self-verifying loops: gates, journal, stop conditions |
 | `harness-runtime` | Front-end-agnostic runtime services shared by the CLI and desktop app |
 | `harness-cli` | The `oxen-harness` interactive REPL binary |
 
@@ -423,7 +422,7 @@ You may:
   4. Trade your oxen         — /model [name]  (/model roles: summary, smol, study, fallbacks)
   5. Change your colors      — /theme  (select, create, import, export)
   6. Pack the wagon          — /queue add <msg> … then /queue run
-  7. Set the wagon rolling   — /loop run [name]  (work until the gate is green)
+  7. Set the wagon rolling   — --coding --verify auto -p "task"  (work until the gate is green)
   8. Inspect the wagon       — /code-review [branch]  (find → verify → report)
   9. Make camp / End         — /exit  (or Ctrl-D)
 ```
@@ -579,32 +578,25 @@ brief, and `/plan off` just unlatches. The meter reads `plan` while it is on.
 Piped / non-interactive sessions fall back to explicit commands: `/queue add
 <msg>`, `/queue` to list, `/queue edit|up|down|rm <n>`, and `/queue run`.
 
-### Loops (goal → verify → iterate)
+### Verify unattended changes
 
-A prompt hands the agent an instruction. A **loop** hands it a *job*, a way to
-know when the job is done, and a rule for when to give up. Each pass runs
-`DISCOVER → QUESTION → PLAN → EXECUTE → VERIFY → ITERATE`, with a journal fed
-into the next pass (and saved for resuming) and hard stop conditions (an
-iteration cap plus an optional token budget).
-
-The heart of a loop is **VERIFY** — a gate that can actually *fail* the work,
-so the agent makes real progress instead of agreeing with itself on repeat:
-
-- **Command** — a shell command in the workspace; **exit 0 = pass**. The
-  strongest, most objective gate (e.g. `cargo test`).
-- **Rubric** — a separate, strict checker scores the work 1–10 against your
-  criteria and passes only if every score clears a threshold — for when "done"
-  can't be reduced to an exit code.
-
-```bash
-oxen-harness loop run default       # keep working until fmt + clippy + tests are green
-oxen-harness loop run --goal "make every test in crates/parser pass" --max-iterations 6
-oxen-harness loop new               # short interview → saved TOML you can share
+```sh
+oxen-harness --coding --verify 'cargo test --workspace' -p 'Fix the failing parser test'
+oxen-harness --coding --verify auto --draft-model SMALL --model LARGE -p 'Fix the failing test'
 ```
 
-The same commands work inside the REPL as `/loop …`. Loops live as shareable
-TOML under `~/.oxen-harness/loops/`; `default`, `green-tests`, and
-`clean-clippy` ship built in.
+A headless turn exits nonzero on an error, repeated tool loop or exhausted budget.
+With `--verify`, success also requires the specified command to exit zero. The
+check runs at the workspace root, under the shell permission gate, with a
+five-minute timeout. Use this only in trusted projects. The command can run
+project code and bounded failure output goes to the model for one repair.
+A second failure ends the run. A refused or timed-out check ends it immediately.
+
+`auto` picks the first root marker it recognizes in order — Cargo, Go, npm,
+then pytest. For mixed projects pass the command explicitly. With a multi-model
+endpoint, `--draft-model` tries your chosen model first and uses `--model` for
+the repair only. Both calls use the same workspace, transcript and session budget.
+Choose the draft based on measured cost per verified task.
 
 ### Code review (find → verify → report)
 

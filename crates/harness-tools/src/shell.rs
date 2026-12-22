@@ -519,14 +519,14 @@ fn format_streams(code: Option<i32>, stdout: &str, stderr: &str) -> String {
 }
 
 #[cfg(windows)]
-pub(crate) fn shell_command(command: &str) -> tokio::process::Command {
+pub fn shell_command(command: &str) -> tokio::process::Command {
     let mut cmd = tokio::process::Command::new("cmd");
     cmd.arg("/C").arg(command);
     cmd
 }
 
 #[cfg(not(windows))]
-pub(crate) fn shell_command(command: &str) -> tokio::process::Command {
+pub fn shell_command(command: &str) -> tokio::process::Command {
     let mut cmd = tokio::process::Command::new("sh");
     cmd.arg("-c").arg(command);
     cmd

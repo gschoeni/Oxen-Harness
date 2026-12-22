@@ -163,6 +163,72 @@ fn non_empty(result: String) -> String {
 }
 
 impl Agent {
+    /// Run a host-selected check from the project root with a fresh shell.
+    /// A grant to run a different command cannot verify this one.
+    pub async fn verify_command(
+        &self,
+        command: &str,
+    ) -> Result<harness_tools::process::CapturedOutput, ToolError> {
+        use harness_tools::{process, shell, RUN_SHELL_TOOL};
+        let workspace = self
+            .tools
+            .workspace()
+            .ok_or_else(|| ToolError::Execution("verification needs a workspace".into()))?;
+        if self.tools.get(RUN_SHELL_TOOL).is_none() {
+            return Err(ToolError::Execution(
+                "verification requires run_shell".into(),
+            ));
+        }
+        if let Some(tasks) = self.tools.background_tasks() {
+            if tasks.running_count().await > 0 {
+                return Err(ToolError::Execution(
+                    "cannot verify while background commands are running".into(),
+                ));
+            }
+        }
+        let gate = self.permission_gate().ok_or_else(|| {
+            ToolError::Execution("verification requires a permission gate".into())
+        })?;
+        let args = serde_json::json!({"command": command});
+        match self
+            .consult_gate(
+                gate,
+                RUN_SHELL_TOOL,
+                &args,
+                ToolEffect::Mutating,
+                &mut |_| {},
+            )
+            .await
+        {
+            GateVerdict::Proceed => {}
+            GateVerdict::Refused(reason) => {
+                return Err(ToolError::Execution(format!(
+                    "verification refused: {reason}"
+                )))
+            }
+            GateVerdict::ProceedRewritten { .. } => {
+                return Err(ToolError::Execution(
+                    "verification requires the original command".into(),
+                ))
+            }
+        }
+        process::run_bounded(
+            shell::shell_command(command)
+                .current_dir(workspace.root())
+                .stdin(std::process::Stdio::null())
+                .envs(shell::non_interactive_env()),
+            std::time::Duration::from_secs(300),
+            2000,
+        )
+        .await
+        .map_err(|e| {
+            ToolError::Execution(format!(
+                "starting verification in {}: {e}",
+                workspace.root().display()
+            ))
+        })
+    }
+
     /// The scheduling class of a named tool; unknown tools are treated as
     /// exclusive so they get their own (error-producing) wave.
     pub(super) fn concurrency_of(&self, name: &str) -> Concurrency {
