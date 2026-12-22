@@ -618,13 +618,31 @@ fn apply_edits(original: &str, edits: &[Replacement]) -> Result<EditOutcome, Too
                 )))
             }
             1 => {}
-            n if edit.replace_all => {
-                let _ = n;
-            }
+            _ if edit.replace_all => {}
             n => {
+                let mut lines = Vec::new();
+                for &start in &hits {
+                    let line = offsets.partition_point(|&i| i <= start);
+                    if lines.last() != Some(&line) {
+                        lines.push(line);
+                        if lines.len() > 5 {
+                            break;
+                        }
+                    }
+                }
+                let mut locations = lines
+                    .iter()
+                    .take(5)
+                    .map(usize::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                if lines.len() > 5 {
+                    locations.push_str(", …");
+                }
                 return Err(label(format!(
-                    "`old_string` matches {n} times; pass replace_all=true or add more context"
-                )))
+                    "`old_string` matches {n} times on lines {locations}. Read those lines and add \
+                     unique context, or use replace_all=true to change every match."
+                )));
             }
         }
         for at in hits {
@@ -1071,12 +1089,25 @@ mod tests {
     #[tokio::test]
     async fn edit_refuses_ambiguous_match_without_replace_all() {
         let (_dir, ws) = workspace();
-        write(&ws, "f.txt", "x x x").await;
-        let err = EditFileTool::new(ws)
+        let text = "private\nx x\n\nx\nx\nx\nx\nx\nx";
+        write(&ws, "f.txt", text).await;
+        let err = EditFileTool::new(ws.clone())
             .invoke(serde_json::json!({"path": "f.txt", "old_string": "x", "new_string": "y"}))
             .await
             .unwrap_err();
         assert!(matches!(err, ToolError::InvalidArguments(_)));
+        let msg = err.to_string();
+        assert!(
+            msg.contains("8 times") && msg.contains("lines 2, 4, 5, 6, 7, …"),
+            "{msg}"
+        );
+        assert!(!msg.contains("private"));
+        assert_eq!(
+            tokio::fs::read_to_string(ws.resolve("f.txt").unwrap())
+                .await
+                .unwrap(),
+            text
+        );
     }
 
     #[tokio::test]
