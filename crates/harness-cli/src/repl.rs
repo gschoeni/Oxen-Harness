@@ -40,6 +40,7 @@ pub enum Command {
     /// List the convention files (AGENTS.md and friends) folded into the
     /// system prompt for this workspace, and what they cost.
     Context,
+    Memories,
     /// Stream rules: the raw text after `/rules` (`add`, `on <name>`,
     /// `off <name>`, `rm <name>`, `test <name>`), or `None` to list them.
     Rules(Option<String>),
@@ -177,6 +178,13 @@ pub(crate) const SLASH_COMMANDS: &[SlashSpec] = &[
         aliases: &["/skill"],
         description: "list the skills on hand",
         build: |_| Command::Skills,
+        completer: ArgCompleter::None,
+    },
+    SlashSpec {
+        name: "/memories",
+        aliases: &[],
+        description: "review, import or forget project memories",
+        build: |_| Command::Memories,
         completer: ArgCompleter::None,
     },
     SlashSpec {

@@ -29,6 +29,7 @@ pub(crate) mod eval;
 pub(crate) mod gallery;
 pub(crate) mod location;
 pub(crate) mod media;
+pub(crate) mod memories;
 pub(crate) mod model;
 pub(crate) mod oxen;
 pub(crate) mod permissions;

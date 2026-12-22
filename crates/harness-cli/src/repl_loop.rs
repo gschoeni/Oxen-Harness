@@ -409,6 +409,11 @@ async fn handle_line(
             commands::location::handle_repl(rest, agent, ui, ctx).await?
         }
         Command::Skills => print_skills(ui, ctx.workspace_root),
+        Command::Memories => {
+            if let Err(e) = commands::memories::run(ctx.store, ctx.workspace_root, false) {
+                eprintln!("Memory review failed ({e:#})");
+            }
+        }
         Command::Context => print_context(ui, ctx.workspace_root),
         Command::Rules(rest) => {
             commands::rules::handle_repl(rest, agent, ui, ctx.workspace_root).await?

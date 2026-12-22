@@ -131,6 +131,8 @@ struct Args {
 
 #[derive(Debug, clap::Subcommand)]
 enum TopCommand {
+    /// Review Claude and Codex memories for this project without starting a model.
+    Memories,
     /// List built-in editing tasks offline, or run them in isolated temporary workspaces.
     Eval(commands::eval::EvalArgs),
     /// Save an API key for an Oxen host (default hub.oxen.ai) to the oxen CLI's
@@ -249,6 +251,13 @@ async fn main() -> Result<()> {
 
     // Subcommands that manage state and exit before the REPL.
     match args.command.take() {
+        Some(TopCommand::Memories) => {
+            let root = match args.workspace {
+                Some(p) => p,
+                None => std::env::current_dir()?,
+            };
+            return commands::memories::run(&open_store()?, Workspace::new(root)?.root(), false);
+        }
         Some(TopCommand::Eval(eval)) => return commands::eval::run(&args, eval, &ui).await,
         Some(TopCommand::Models { action }) => return local::run_models(action, &ui).await,
         Some(TopCommand::Media { action }) => {
@@ -380,6 +389,11 @@ async fn main() -> Result<()> {
         context_window,
         local_server,
     } = resolve_endpoint(&args, resume_meta.as_ref(), interactive, &ui).await;
+    if interactive && args.resume.is_none() {
+        if let Err(error) = commands::memories::run(&store, workspace.root(), true) {
+            eprintln!("Memory onboarding unavailable ({error:#}). Try /memories again.");
+        }
+    }
     // A local session records itself as one, so a resume (here or in the
     // desktop) starts the local server instead of asking the hub.
     let session_mode = if local_server.is_some() {
