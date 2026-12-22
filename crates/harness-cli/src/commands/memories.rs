@@ -49,6 +49,11 @@ fn confirm(reader: &mut impl BufRead, out: &mut impl Write, verb: &str) -> Resul
     ))
 }
 
+fn import_notice(count: usize) -> String {
+    let noun = if count == 1 { "memory" } else { "memories" };
+    format!("Imported {count} project {noun}.")
+}
+
 fn list(out: &mut impl Write, notes: &[Note], label: &str) -> Result<()> {
     if notes.is_empty() {
         return Ok(());
@@ -200,11 +205,7 @@ fn review(
             )?;
         } else {
             store.review_memories(root, &versions, &pending, &[])?;
-            writeln!(
-                out,
-                "Imported {}. Review remaining notes with /memories.",
-                versions.len()
-            )?;
+            writeln!(out, "{}", import_notice(versions.len()))?;
         }
         return Ok(());
     }
@@ -213,6 +214,12 @@ fn review(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn import_confirmation_names_the_saved_memories() {
+        assert_eq!(import_notice(1), "Imported 1 project memory.");
+        assert_eq!(import_notice(3), "Imported 3 project memories.");
+    }
 
     #[test]
     fn numbers_are_one_based_and_a_range_cannot_silently_select_everything() {

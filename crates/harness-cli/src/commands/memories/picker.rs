@@ -436,10 +436,7 @@ pub(super) async fn run(
                         &[],
                         &picker.drafts,
                     )?;
-                    break Some(format!(
-                        "Imported {}. Review saved copies with /memories.",
-                        picker.selected.len()
-                    ));
+                    break Some(super::import_notice(picker.selected.len()));
                 }
                 Mode::Forget => {
                     if let Some(n) = current {
