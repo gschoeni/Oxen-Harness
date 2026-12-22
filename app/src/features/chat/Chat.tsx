@@ -1,3 +1,4 @@
+import { MemoryNotice } from "../settings/MemoriesPage";
 import { useEffect, useRef, useState, type DragEvent } from "react";
 import { ArrowDown, FileCode2, FileText, SearchCode } from "lucide-react";
 import { fsReadFile, pickAttachments, stageDroppedFile } from "../../lib/ipc";
@@ -230,6 +231,7 @@ export function Chat() {
         <div className="messages" ref={scrollRef} onScroll={onScroll} onWheel={onWheel}>
           {!started ? (
             <div className="chat-empty" ref={contentRef}>
+              <MemoryNotice />
               <Hero examples={EXAMPLES} busy={running} onPick={submit} />
               {items.map((it) => (
                 <ThreadItem key={it.id} item={it} />

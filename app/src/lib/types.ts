@@ -776,6 +776,7 @@ export type SettingsPage =
   | "preview"
   | "media"
   | "code-review"
+  | "memories"
   | "compression"
   | "usage"
   | "appearance"

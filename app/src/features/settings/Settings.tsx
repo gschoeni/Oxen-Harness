@@ -1,6 +1,7 @@
 import {
   ArrowUpCircle,
   ArrowLeft,
+  BookOpen,
   Check,
   Cloud,
   Cpu,
@@ -39,6 +40,7 @@ import { PermissionsPage } from "./PermissionsPage";
 import { PreviewPage } from "./PreviewPage";
 import { MediaPage } from "./MediaPage";
 import { ProjectRepositorySection } from "./ProjectRepositorySection";
+import { MemoriesPage } from "./MemoriesPage";
 import { CompressionPage } from "./CompressionPage";
 import { UsagePage } from "./UsagePage";
 import { LogsPage } from "../logs/LogsPage";
@@ -63,6 +65,7 @@ const NAV: {
   { page: "local-models", icon: <Cpu size={18} />, label: "Local models", blurb: "Download & run on-device" },
   { page: "tools", icon: <Wrench size={18} />, label: "Tools", blurb: "What it can do", group: "Teaching the agent" },
   { page: "skills", icon: <GraduationCap size={18} />, label: "Skills", blurb: "What it knows how to do" },
+  { page: "memories", icon: <BookOpen size={18} />, label: "Memories", blurb: "Project notes from Claude & Codex" },
   { page: "rules", icon: <Radar size={18} />, label: "Rules", blurb: "What it must not do" },
   { page: "permissions", icon: <ShieldCheck size={18} />, label: "Permissions", blurb: "When it asks you first", group: "How it works" },
   { page: "preview", icon: <Globe size={18} />, label: "Preview", blurb: "Live app preview & dev servers" },
@@ -82,6 +85,7 @@ const TITLE: Record<SettingsPage, string> = {
   tools: "Tools",
   permissions: "Permissions",
   skills: "Skills",
+  memories: "Memories",
   rules: "Rules",
   preview: "Preview",
   media: "Media",
@@ -179,6 +183,7 @@ export function Settings() {
             {page === "tools" && <ToolsPage />}
             {page === "permissions" && <PermissionsPage />}
             {page === "skills" && <SkillsPage />}
+            {page === "memories" && <MemoriesPage />}
             {page === "rules" && <RulesPage />}
             {page === "preview" && <PreviewPage />}
             {page === "media" && <MediaPage />}

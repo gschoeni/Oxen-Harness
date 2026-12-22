@@ -165,6 +165,22 @@ export const removeCustomTool = (name: string) => invoke<void>("remove_custom_to
 
 // ---- skills (reusable SKILL.md instructions the model loads on demand) ------
 
+export type MemoryTarget = { workspace: string; session: string | null };
+export type ProjectNote = {
+  revision: string;
+  source: string;
+  title: string;
+  body: string;
+  update: boolean;
+  dismissed: boolean;
+};
+export type MemoryInbox = { available: ProjectNote[]; saved: ProjectNote[]; warnings: string[] };
+
+export const memoryInbox = (target: MemoryTarget, preview: boolean) =>
+  invoke<MemoryInbox>("memory_inbox", { target, preview });
+export const reviewMemories = (target: MemoryTarget, selected: string[], seen: string[], forget: string[]) =>
+  invoke<void>("review_memories", { target, selected, seen, forget });
+
 /** Every skill visible from the active project, for the Skills page. */
 export const listSkills = () => invoke<SkillInfo[]>("list_skills");
 /** Start a new, empty draft skill; fails if one by that name already exists. */

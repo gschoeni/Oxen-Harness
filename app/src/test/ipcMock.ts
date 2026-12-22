@@ -252,6 +252,8 @@ export const loadFeatureFlags = vi.fn(async () => ({
   advanced_settings: false,
 }));
 export const saveUiState = vi.fn(async (_state: Record<string, unknown>) => {});
+export const memoryInbox = vi.fn<typeof import("../lib/ipc").memoryInbox>().mockResolvedValue({ available: [], saved: [], warnings: [] });
+export const reviewMemories = vi.fn<typeof import("../lib/ipc").reviewMemories>();
 export const sessionInfo = vi.fn(async () => sampleSession);
 export const listSessions = vi.fn(async () => []);
 export const listAgents = vi.fn(async (): Promise<AgentSummary[]> => []);
@@ -699,6 +701,8 @@ export function resetIpc() {
   applyAgentPatch.mockReset().mockResolvedValue(undefined);
   followUpAgent.mockReset().mockResolvedValue("done");
   for (const k of Object.keys(handlers)) delete handlers[k];
+  memoryInbox.mockReset().mockResolvedValue({ available: [], saved: [], warnings: [] });
+  reviewMemories.mockReset().mockResolvedValue(undefined);
   sessionInfo.mockReset().mockResolvedValue(sampleSession);
   listSessions.mockReset().mockResolvedValue([]);
   listAgents.mockReset().mockResolvedValue([]);
