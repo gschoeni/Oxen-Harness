@@ -17,6 +17,24 @@ fn catalog_has_thirty_distinct_tasks_with_real_changes() {
 }
 
 #[test]
+fn distant_settings_exercise_the_sparse_read_path() {
+    let task = catalog()
+        .unwrap()
+        .into_iter()
+        .find(|task| task.id == "sparse-table")
+        .unwrap();
+    let before = &task.before["settings.txt"];
+    let after = &task.after["settings.txt"];
+    assert_eq!(before.lines().count(), 1_000);
+    let changed: Vec<_> = before
+        .lines()
+        .zip(after.lines())
+        .filter_map(|(a, b)| (a != b).then_some(b))
+        .collect();
+    assert_eq!(changed, ["k12=on", "k413=on", "k992=on"]);
+}
+
+#[test]
 fn checker_requires_the_right_files_and_preserves_unrelated_work() {
     let fixture = Task {
         id: "unit".into(),
@@ -77,6 +95,7 @@ fn summary_prices_failed_attempts_and_distinguishes_first_from_always() {
     let report = totals.report();
     assert_eq!(report["first_passes"], 2);
     assert_eq!(report["all_passes"], 1);
+    assert_eq!(report["any_passes"], 3);
     assert_eq!(report["passed"], 6);
     assert_eq!(report["attempts"], 9);
     assert!((report["estimated_usd_per_pass"].as_f64().unwrap() - 0.05).abs() < 1e-9);
@@ -97,17 +116,42 @@ async fn a_claim_of_success_needs_an_actual_fix_and_each_trial_starts_clean() {
         let chunk = json!({"choices":[{"index":0, "delta":delta, "finish_reason":finish}]});
         format!("data: {chunk}\n\ndata: [DONE]\n\n")
     };
-    let fix = server.mock("POST", "/chat/completions").match_request(|r| {
-        let req: Value = serde_json::from_slice(r.body().unwrap()).unwrap();
-        let names: Vec<_> = req["tools"].as_array().unwrap().iter()
-            .map(|t| t["function"]["name"].as_str().unwrap()).collect();
-        names == ["edit_file","find_files","read_file","retrieve_original","search_files","write_file"]
-            && !req["messages"].to_string().contains("(1..=last)")
-    }).with_header("content-type","text/event-stream")
-      .with_body(reply(json!({"tool_calls":[
-        {"index":0,"id":"r","function":{"name":"read_file","arguments":r#"{"path":"src/range.rs"}"#}},
-        {"index":1,"id":"e","function":{"name":"edit_file","arguments":r#"{"path":"src/range.rs","old_string":"1..last","new_string":"1..=last"}"#}}
-      ]}), "tool_calls")).expect(1).create_async().await;
+    let calls = json!({"tool_calls": [
+        {"index": 0, "id": "r", "function": {
+            "name": "read_file",
+            "arguments": r#"{"path":"src/range.rs"}"#
+        }},
+        {"index": 1, "id": "e", "function": {
+            "name": "edit_file",
+            "arguments": r#"{"path":"src/range.rs","old_string":"1..last","new_string":"1..=last"}"#
+        }}
+    ]});
+    let fix = server
+        .mock("POST", "/chat/completions")
+        .match_request(|r| {
+            let req: Value = serde_json::from_slice(r.body().unwrap()).unwrap();
+            let names: Vec<_> = req["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t["function"]["name"].as_str().unwrap())
+                .collect();
+            names
+                == [
+                    "edit_file",
+                    "find_files",
+                    "read_file",
+                    "retrieve_original",
+                    "search_files",
+                    "write_file",
+                ]
+                && !req["messages"].to_string().contains("(1..=last)")
+        })
+        .with_header("content-type", "text/event-stream")
+        .with_body(reply(calls, "tool_calls"))
+        .expect(1)
+        .create_async()
+        .await;
     let claim = server
         .mock("POST", "/chat/completions")
         .with_header("content-type", "text/event-stream")
@@ -124,6 +168,8 @@ async fn a_claim_of_success_needs_an_actual_fix_and_each_trial_starts_clean() {
     let first = trial(&task, &endpoint, None, None, 1).await.unwrap();
     assert!(first.passed);
     assert_eq!(first.metrics.tool_calls, 2);
+    assert_eq!(first.metrics.tool_sequence, ["read_file", "edit_file"]);
+    assert_eq!(first.stop, "completed");
     let next = trial(&task, &endpoint, None, None, 2).await.unwrap();
     assert!(!next.passed);
     assert_eq!(next.metrics.tool_calls, 0);

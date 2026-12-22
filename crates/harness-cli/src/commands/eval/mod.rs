@@ -9,10 +9,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, ensure, Context, Result};
-use harness_agent::{Agent, AgentConfig, AgentEvent, RoundBudget, SessionBudget};
+use harness_agent::{Agent, AgentConfig, AgentEvent, RoundBudget, SessionBudget, TurnStop};
 use harness_local::source::ModelPricing;
 use harness_store::{HistoryStore, SessionMeta};
-use harness_tools::{ToolRegistry, Workspace};
+use harness_tools::Workspace;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -45,13 +45,31 @@ struct Task {
 }
 
 fn catalog() -> Result<Vec<Task>> {
-    include_str!("tasks.jsonl")
+    let mut tasks = include_str!("tasks.jsonl")
         .lines()
         .enumerate()
         .map(|(i, line)| {
             serde_json::from_str(line).with_context(|| format!("reading eval task {}", i + 1))
         })
-        .collect()
+        .collect::<Result<Vec<Task>>>()?;
+    // Generate the long file here so the reviewed fixture stays small.
+    let table = |changed: &[usize]| {
+        let text = (1..=1000)
+            .map(|i| {
+                let value = if changed.contains(&i) { "on" } else { "off" };
+                format!("k{i}={value}\n")
+            })
+            .collect();
+        [("settings.txt".into(), text)].into()
+    };
+    tasks.push(Task {
+        id: "sparse-table".into(),
+        prompt: "In settings.txt change k12, k413 and k992 to on. Keep all other keys untouched."
+            .into(),
+        before: table(&[]),
+        after: table(&[12, 413, 992]),
+    });
+    Ok(tasks)
 }
 
 fn seed(root: &Path, files: &Files) -> Result<()> {
@@ -107,6 +125,7 @@ impl Task {
 #[derive(Default, Serialize)]
 struct Metrics {
     tool_calls: usize,
+    tool_sequence: Vec<String>,
     tool_errors: usize,
     repeated_reads: usize,
     compactions: usize,
@@ -121,6 +140,7 @@ impl Metrics {
                 name, arguments, ..
             } => {
                 self.tool_calls += 1;
+                self.tool_sequence.push(name.clone());
                 if name == harness_tools::READ_FILE_TOOL {
                     if let Ok(mut args) = serde_json::from_str::<Value>(arguments) {
                         args.sort_all_objects();
@@ -151,6 +171,7 @@ struct Trial<'a> {
     task: &'a str,
     attempt: u8,
     passed: bool,
+    stop: &'static str,
     elapsed_ms: u128,
     rounds: u32,
     prompt_tokens: usize,
@@ -174,17 +195,11 @@ async fn trial<'a>(
     let workspace = Workspace::new(dir.path())?;
     // Fixed built-ins only. No user extensions, real shell, external
     // services or execution of the model's generated code.
-    let tools = ToolRegistry::default_for_workspace(workspace.clone()).only(&[
-        harness_tools::READ_FILE_TOOL,
-        harness_tools::EDIT_FILE_TOOL,
-        harness_tools::WRITE_FILE_TOOL,
-        harness_tools::FIND_FILES_TOOL,
-        harness_tools::SEARCH_FILES_TOOL,
-        harness_tools::RETRIEVE_ORIGINAL_TOOL,
-    ]);
+    let tools = endpoint::editing_tools(&workspace, false);
     let config = AgentConfig {
         model: endpoint.model.clone(),
-        system_prompt: Some(endpoint::coding_prompt(&workspace, &tools)),
+        // The random temp directory would invalidate the cache every trial.
+        system_prompt: Some(endpoint::coding_prompt(Path::new("."), &tools)),
         context_window: endpoint.context_window,
         max_output_tokens: Some(2048),
         reasoning_effort: effort.map(str::to_owned),
@@ -201,18 +216,34 @@ async fn trial<'a>(
         ..Default::default()
     })?;
     let mut agent = Agent::new(endpoint.client.clone(), tools, history, session, config)?;
-    let prompt = format!("{} Change only the requested files. Preserve all other bytes including whitespace and line endings. New text files end in a single newline. Do not create extra files.", task.prompt);
+    let prompt = format!(
+        "{} Change only the requested files. Preserve all other bytes including whitespace \
+         and line endings. New text files end in a single newline. Do not create extra files.",
+        task.prompt
+    );
     let mut metrics = Metrics::default();
     let start = Instant::now();
-    tokio::time::timeout(
+    let result = tokio::time::timeout(
         Duration::from_secs(180),
         agent.run_turn(prompt, |e| metrics.observe(e)),
     )
-    .await
-    .context("trial exceeded 180 seconds")??;
-    let passed = task.passes(dir.path())?;
+    .await;
+    let timed_out = result.is_err();
+    let stop = match result {
+        Err(_) => "timeout",
+        Ok(turn) => {
+            turn?;
+            match agent.turn_stop() {
+                None => "completed",
+                Some(TurnStop::RoundBudget(_)) => "round_budget",
+                Some(TurnStop::SessionBudget | TurnStop::TreeBudget) => "token_budget",
+            }
+        }
+    };
+    let passed = !timed_out && task.passes(dir.path())?;
     let elapsed_ms = start.elapsed().as_millis();
-    let estimated_usd = rate.map(|r| {
+    // A cancelled stream can be missing billed tokens.
+    let estimated_usd = rate.filter(|_| !timed_out).map(|r| {
         r.cost_of_call(
             agent.prompt_tokens_used(),
             agent.cached_prompt_tokens_used(),
@@ -224,6 +255,7 @@ async fn trial<'a>(
         task: &task.id,
         attempt,
         passed,
+        stop,
         elapsed_ms,
         rounds: agent.rounds_last_turn(),
         prompt_tokens: agent.prompt_tokens_used(),
@@ -239,6 +271,7 @@ async fn trial<'a>(
 struct Totals {
     tasks: usize,
     first_passes: usize,
+    any_passes: usize,
     all_passes: usize,
     passed: usize,
     attempts: usize,
@@ -250,6 +283,7 @@ impl Totals {
     fn add(&mut self, passed: &[bool], cost: Option<f64>) {
         self.tasks += 1;
         self.first_passes += usize::from(passed.first() == Some(&true));
+        self.any_passes += usize::from(passed.contains(&true));
         self.all_passes += usize::from(!passed.is_empty() && passed.iter().all(|p| *p));
         self.passed += passed.iter().filter(|p| **p).count();
         self.attempts += passed.len();
@@ -262,10 +296,14 @@ impl Totals {
     fn report(&self) -> Value {
         let cost = (!self.missing_cost).then_some(self.cost);
         json!({
-            "tasks":self.tasks, "attempts":self.attempts,"passed":self.passed,
-            "first_passes":self.first_passes, "all_passes":self.all_passes,
+            "tasks": self.tasks,
+            "attempts": self.attempts,
+            "passed": self.passed,
+            "first_passes": self.first_passes,
+            "any_passes": self.any_passes,
+            "all_passes": self.all_passes,
             "estimated_usd": cost,
-            "estimated_usd_per_pass":cost.filter(|_| self.passed > 0).map(|n| n / self.passed as f64),
+            "estimated_usd_per_pass": cost.filter(|_| self.passed > 0).map(|n| n / self.passed as f64),
         })
     }
 }
@@ -288,12 +326,22 @@ pub(crate) async fn run(args: &Args, eval: EvalArgs, ui: &Ui) -> Result<()> {
         "unknown task {selection}. Run oxen-harness eval to list task IDs."
     );
     let endpoint = endpoint::resolve_endpoint(args, None, false, ui).await;
-    let rate = harness_local::rates::load().get(&endpoint.model).copied();
+    let rate = if endpoint.local_server.is_some() {
+        None
+    } else {
+        harness_local::rates::load().get(&endpoint.model).copied()
+    };
     writeln!(
         out,
         "{}",
-        json!({"suite":"editing-v1", "model":endpoint.model, "requested_effort":eval.effort,
-         "tasks":selected.len(), "attempts_per_task":eval.attempts,"rates":rate})
+        json!({
+            "suite": "editing-v1",
+            "model": endpoint.model,
+            "requested_effort": eval.effort,
+            "tasks": selected.len(),
+            "attempts_per_task": eval.attempts,
+            "rates": rate
+        })
     )?;
     let mut totals = Totals::default();
     for task in selected {

@@ -19,6 +19,12 @@ reports per-attempt usage plus first-try and consistent success in JSONL.
 The end-to-end test uses a scripted model that claims success both with
 and without a real edit. Only the edited workspace passes.
 
+An offline CLI probe with an empty workspace and the same prompt measured
+10,742 estimated initial tokens for `-p` and 2,269 for `--coding -p`.
+This measures initial request size. The scripted verifier smoke test
+accepted all 30 known answers and rejected one deliberately missing edit.
+These are harness checks, with no model quality score attached.
+
 ## Focused reads and parallel tool results — 2026-12-21
 
 The shared agent can read up to 32 sections of a file in one call and

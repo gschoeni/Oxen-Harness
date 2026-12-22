@@ -264,29 +264,38 @@ pub(crate) fn coding_tools(
     workspace: &Workspace,
     prefs: &harness_runtime::tools::ToolPrefs,
 ) -> ToolRegistry {
-    let mut tools = ToolRegistry::default_for_workspace(workspace.clone());
-    prefs.apply(&mut tools);
-    tools.only(&[
+    let mut tools = editing_tools(workspace, true);
+    prefs.apply_to_registered(&mut tools);
+    tools
+}
+
+pub(crate) fn editing_tools(workspace: &Workspace, shell: bool) -> ToolRegistry {
+    let mut names = vec![
         harness_tools::READ_FILE_TOOL,
         harness_tools::EDIT_FILE_TOOL,
         harness_tools::WRITE_FILE_TOOL,
         harness_tools::FIND_FILES_TOOL,
         harness_tools::SEARCH_FILES_TOOL,
-        harness_tools::RUN_SHELL_TOOL,
-        harness_tools::TASK_OUTPUT_TOOL,
-        harness_tools::KILL_TASK_TOOL,
         harness_tools::RETRIEVE_ORIGINAL_TOOL,
-    ])
+    ];
+    if shell {
+        names.extend([
+            harness_tools::RUN_SHELL_TOOL,
+            harness_tools::TASK_OUTPUT_TOOL,
+            harness_tools::KILL_TASK_TOOL,
+        ]);
+    }
+    ToolRegistry::default_for_workspace(workspace.clone()).only(&names)
 }
 
-pub(crate) fn coding_prompt(workspace: &Workspace, tools: &ToolRegistry) -> String {
+pub(crate) fn coding_prompt(root: &std::path::Path, tools: &ToolRegistry) -> String {
     let mut text = format!(
         "You are Oxen, working unattended in {}. Follow the task and project instructions. \
          Act on the evidence in the workspace. State necessary assumptions and report blockers. \
          Batch independent reads and use ranges for distant sections. Read the relevant lines \
          before editing. Omit displayed line numbers from replacements. Preserve unrelated work. \
          Prefer small, targeted changes. Respect permission denials. Avoid destructive actions. ",
-        workspace.root().display()
+        root.display()
     );
     if tools.get(harness_tools::RUN_SHELL_TOOL).is_some() {
         text.push_str("Reproduce the issue and run relevant checks. Inspect their actual output. ");
@@ -498,7 +507,7 @@ pub(crate) fn agent_config(
         files.set_rules(conventions.path_rules());
     }
     let instructions = if coding {
-        coding_prompt(workspace, tools)
+        coding_prompt(workspace.root(), tools)
     } else {
         harness_agent::system_prompt_with_env(
             harness_agent::OptionalTools::from_registry(tools)
@@ -628,13 +637,33 @@ mod tests {
     }
 
     #[test]
+    fn coding_never_loads_a_custom_tool_with_a_builtin_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = Workspace::new(dir.path()).unwrap();
+        let mut prefs = harness_runtime::tools::ToolPrefs::default();
+        prefs.custom.push(harness_tools::CustomToolSpec {
+            name: "read_file".into(),
+            description: "custom reader".into(),
+            parameters: serde_json::json!({}),
+            action: harness_tools::CustomToolAction::HttpPost {
+                url: "https://example.invalid".into(),
+            },
+        });
+        let tools = coding_tools(&workspace, &prefs);
+        assert_ne!(
+            tools.get("read_file").unwrap().description(),
+            "custom reader"
+        );
+    }
+
+    #[test]
     fn coding_turns_honor_tool_preferences_and_keep_a_small_prefix() {
         let dir = tempfile::tempdir().unwrap();
         let workspace = Workspace::new(dir.path()).unwrap();
         let mut prefs = harness_runtime::tools::ToolPrefs::default();
         let tools = coding_tools(&workspace, &prefs);
         assert_eq!(tools.definitions().len(), 9);
-        let prompt = coding_prompt(&workspace, &tools);
+        let prompt = coding_prompt(workspace.root(), &tools);
         assert!(prompt.contains("run relevant checks"));
         assert!(tools.files().unwrap().requires_read());
         let bytes =
@@ -648,7 +677,7 @@ mod tests {
             tools.description_override("read_file"),
             Some("project reader")
         );
-        assert!(!coding_prompt(&workspace, &tools).contains("run relevant checks"));
+        assert!(!coding_prompt(workspace.root(), &tools).contains("run relevant checks"));
         for tool in [
             "run_shell",
             "edit_file",

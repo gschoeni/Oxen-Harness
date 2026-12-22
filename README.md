@@ -769,11 +769,17 @@ precise editing on small fixtures. Equivalent rewrites can fail the check.
 
 Keep the model, effort and attempt count fixed when comparing revisions.
 The JSON Lines output records the run settings, each attempt and a summary.
-Compare tasks solved first try (`first_passes`) and every try (`all_passes`).
-Inspect time, tokens, tool errors, repeated reads and compactions per attempt.
-Estimated cost per passing attempt includes spend on failures. Missing
-pricing or no passes gives `null`. A failed check makes the command exit
-nonzero after writing the summary.
+Compare tasks solved first try (`first_passes`), at least once (`any_passes`)
+and every try (`all_passes`). Inspect time, tokens, tool sequence, errors,
+repeated reads, compactions and stop reason per attempt. Attempts have a
+12-round limit, a 60,000-token budget and a 180-second timeout. A timeout
+counts as a failure. A failed check makes the command exit nonzero after
+writing the summary.
+
+Estimated cost per passing attempt uses cached model rates and includes
+spend on failures. The estimate is `null` for local models, missing rates,
+incomplete usage after a timeout or zero passes. Check the rates in the
+first row when comparing results across hosts.
 
 ## Extending the agent
 

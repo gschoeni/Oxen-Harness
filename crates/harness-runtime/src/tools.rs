@@ -141,6 +141,11 @@ impl ToolPrefs {
         for spec in &self.custom {
             registry.register_custom(spec.clone());
         }
+        self.apply_to_registered(registry);
+    }
+
+    /// Honor disabled tools and descriptions without registering extensions.
+    pub fn apply_to_registered(&self, registry: &mut ToolRegistry) {
         for name in &self.disabled {
             registry.remove(name);
         }
