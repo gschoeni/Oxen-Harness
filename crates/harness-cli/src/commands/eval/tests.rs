@@ -123,19 +123,107 @@ fn trial_usage_includes_compaction_and_refuses_to_guess_a_missing_tier_rate() {
 #[test]
 fn summary_prices_failed_attempts_and_distinguishes_first_from_always() {
     let mut totals = Totals::default();
-    totals.add(&[true, true, true], Some(0.12));
-    totals.add(&[false, true, false], Some(0.08));
-    totals.add(&[true, false, true], Some(0.10));
+    let attempt = |passed, stop, cost| Trial {
+        task: "fixture",
+        attempt: 1,
+        passed,
+        stop,
+        elapsed_ms: 10,
+        rounds: 2,
+        usage: TrialUsage {
+            prompt_tokens: 100,
+            completion_tokens: 10,
+            cached_tokens: 90,
+            cache_write_tokens: 0,
+            estimated_usd: cost,
+        },
+        metrics: Metrics::default(),
+    };
+    let ok = || attempt(true, "completed", Some(0.04));
+    let fail = || attempt(false, "completed", Some(0.02));
+    totals.add(&[ok(), ok(), ok()]);
+    totals.add(&[fail(), ok(), fail()]);
+    totals.add(&[ok(), fail(), attempt(true, "token_budget", Some(0.04))]);
     let report = totals.report();
     assert_eq!(report["first_passes"], 2);
     assert_eq!(report["all_passes"], 1);
     assert_eq!(report["any_passes"], 3);
     assert_eq!(report["passed"], 6);
     assert_eq!(report["attempts"], 9);
+    assert_eq!(report["completed_passes"], 5);
+    assert_eq!(report["stops"]["token_budget"], 1);
+    assert_eq!(report["stops"]["completed"], 8);
+    assert_eq!(report["prompt_tokens"], 900);
+    assert_eq!(report["completion_tokens"], 90);
+    assert_eq!(report["cached_tokens"], 810);
+    assert_eq!(report["elapsed_ms"], 90);
     assert!((report["estimated_usd_per_pass"].as_f64().unwrap() - 0.05).abs() < 1e-9);
-    totals.add(&[false], None);
+    totals.add(&[attempt(false, "timeout", None)]);
     assert!(totals.report()["estimated_usd_per_pass"].is_null());
     assert!(Totals::default().report()["estimated_usd_per_pass"].is_null());
+}
+
+#[tokio::test]
+async fn a_stuck_model_has_a_distinct_stop_reason_even_if_the_files_pass() {
+    let task = catalog()
+        .unwrap()
+        .into_iter()
+        .find(|t| t.id == "empty-file")
+        .unwrap();
+    let mut server = mockito::Server::new_async().await;
+    let call = |name: &str, args: Value| {
+        let chunk = json!({"choices":[{"index":0,"finish_reason":"tool_calls","delta":{"tool_calls":[
+            {"index":0,"id":"t","function":{"name":name,"arguments":args.to_string()}}
+        ]}}]});
+        format!("data: {chunk}\n\ndata: [DONE]\n\n")
+    };
+    let read = server
+        .mock("POST", "/chat/completions")
+        .with_header("content-type", "text/event-stream")
+        .with_body(call("read_file", json!({"path":"VERSION"})))
+        .expect(1)
+        .create_async()
+        .await;
+    let write = server
+        .mock("POST", "/chat/completions")
+        .with_header("content-type", "text/event-stream")
+        .with_body(call(
+            "write_file",
+            json!({"path":"VERSION","contents":"1.0.0\n"}),
+        ))
+        .expect(1)
+        .create_async()
+        .await;
+    let stuck = server
+        .mock("POST", "/chat/completions")
+        .with_header("content-type", "text/event-stream")
+        .with_body(call("read_file", json!({"path":"VERSION"})))
+        .expect(harness_agent::loopguard::STOP_AFTER as usize)
+        .create_async()
+        .await;
+    let endpoint = endpoint::Endpoint {
+        client: harness_llm::OxenClient::new(server.url(), "test-key", "test"),
+        model: "test".into(),
+        context_window: Some(8192),
+        local_server: None,
+    };
+    let attempt = trial(&task, &endpoint, None, &BTreeMap::new(), 1)
+        .await
+        .unwrap();
+    read.assert_async().await;
+    write.assert_async().await;
+    stuck.assert_async().await;
+    assert!(attempt.passed);
+    assert_eq!(attempt.stop, "tool_loop");
+    let mut totals = Totals::default();
+    totals.add(&[attempt]);
+    let report = totals.report();
+    assert_eq!(report["completed_passes"], 0);
+    assert_eq!(report["stops"]["tool_loop"], 1);
+    assert_eq!(
+        report["repeated_reads"],
+        harness_agent::loopguard::STOP_AFTER - 1
+    );
 }
 
 #[tokio::test]

@@ -779,6 +779,12 @@ repeated reads, compactions and stop reason per attempt. Attempts have a
 counts as a failure. A failed check makes the command exit nonzero after
 writing the summary.
 
+`passed` counts attempts that leave the correct files. `completed_passes`
+counts those that also finish normally. Check `stops` for repeated tool
+loops, budget limits and timeouts. The summary also totals elapsed time,
+prompt and completion tokens, cache reads and writes, repeated file reads
+and tool errors across all attempts.
+
 Estimated cost per passing attempt uses cached Oxen Hub rates and includes
 summary calls and failed attempts. The estimate is `null` for local and
 custom endpoints, missing model or tier rates, incomplete usage after a

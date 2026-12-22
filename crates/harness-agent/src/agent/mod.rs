@@ -113,8 +113,7 @@ pub struct Agent {
     usage_session: Option<String>,
     /// Model rounds the most recent turn took (see [`Agent::rounds_last_turn`]).
     pub(crate) rounds_last_turn: u32,
-    /// Why the most recent turn ended early, when a budget rather than the
-    /// model ended it (see [`TurnStop`]).
+    /// Why the most recent turn ended early (see [`TurnStop`]).
     stop: Option<TurnStop>,
     /// Where a snapshot of the transcript goes right before a
     /// `spawn_agents` call runs, so a `fork: true` lane can inherit it
@@ -209,6 +208,8 @@ pub enum TurnStop {
     TreeBudget,
     /// The turn's round cap ([`crate::RoundBudget`]), with the cap it hit.
     RoundBudget(u32),
+    /// The model kept asking for identical tool results.
+    ToolLoop,
 }
 
 /// What one model call cost beyond its token counts: the cache-read/write
@@ -853,7 +854,7 @@ impl Agent {
         )
     }
 
-    /// What ended the most recent turn early, if a budget did.
+    /// What ended the most recent turn early, if anything.
     pub fn turn_stop(&self) -> Option<TurnStop> {
         self.stop
     }

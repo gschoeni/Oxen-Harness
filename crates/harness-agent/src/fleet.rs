@@ -144,6 +144,8 @@ pub enum LaneStop {
     Budget,
     /// The lane hit its round cap without converging.
     Rounds(u32),
+    /// Repeated identical tool calls stopped the turn before it finished.
+    ToolLoop,
 }
 
 impl std::fmt::Display for LaneStop {
@@ -160,6 +162,7 @@ impl std::fmt::Display for LaneStop {
             LaneStop::Cancelled => write!(f, "stopped early (cancelled)"),
             LaneStop::Budget => write!(f, "stopped early (its token budget is spent)"),
             LaneStop::Rounds(cap) => write!(f, "stopped after {cap} model rounds (its round cap)"),
+            LaneStop::ToolLoop => write!(f, "stopped early (repeated identical tool results)"),
         }
     }
 }
@@ -515,6 +518,7 @@ where
                 Some(LaneStop::Cancelled)
             } else {
                 agent.turn_stop().map(|stop| match stop {
+                    crate::TurnStop::ToolLoop => LaneStop::ToolLoop,
                     crate::TurnStop::RoundBudget(cap) => LaneStop::Rounds(cap),
                     crate::TurnStop::SessionBudget | crate::TurnStop::TreeBudget => LaneStop::Budget,
                 })
@@ -1024,6 +1028,37 @@ mod tests {
             stopped: None,
             denied: Vec::new(),
         }
+    }
+
+    #[tokio::test]
+    async fn a_tool_loop_returns_partial_without_reformatting_the_stop_notice() {
+        let mut server = mockito::Server::new_async().await;
+        let calls = server
+            .mock("POST", "/chat/completions")
+            .with_header("content-type", "text/event-stream")
+            .with_body(crate::test_support::sse_tool_call_with_usage(
+                "r", "missing", 10, 5,
+            ))
+            .expect(crate::loopguard::STOP_AFTER as usize)
+            .create_async()
+            .await;
+        let base = base_agent(&server.url());
+        let outcomes = run_fleet(
+            |_, _| base.side_agent(),
+            vec![SubagentTask::new("judge", "review this")
+                .with_schema(Some(serde_json::json!({"required": ["verdict"]})))],
+            FleetLimits::with_concurrency(1),
+            CancellationToken::new(),
+            |_| {},
+        )
+        .await
+        .unwrap();
+        calls.assert_async().await;
+        let judge = &outcomes[0];
+        assert_eq!(judge.stopped, Some(LaneStop::ToolLoop));
+        assert!(!judge.ok());
+        assert_eq!(judge.rounds, crate::loopguard::STOP_AFTER);
+        assert!(judge.structured.is_none());
     }
 
     #[tokio::test]

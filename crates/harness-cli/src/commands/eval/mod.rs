@@ -274,6 +274,7 @@ async fn trial<'a>(
             turn?;
             match agent.turn_stop() {
                 None => "completed",
+                Some(TurnStop::ToolLoop) => "tool_loop",
                 Some(TurnStop::RoundBudget(_)) => "round_budget",
                 Some(TurnStop::SessionBudget | TurnStop::TreeBudget) => "token_budget",
             }
@@ -305,22 +306,43 @@ struct Totals {
     any_passes: usize,
     all_passes: usize,
     passed: usize,
+    completed_passes: usize,
+    stops: BTreeMap<&'static str, usize>,
+    prompt_tokens: usize,
+    completion_tokens: usize,
+    cached_tokens: usize,
+    cache_write_tokens: usize,
+    elapsed_ms: u128,
+    repeated_reads: usize,
+    tool_errors: usize,
     attempts: usize,
     cost: f64,
     missing_cost: bool,
 }
 
 impl Totals {
-    fn add(&mut self, passed: &[bool], cost: Option<f64>) {
+    fn add(&mut self, trials: &[Trial<'_>]) {
+        let Some(first) = trials.first() else { return };
         self.tasks += 1;
-        self.first_passes += usize::from(passed.first() == Some(&true));
-        self.any_passes += usize::from(passed.contains(&true));
-        self.all_passes += usize::from(!passed.is_empty() && passed.iter().all(|p| *p));
-        self.passed += passed.iter().filter(|p| **p).count();
-        self.attempts += passed.len();
-        match cost {
-            Some(value) => self.cost += value,
-            None => self.missing_cost = true,
+        self.first_passes += usize::from(first.passed);
+        self.any_passes += usize::from(trials.iter().any(|t| t.passed));
+        self.all_passes += usize::from(trials.iter().all(|t| t.passed));
+        self.attempts += trials.len();
+        for trial in trials {
+            self.passed += usize::from(trial.passed);
+            self.completed_passes += usize::from(trial.passed && trial.stop == "completed");
+            *self.stops.entry(trial.stop).or_default() += 1;
+            self.prompt_tokens += trial.usage.prompt_tokens;
+            self.completion_tokens += trial.usage.completion_tokens;
+            self.cached_tokens += trial.usage.cached_tokens;
+            self.cache_write_tokens += trial.usage.cache_write_tokens;
+            self.elapsed_ms += trial.elapsed_ms;
+            self.repeated_reads += trial.metrics.repeated_reads;
+            self.tool_errors += trial.metrics.tool_errors;
+            match trial.usage.estimated_usd {
+                Some(value) => self.cost += value,
+                None => self.missing_cost = true,
+            }
         }
     }
 
@@ -330,6 +352,15 @@ impl Totals {
             "tasks": self.tasks,
             "attempts": self.attempts,
             "passed": self.passed,
+            "completed_passes": self.completed_passes,
+            "stops": self.stops,
+            "elapsed_ms": self.elapsed_ms,
+            "prompt_tokens": self.prompt_tokens,
+            "completion_tokens": self.completion_tokens,
+            "cached_tokens": self.cached_tokens,
+            "cache_write_tokens": self.cache_write_tokens,
+            "repeated_reads": self.repeated_reads,
+            "tool_errors": self.tool_errors,
             "first_passes": self.first_passes,
             "any_passes": self.any_passes,
             "all_passes": self.all_passes,
@@ -376,19 +407,15 @@ pub(crate) async fn run(args: &Args, eval: EvalArgs, ui: &Ui) -> Result<()> {
     )?;
     let mut totals = Totals::default();
     for task in selected {
-        let mut passes = Vec::new();
-        let mut cost = Some(0.0);
+        let mut trials = Vec::with_capacity(eval.attempts as usize);
         for attempt in 1..=eval.attempts {
             let result = trial(task, &endpoint, eval.effort.as_deref(), &rates, attempt)
                 .await
                 .with_context(|| format!("evaluating {} attempt {attempt}", task.id))?;
-            passes.push(result.passed);
-            cost = cost
-                .zip(result.usage.estimated_usd)
-                .map(|(total, n)| total + n);
             writeln!(out, "{}", serde_json::to_string(&result)?)?;
+            trials.push(result);
         }
-        totals.add(&passes, cost);
+        totals.add(&trials);
     }
     writeln!(out, "{}", json!({"summary":totals.report()}))?;
     if totals.passed < totals.attempts {

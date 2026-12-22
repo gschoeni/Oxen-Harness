@@ -490,6 +490,7 @@ impl Agent {
             // nudge didn't break the cycle. End with the state preserved
             // rather than letting it spin.
             if let Some((name, repeats)) = loop_stop {
+                self.stop = Some(super::TurnStop::ToolLoop);
                 let message = self.loop_stop_message(&name, repeats);
                 self.push(ChatMessage::assistant(message.clone()))?;
                 return Ok(message);
@@ -690,9 +691,8 @@ impl Agent {
         );
         format!(
             "Stopping this turn: the `{name}` tool was called with identical \
-             arguments and returned an identical result {repeats} times in a row, \
-             so continuing would spend tokens without making progress. Tell me how \
-             you'd like to proceed, or rephrase the request."
+             arguments and returned an identical result {repeats} times. \
+             I stopped to avoid spending more tokens on the same result."
         )
     }
 
@@ -2805,6 +2805,8 @@ mod tests {
         let mut agent = Agent::new(client, tools, store, session, config).unwrap();
 
         let out = agent.run_turn("loop forever", |_| {}).await.unwrap();
+        assert_eq!(agent.turn_stop(), Some(crate::TurnStop::ToolLoop));
+        assert!(!agent.stopped_by_budget());
         assert!(
             out.contains("identical") && out.contains("echo"),
             "should stop with an explanation naming the tool: {out}"

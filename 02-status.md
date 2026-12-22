@@ -12,6 +12,10 @@ the raw prompt count alongside the full count. Editing trials include
 summary calls in their token counts and price each billed model or service
 tier separately. Unknown costs stay unpriced.
 
+The evaluation summary separates verified file outcomes from normal
+completion, with totals for usage and stop reasons. A repeated tool loop
+marks a subagent's work partial and skips any structured-output retry.
+
 ## Tool result efficiency — 2026-12-21
 
 The shared agent sends one full copy of identical recent large reads and

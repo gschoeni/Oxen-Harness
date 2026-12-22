@@ -16,6 +16,12 @@ cannot distinguish those cases and are left intact. Evaluation prices
 come from that trial's in-memory ledger, including summary requests.
 Only use cached Hub rates for Hub trials.
 
+Keep the file verifier independent of how a turn ends. A turn can land
+the requested edit and exhaust its budget before checking it. Count
+that file outcome and separately report how many correct attempts
+finished normally. Carry repeated tool loops through the same stop signal
+so a structured lane cannot try to turn a stop notice into a verdict.
+
 ## Repeated reads and command output — 2026-12-21
 
 Compare fresh results at request time. A filesystem cache could miss an
