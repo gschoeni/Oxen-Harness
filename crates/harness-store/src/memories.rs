@@ -10,6 +10,8 @@ use sha2::{Digest, Sha256};
 use crate::{HistoryError, HistoryStore};
 use sources::Sources;
 
+mod native;
+pub use native::{memory_sensitive, repository_root, MemoryChange, MemoryMode};
 mod sources;
 #[cfg(test)]
 mod tests;
@@ -34,6 +36,8 @@ pub struct Inbox {
     pub available: Vec<Note>,
     pub saved: Vec<Note>,
     pub warnings: Vec<String>,
+    pub mode: MemoryMode,
+    pub undo: Option<String>,
 }
 
 #[derive(Default)]
@@ -99,6 +103,7 @@ impl Inbox {
     /// No memory text or filenames need to reach a passive notification.
     pub fn notification(mut self) -> Self {
         self.saved.clear();
+        self.undo = None;
         self.available.retain(|n| !n.dismissed);
         for n in &mut self.available {
             n.title.clear();
@@ -142,7 +147,9 @@ fn saved_notes(conn: &Connection, root: &str) -> Result<Vec<Note>, HistoryError>
             changes: None,
         })
     })?;
-    Ok(notes.collect::<Result<_, _>>()?)
+    let mut notes = notes.collect::<Result<Vec<_>, _>>()?;
+    native::append(conn, root, &mut notes)?;
+    Ok(notes)
 }
 
 fn reconcile(conn: &Connection, root: &str, mut inbox: Inbox) -> Result<Inbox, HistoryError> {
@@ -214,6 +221,8 @@ impl HistoryStore {
     fn scan_sources(&self, root: &str, sources: &Sources) -> Result<Inbox, HistoryError> {
         let raw = sources.scan(root);
         let mut inbox = reconcile(&*self.lock()?, root, raw)?;
+        inbox.mode = self.memory_mode(root)?;
+        inbox.undo = self.last_memory_change(root)?;
         let saved: HashMap<_, _> = inbox.saved.iter().map(|n| (&n.origin, n)).collect();
         for n in &mut inbox.available {
             if let Some(old) = saved.get(&n.origin) {
@@ -283,6 +292,10 @@ impl HistoryStore {
         let saved: HashMap<_, _> = inbox.saved.iter().map(|n| (&n.revision, n)).collect();
         for revision in forget {
             let n = saved.get(revision).ok_or(HistoryError::StaleMemory)?;
+            if native::is_native(n) {
+                tx.execute("DELETE FROM native_memories WHERE revision=?", [revision])?;
+                continue;
+            }
             tx.execute(
                 "UPDATE project_memories SET revision=NULL,source=NULL,title=NULL,body=NULL
                 WHERE workspace=? AND origin=?",
@@ -297,6 +310,10 @@ impl HistoryStore {
                 .get(revision)
                 .filter(|_| !forget.contains(revision))
                 .ok_or(HistoryError::StaleMemory)?;
+            if native::is_native(n) {
+                native::edit(&tx, root, revision, body)?;
+                continue;
+            }
             tx.execute(
                 "UPDATE project_memories SET body=? WHERE workspace=? AND origin=?",
                 params![body, root, n.origin],

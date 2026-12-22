@@ -252,3 +252,89 @@ fn inventory_counts_a_saved_copy_and_its_update_once_and_includes_skips() {
     assert_eq!(synced.saved.len(), 4);
     assert!(synced.available.is_empty());
 }
+
+#[test]
+fn native_notes_survive_restart_respect_scope_and_undo_only_the_current_revision() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("db");
+    let store = HistoryStore::open(&db).unwrap();
+    let add = store
+        .remember("/repo", false, Some("test runner"), "Run npm test")
+        .unwrap()
+        .unwrap();
+    assert!(store
+        .remember("/repo", false, None, "  run  npm TEST ")
+        .unwrap()
+        .is_none());
+    let update = store
+        .remember("/repo", false, Some("test runner"), "Run pnpm test")
+        .unwrap()
+        .unwrap();
+    assert!(update.updated);
+    store
+        .remember("/repo", true, None, "Short answers")
+        .unwrap();
+    drop(store);
+    let store = HistoryStore::open(&db).unwrap();
+    assert_eq!(store.project_memories("/other").unwrap().len(), 1);
+    assert!(store.undo_memory("/repo", &add.revision).is_err());
+    assert!(store.undo_memory("/other", &update.revision).is_err());
+    store.undo_memory("/repo", &update.revision).unwrap();
+    let notes = store.project_memories("/repo").unwrap();
+    assert_eq!(notes.len(), 2);
+    let saved = notes.iter().find(|n| n.body == "Run npm test").unwrap();
+    assert_ne!(saved.revision, add.revision);
+    assert!(store.undo_memory("/repo", &update.revision).is_err());
+}
+
+#[test]
+fn native_notes_use_the_existing_editor_and_forget_revokes_undo() {
+    let (_dir, sources, store) = fixture();
+    let first = store
+        .remember("/repo", false, None, "Use pnpm")
+        .unwrap()
+        .unwrap();
+    let edits = HashMap::from([(first.revision.clone(), "Use bun".to_string())]);
+    store
+        .apply_copies("/repo", &sources, &[], &[], &[], &edits)
+        .unwrap();
+    let inbox = store.scan_sources("/repo", &sources).unwrap();
+    assert_eq!(inbox.saved[0].body, "Use bun");
+    assert!(store
+        .apply_copies("/repo", &sources, &[], &[], &[], &edits)
+        .is_err());
+    let id = &inbox.saved[0].revision;
+    store
+        .apply_sources("/repo", &sources, &[], &[], std::slice::from_ref(id))
+        .unwrap();
+    assert!(store.undo_memory("/repo", id).is_err());
+    assert!(store.project_memories("/repo").unwrap().is_empty());
+    assert_eq!(store.memory_mode("/repo").unwrap(), MemoryMode::Auto);
+    store.set_memory_mode("/repo", MemoryMode::Off).unwrap();
+    assert_eq!(store.memory_mode("/repo").unwrap(), MemoryMode::Off);
+    assert_eq!(store.memory_mode("/other").unwrap(), MemoryMode::Auto);
+}
+
+#[test]
+fn worktree_sharing_needs_a_matching_git_backlink() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let linked = base.join("linked");
+    let metadata = base.join("main/.git/worktrees/linked");
+    fs::create_dir_all(&metadata).unwrap();
+    fs::create_dir(&linked).unwrap();
+    fs::write(
+        linked.join(".git"),
+        format!("gitdir: {}", metadata.display()),
+    )
+    .unwrap();
+    fs::write(metadata.join("commondir"), "../..\n").unwrap();
+    let root = linked.to_str().unwrap();
+    assert_eq!(repository_root(root), root);
+    fs::write(
+        metadata.join("gitdir"),
+        linked.join(".git").to_str().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(repository_root(root), base.join("main").to_str().unwrap());
+}

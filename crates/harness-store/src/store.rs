@@ -205,6 +205,14 @@ fn migrations() -> Migrations<'static> {
             PRIMARY KEY (workspace, origin)
         );",
         ),
+        // M15 — local memories are independent of external version approvals.
+        M::up(
+            "CREATE TABLE native_memories (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            owner TEXT NOT NULL, slot TEXT NOT NULL, revision TEXT NOT NULL UNIQUE,
+            body TEXT NOT NULL, previous TEXT, undo_for TEXT, UNIQUE(owner,slot)
+        );",
+        ),
     ])
 }
 
@@ -302,6 +310,8 @@ pub enum HistoryError {
     StaleMemory,
     #[error("A memory copy must contain text and fit within 2 MiB.")]
     InvalidMemory,
+    #[error("Use 1–4096 bytes of plain text without credentials for a native memory.")]
+    UnsafeMemory,
     #[error("session not found: {0}")]
     SessionNotFound(String),
     /// Writing an export to its destination failed (the store itself is fine).
@@ -3249,7 +3259,7 @@ mod tests {
         let user_version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(user_version, 14);
+        assert_eq!(user_version, 15);
     }
 
     #[test]

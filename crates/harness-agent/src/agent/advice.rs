@@ -40,31 +40,7 @@ fn payload(notes: &[ReviewNote]) -> Result<String, String> {
     Ok(data)
 }
 
-pub fn memory_sensitive(text: &str) -> bool {
-    let text = text.to_ascii_lowercase();
-    [
-        "private key-----",
-        "sk-proj-",
-        "sk-ant-",
-        "ghp_",
-        "github_pat_",
-        "authorization: bearer ",
-        "xoxb-",
-    ]
-    .iter()
-    .any(|s| text.contains(s))
-        || text.lines().any(|line| {
-            let Some((name, value)) = line.split_once(['=', ':']) else {
-                return false;
-            };
-            [
-                "api_key", "api-key", "apikey", "password", "secret", "token",
-            ]
-            .iter()
-            .any(|s| name.trim_end().ends_with(s))
-                && value.trim().len() >= 6
-        })
-}
+pub use harness_store::memories::memory_sensitive;
 
 fn parse(text: &str, count: usize) -> Result<Vec<MemoryAdvice>, String> {
     let text = text.trim();
