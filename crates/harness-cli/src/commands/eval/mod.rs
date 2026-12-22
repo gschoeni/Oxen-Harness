@@ -20,9 +20,22 @@ use crate::{endpoint, spend, theme::Ui, Args};
 
 #[cfg(test)]
 mod tests;
+mod workflows;
+
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+enum Suite {
+    Editing,
+    Workflows,
+}
 
 #[derive(Debug, clap::Args)]
 pub(crate) struct EvalArgs {
+    /// Select small editing fixtures or larger project workflows.
+    #[arg(long, value_enum, default_value = "editing")]
+    suite: Suite,
+    /// Try this model first and spend one repair on the primary model only after a failed grade.
+    #[arg(long, requires = "run", value_name = "MODEL")]
+    draft_model: Option<String>,
     /// Run one task ID or "all" with the selected model. Hosted calls use credits.
     #[arg(long, value_name = "TASK")]
     run: Option<String>,
@@ -181,6 +194,7 @@ struct Trial<'a> {
     task: &'a str,
     attempt: u8,
     passed: bool,
+    escalated: bool,
     stop: Stop,
     elapsed_ms: u128,
     rounds: u32,
@@ -232,6 +246,7 @@ async fn trial<'a>(
     effort: Option<&str>,
     rates: &BTreeMap<String, ModelPricing>,
     attempt: u8,
+    draft: Option<&str>,
 ) -> Result<Trial<'a>> {
     let dir = tempfile::tempdir().context("creating trial workspace")?;
     seed(dir.path(), &task.before)?;
@@ -240,10 +255,14 @@ async fn trial<'a>(
     // services or execution of the model's generated code.
     let tools = endpoint::editing_tools(&workspace, false);
     let config = AgentConfig {
-        model: endpoint.model.clone(),
+        model: draft.unwrap_or(&endpoint.model).to_owned(),
         // The random temp directory would invalidate the cache every trial.
         system_prompt: Some(endpoint::coding_prompt(Path::new("."), &tools)),
-        context_window: endpoint.context_window,
+        context_window: if let Some(draft) = draft {
+            harness_local::limits::context_window(draft)
+        } else {
+            endpoint.context_window
+        },
         max_output_tokens: Some(2048),
         reasoning_effort: effort.map(str::to_owned),
         round_budget: Some(RoundBudget {
@@ -272,28 +291,37 @@ async fn trial<'a>(
     );
     let mut metrics = Metrics::default();
     let start = Instant::now();
-    let result = tokio::time::timeout(
-        Duration::from_secs(180),
-        agent.run_turn(prompt, |e| metrics.observe(e)),
-    )
-    .await;
-    let stop = match result {
-        Err(_) => Stop::Timeout,
-        Ok(turn) => {
-            turn?;
-            match agent.turn_stop() {
+    let mut escalated = false;
+    let mut rounds = 0;
+    let result=tokio::time::timeout(Duration::from_secs(180),async {
+        let mut instruction=prompt;
+        loop {
+            agent.run_turn(instruction,|e|metrics.observe(e)).await?;
+            rounds+=agent.rounds_last_turn();
+            let stop=match agent.turn_stop() {
                 None => Stop::Completed,
                 Some(TurnStop::ToolLoop) => Stop::ToolLoop,
                 Some(TurnStop::RoundBudget(_)) => Stop::RoundBudget,
                 Some(TurnStop::SessionBudget | TurnStop::TreeBudget) => Stop::TokenBudget,
+            };
+            let passed=task.passes(dir.path())?;
+            if passed || stop!=Stop::Completed || draft.is_none() || escalated {
+                return Ok::<_,anyhow::Error>((stop,passed));
             }
+            // Feedback is only the verdict, never the answer key or diff.
+            escalated=true;
+            agent.set_model(&endpoint.model);
+            agent.set_context_window(endpoint.context_window);
+            instruction="The independent file check failed. Recheck the original request and repair only the discrepancies. You have one repair attempt.".to_owned();
         }
+    }).await;
+    let (stop, passed) = match result {
+        Ok(outcome) => outcome?,
+        Err(_) => (Stop::Timeout, false),
     };
-    let timed_out = stop == Stop::Timeout;
-    let passed = !timed_out && task.passes(dir.path())?;
     let elapsed_ms = start.elapsed().as_millis();
     let mut usage = trial_usage(&history, agent.session_id(), rates)?;
-    if timed_out {
+    if stop == Stop::Timeout {
         // A cancelled stream can be missing billed tokens.
         usage.estimated_usd = None;
     }
@@ -303,7 +331,8 @@ async fn trial<'a>(
         passed,
         stop,
         elapsed_ms,
-        rounds: agent.rounds_last_turn(),
+        rounds,
+        escalated,
         usage,
         metrics,
     })
@@ -317,6 +346,7 @@ struct Totals {
     all_passes: usize,
     passed: usize,
     completed_passes: usize,
+    escalations: usize,
     stops: BTreeMap<Stop, usize>,
     prompt_tokens: usize,
     completion_tokens: usize,
@@ -341,6 +371,7 @@ impl Totals {
         self.all_passes += usize::from(trials.iter().all(|t| t.passed));
         self.attempts += trials.len();
         for trial in trials {
+            self.escalations += usize::from(trial.escalated);
             self.passed += usize::from(trial.passed);
             self.completed_passes += usize::from(trial.passed && trial.stop == Stop::Completed);
             *self.stops.entry(trial.stop).or_default() += 1;
@@ -370,7 +401,10 @@ impl Totals {
 }
 
 pub(crate) async fn run(args: &Args, eval: EvalArgs, ui: &Ui) -> Result<()> {
-    let tasks = catalog()?;
+    let (suite, tasks) = match eval.suite {
+        Suite::Editing => ("editing-v1", catalog()?),
+        Suite::Workflows => ("workflows-v1", workflows::tasks()),
+    };
     let mut out = std::io::stdout();
     let Some(selection) = eval.run else {
         for task in tasks {
@@ -387,6 +421,12 @@ pub(crate) async fn run(args: &Args, eval: EvalArgs, ui: &Ui) -> Result<()> {
         "unknown task {selection}. Run oxen-harness eval to list task IDs."
     );
     let endpoint = endpoint::resolve_endpoint(args, None, false, ui).await;
+    if let Some(draft) = eval.draft_model.as_deref() {
+        ensure!(
+            endpoint.local_server.is_none() && !draft.trim().is_empty() && draft != endpoint.model,
+            "choose distinct models on a multi-model endpoint"
+        );
+    }
     let rates = if harness_llm::host_from_base_url(endpoint.client.base_url()) == "hub.oxen.ai" {
         harness_local::rates::load()
     } else {
@@ -396,7 +436,9 @@ pub(crate) async fn run(args: &Args, eval: EvalArgs, ui: &Ui) -> Result<()> {
         out,
         "{}",
         json!({
-            "suite": "editing-v1",
+            "suite": suite,
+            "draft_model":eval.draft_model,
+            "draft_rates":eval.draft_model.as_ref().and_then(|m|rates.get(m)),
             "model": endpoint.model,
             "requested_effort": eval.effort,
             "tasks": selected.len(),
@@ -408,9 +450,16 @@ pub(crate) async fn run(args: &Args, eval: EvalArgs, ui: &Ui) -> Result<()> {
     for task in selected {
         let mut trials = Vec::with_capacity(eval.attempts as usize);
         for attempt in 1..=eval.attempts {
-            let result = trial(task, &endpoint, eval.effort.as_deref(), &rates, attempt)
-                .await
-                .with_context(|| format!("evaluating {} attempt {attempt}", task.id))?;
+            let result = trial(
+                task,
+                &endpoint,
+                eval.effort.as_deref(),
+                &rates,
+                attempt,
+                eval.draft_model.as_deref(),
+            )
+            .await
+            .with_context(|| format!("evaluating {} attempt {attempt}", task.id))?;
             writeln!(out, "{}", serde_json::to_string(&result)?)?;
             trials.push(result);
         }

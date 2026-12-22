@@ -127,6 +127,7 @@ fn summary_prices_failed_attempts_and_distinguishes_first_from_always() {
         task: "fixture",
         attempt: 1,
         passed,
+        escalated: false,
         stop,
         elapsed_ms: 10,
         rounds: 2,
@@ -211,7 +212,7 @@ async fn a_stuck_model_has_a_distinct_stop_reason_even_if_the_files_pass() {
         .create_async()
         .await;
     let endpoint = test_endpoint(&server);
-    let attempt = trial(&task, &endpoint, None, &BTreeMap::new(), 1)
+    let attempt = trial(&task, &endpoint, None, &BTreeMap::new(), 1, None)
         .await
         .unwrap();
     read.assert_async().await;
@@ -287,16 +288,82 @@ async fn a_claim_of_success_needs_an_actual_fix_and_each_trial_starts_clean() {
         .await;
     let endpoint = test_endpoint(&server);
     let rates = BTreeMap::new();
-    let first = trial(&task, &endpoint, None, &rates, 1).await.unwrap();
+    let first = trial(&task, &endpoint, None, &rates, 1, None)
+        .await
+        .unwrap();
     assert!(first.passed);
     assert_eq!(first.metrics.tool_calls, 2);
     assert_eq!(first.metrics.tool_sequence, ["read_file", "edit_file"]);
     assert_eq!(first.stop, Stop::Completed);
     assert!(first.usage.prompt_tokens > 0);
     assert!(first.usage.estimated_usd.is_none());
-    let next = trial(&task, &endpoint, None, &rates, 2).await.unwrap();
+    let next = trial(&task, &endpoint, None, &rates, 2, None)
+        .await
+        .unwrap();
     assert!(!next.passed);
     assert_eq!(next.metrics.tool_calls, 0);
     fix.assert_async().await;
     claim.assert_async().await;
+}
+
+#[test]
+fn workflow_fixtures_grade_the_entire_workspace() {
+    let tasks = workflows::tasks();
+    assert!(tasks.len() >= 4);
+    let mut ids = HashSet::new();
+    for task in tasks {
+        assert!(ids.insert(task.id.clone()));
+        let dir = tempfile::tempdir().unwrap();
+        seed(dir.path(), &task.before).unwrap();
+        assert!(!task.passes(dir.path()).unwrap());
+        seed(dir.path(), &task.after).unwrap();
+        assert!(task.passes(dir.path()).unwrap());
+        std::fs::write(dir.path().join("extra"), "unrequested").unwrap();
+        assert!(!task.passes(dir.path()).unwrap());
+    }
+}
+
+#[tokio::test]
+async fn an_incorrect_draft_escalates_once_without_showing_the_expected_files() {
+    let mut task = catalog()
+        .unwrap()
+        .into_iter()
+        .find(|t| t.id == "empty-file")
+        .unwrap();
+    task.after
+        .insert("VERSION".into(), "SECRET_EXPECTATION".into());
+    let mut server = mockito::Server::new_async().await;
+    let response="data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Done.\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+    let mut mocks = Vec::new();
+    for model in ["draft", "test"] {
+        mocks.push(
+            server
+                .mock("POST", "/chat/completions")
+                .match_request(move |r| {
+                    let body: Value = serde_json::from_slice(r.body().unwrap()).unwrap();
+                    body["model"] == model
+                        && !body["messages"].to_string().contains("SECRET_EXPECTATION")
+                })
+                .with_header("content-type", "text/event-stream")
+                .with_body(response)
+                .expect(1)
+                .create_async()
+                .await,
+        );
+    }
+    let a = trial(
+        &task,
+        &test_endpoint(&server),
+        None,
+        &BTreeMap::new(),
+        1,
+        Some("draft"),
+    )
+    .await
+    .unwrap();
+    assert!(a.escalated && !a.passed);
+    assert_eq!(a.rounds, 2);
+    for m in mocks {
+        m.assert_async().await;
+    }
 }

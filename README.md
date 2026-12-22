@@ -762,7 +762,13 @@ default three attempts, `--run all` starts 90 independent trials.
 ```sh
 oxen-harness eval --run inclusive-bound --attempts 3
 oxen-harness --model MODEL eval --run all --effort medium > results.jsonl
+oxen-harness --model MODEL eval --suite workflows --run all --attempts 2 > workflows.jsonl
+oxen-harness --model MODEL eval --draft-model CHEAPER_MODEL --run all > routed.jsonl
 ```
+
+The separate `workflows` suite adds four projects covering symbol lookup,
+an API rename with decoys, a test failure report and widely separated
+configuration changes. Run `oxen-harness eval --suite workflows` to browse.
 
 Every attempt starts with a fresh temporary directory, in-memory history
 and six file tools. There is no shell, no user extension and no execution
@@ -775,7 +781,11 @@ The JSON Lines output records the run settings, each attempt and a summary.
 Compare tasks solved first try (`first_passes`), at least once (`any_passes`)
 and every try (`all_passes`). Inspect time, tokens, tool sequence, errors,
 repeated reads, compactions and stop reason per attempt. Attempts have a
-12-round limit, a 60,000-token budget and a 180-second timeout. A timeout
+12-round limit per turn, a shared 60,000-token budget and a 180-second
+timeout. With `--draft-model`, a normally completed draft that fails
+grading gets a single repair turn on the primary model. The agent gets
+only the verdict. Both turns count toward cost, rounds and elapsed time.
+See `escalated` per trial and `escalations` in the summary. A timeout
 counts as a failure. A failed check makes the command exit nonzero after
 writing the summary.
 

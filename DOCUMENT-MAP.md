@@ -66,7 +66,7 @@ oxen-harness/
                                  custom_commands.rs holds the workspace's Markdown commands; graphics.rs draws inline images (kitty / iTerm2, env-detected) and OSC 8 links; the live sticky-bottom composer in live/ (card.rs: the streaming command-output card + Ctrl+O results;
                                  keys: Esc cancels, Ctrl+Q/Ctrl+Enter queue, Alt+↑ un-queue, Ctrl+O expand); the meters (branch, mode, timer) in turn.rs, priced from the session tree's usage ledger by spend.rs, with the ⚡ tok/s gauge + sparkline from speed.rs; the fleet lanes display in fleet_ui.rs/fleet_sink.rs.
                                  Top-level subcommands include theme, loop, trace, oxen and eval.
-                                 commands/eval/mod.rs runs and grades independent editing attempts and generates the long fixture, tasks.jsonl holds the small fixtures and tests.rs exercises the grader and scripted model.
+                                 commands/eval/mod.rs runs and grades independent editing attempts and generates the long fixture, tasks.jsonl holds the small fixtures, workflows.rs generates multi-file and large-file projects and tests.rs exercises the grader and scripted model.
   app/                       — Tauri v2 desktop app (separate project, excluded
                                from the core workspace). See app/README.md.
     src-tauri/src/           — Rust bridge, a thin adapter over harness-host:
