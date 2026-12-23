@@ -329,10 +329,12 @@ export function Breakdown({
   openTask: (id: string, peer: string) => void
 }) {
   const [metric, setMetric] = useState<Metric>('output')
-  const [other, setOther] = useState('goose')
+  const [comparison, setComparison] = useState('goose')
+  const alternative = build === 'repeat' ? 'candidate' : 'repeat'
+  const other = comparison === build ? alternative : comparison
   const { rows, worst } = breakdown(other, suite, metric, build)
   const options = {
-    ...(build === 'repeat' ? { candidate: localNames.candidate } : { repeat: 'Oxen latest' }),
+    [alternative]: alternative === 'repeat' ? 'Oxen latest' : localNames.candidate,
     oxen: localNames.oxen,
     ...publicNames,
   }
@@ -354,7 +356,7 @@ export function Breakdown({
             label="Comparison harness"
             value={other}
             options={options}
-            onChange={setOther}
+            onChange={setComparison}
             icon={<Avatar id={other} size={17} />}
           />
           <Pick

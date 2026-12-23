@@ -290,6 +290,7 @@ function App() {
   }, [])
   const rows = useMemo(() => rank(suite, build), [suite, build])
   const results = useMemo(() => standings(rows, official), [rows, official])
+  const exportName = official ? 'public' : (build === 'repeat' ? 'latest-' : 'previous-') + suite
   const data = local.filter((r) => r.id === build && inSuite(suite, r))
   const csv = [
     'rank,harness,pass_rate,cost_per_trial,graded_trials',
@@ -324,7 +325,7 @@ function App() {
               aria-label="Export leaderboard CSV"
               title={'Download ' + (official ? 'public' : 'matched') + ' leaderboard CSV'}
               href={'data:text/csv;charset=utf-8,' + encodeURIComponent(csv)}
-              download={'oxen-bench-' + (official ? 'public' : suite) + '.csv'}
+              download={'oxen-bench-' + exportName + '.csv'}
             >
               <Download />
               <span>Export</span>
@@ -388,7 +389,6 @@ function App() {
               <Pareto rows={rows} inspect={inspect} />
               <Leaders rows={rows} inspect={inspect} all={() => (location.hash = 'leaderboard')} />
               <Breakdown
-                key={build}
                 build={build}
                 suite={suite}
                 openTask={(id, peer) => show({ kind: 'Task details', id, peer })}

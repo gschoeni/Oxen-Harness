@@ -10,8 +10,8 @@ test('verifier notes distinguish failed recordings without labeling successful r
   for (const r of failures) {
     const note = failureNotes[r.key]
     expect(note?.trim()).toBeTruthy()
-    if (r.id === 'repeat') continue
-    if (snapshot.traces[r.key].interrupted) expect(note).toMatch(/rate limit/i)
+    if (r.id === 'repeat') expect(note).toMatch(/already been consumed/)
+    else if (snapshot.traces[r.key].interrupted) expect(note).toMatch(/rate limit/i)
     else if (r.task === 'cancel-async-tasks') expect(note).toMatch(/cleanup/i)
     else if (r.id === 'candidate') expect(note).toMatch(/open/i)
     else expect(note).toMatch(/Trio/)
