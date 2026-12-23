@@ -494,6 +494,9 @@ impl Agent {
                 "latency_ms": outcome.latency_ms,
                 "retries": outcome.retries,
                 "finish_reason": assembled.finish_reason,
+                "saw_reasoning": assembled.saw_reasoning,
+                "answer_bytes": assembled.content.len(),
+                "tool_calls": assembled.tool_calls.len(),
                 "service_tier": assembled.service_tier,
                 "reasoning_effort": (!assembled.reasoning_effort_dropped)
                     .then_some(self.config.reasoning_effort.as_deref())
@@ -502,6 +505,8 @@ impl Agent {
                     "prompt_tokens": u.prompt_tokens,
                     "full_prompt_tokens": prompt,
                     "completion_tokens": u.completion_tokens,
+                    "reasoning_tokens": u.reasoning_tokens(),
+                    "non_reasoning_tokens": u.reasoning_tokens().and_then(|n| u.completion_tokens.checked_sub(n)),
                     "cached_prompt_tokens": u.cached_prompt_tokens(),
                     "cache_write_tokens": u.cache_write_tokens(),
                 })),
@@ -528,6 +533,7 @@ pub(super) fn error_kind(e: &AgentError) -> &'static str {
         AgentError::RetriesExhausted { .. } => "retries_exhausted",
         AgentError::LocalServerGone { .. } => "local_server_gone",
         AgentError::TimedOut { .. } => "timed_out",
+        AgentError::ContentFiltered { .. } => "content_filter",
         AgentError::EmptyReply { .. } => "empty_reply",
     }
 }

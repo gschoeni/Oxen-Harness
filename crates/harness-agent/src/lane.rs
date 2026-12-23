@@ -61,6 +61,7 @@ impl FailureKind {
             AgentError::Llm(LlmError::Api { status: 429, .. }) => FailureKind::RateLimit,
             AgentError::Llm(_)
             | AgentError::RetriesExhausted { .. }
+            | AgentError::ContentFiltered { .. }
             | AgentError::EmptyReply { .. } => FailureKind::Provider,
             AgentError::ContextWindowExceeded { .. } => FailureKind::Context,
             AgentError::Tool(_) => FailureKind::Tool,

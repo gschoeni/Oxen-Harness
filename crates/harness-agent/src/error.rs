@@ -59,6 +59,8 @@ pub enum AgentError {
         reason: Option<String>,
         source: Box<LlmError>,
     },
+    #[error("{model} stopped the response due to a content filter (content_filter)")]
+    ContentFiltered { model: String },
     #[error("{}", empty_reply_message(model, *attempts, *output_cap))]
     EmptyReply {
         attempts: u32,
@@ -72,10 +74,12 @@ pub enum AgentError {
 fn empty_reply_message(model: &str, attempts: u32, output_cap: Option<usize>) -> String {
     match output_cap {
         Some(cap) => format!(
-            "{model} hit its {cap}-token output limit {attempts} times in a row before any              text or tool call arrived, so nothing was written; ask for the work in smaller              pieces, or switch to a model with a larger output limit"
+            "{model} hit its {cap}-token output limit {attempts} times in a row before any \
+             text or tool call arrived. Ask for the work in smaller pieces or switch models."
         ),
         None => format!(
-            "{model} returned an empty reply {attempts} times in a row (no text, no tool              call); try again, or switch models"
+            "{model} returned an empty reply {attempts} times in a row (no text, no tool call). \
+             Try a shorter request or switch models."
         ),
     }
 }

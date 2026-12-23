@@ -715,6 +715,9 @@ pub struct Usage {
     pub prompt_tokens: u32,
     #[serde(default)]
     pub completion_tokens: u32,
+    /// A breakdown of the output total. Reasoning is already included.
+    #[serde(default)]
+    pub completion_tokens_details: Option<CompletionTokensDetails>,
     #[serde(default)]
     pub total_tokens: u32,
     /// OpenAI-style cache detail (`prompt_tokens_details.cached_tokens`),
@@ -730,6 +733,12 @@ pub struct Usage {
     pub cache_creation_input_tokens: Option<u32>,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+pub struct CompletionTokensDetails {
+    #[serde(default)]
+    pub reasoning_tokens: Option<u32>,
+}
+
 /// The `prompt_tokens_details` object of an OpenAI-style usage block.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 pub struct PromptTokensDetails {
@@ -738,6 +747,11 @@ pub struct PromptTokensDetails {
 }
 
 impl Usage {
+    /// Absent for providers that report only the aggregate output.
+    pub fn reasoning_tokens(&self) -> Option<u32> {
+        self.completion_tokens_details?.reasoning_tokens
+    }
+
     /// Prompt tokens served from the provider's prompt cache this call (billed
     /// at the discounted cache-read rate), whichever wire shape reported them.
     /// 0 when the endpoint reports no cache activity.

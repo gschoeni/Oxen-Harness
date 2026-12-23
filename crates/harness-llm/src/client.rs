@@ -299,6 +299,9 @@ impl OxenClient {
         // truncated reply (the agent would persist "I'll do X…" and stop), so
         // surface it as the transient failure it is and let the caller's retry
         // policy re-send the request.
+        if assembler.malformed() {
+            return Err(LlmError::Stream("invalid chat completion chunk".into()));
+        }
         if !assembler.is_complete() {
             return Err(LlmError::Stream(
                 "the connection closed before the reply finished".into(),
@@ -648,6 +651,22 @@ mod tests {
 
         assert!(matches!(err, LlmError::Stream(_)), "{err:?}");
         assert!(err.is_transient());
+    }
+
+    #[tokio::test]
+    async fn malformed_deltas_cannot_disappear_behind_a_normal_finish() {
+        let mut server = mockito::Server::new_async().await;
+        let _reply = server.mock("POST", "/chat/completions")
+            .with_body("data: {invalid private input}\n\ndata: {\"choices\":[{\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+            .create_async().await;
+        let client = OxenClient::new(server.url(), "key", "model");
+        let req = ChatRequest::new("model", vec![ChatMessage::user("hi")]);
+        let err = client
+            .stream_chat(&req, &CancellationToken::new(), |_| {})
+            .await
+            .unwrap_err();
+        assert!(matches!(err, LlmError::Stream(_)));
+        assert!(!err.to_string().contains("private"));
     }
 
     #[tokio::test]

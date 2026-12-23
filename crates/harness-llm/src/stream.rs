@@ -37,6 +37,8 @@ pub struct AssembledMessage {
     pub content: String,
     pub tool_calls: Vec<ToolCall>,
     pub finish_reason: Option<String>,
+    /// A diagnostic flag only. Reasoning text never belongs in the transcript.
+    pub saw_reasoning: bool,
     /// Real token usage from the endpoint, if it sent a usage chunk. `None`
     /// means the caller should fall back to a client-side estimate.
     pub usage: Option<Usage>,
@@ -103,6 +105,8 @@ pub struct StreamAssembler {
     service_tier: Option<String>,
     done: bool,
     failure: Option<StreamFailure>,
+    saw_reasoning: bool,
+    malformed: bool,
 }
 
 /// A failure the server reported inside the stream — an `{"error": …}` frame,
@@ -197,7 +201,12 @@ impl StreamAssembler {
 
         let chunk: ChatChunk = match serde_json::from_str(payload) {
             Ok(c) => c,
-            Err(_) => return Vec::new(),
+            Err(_) => {
+                // A malformed delta may have contained part of a tool call.
+                // Keep reading for an explicit error, but never run the fragment.
+                self.malformed = true;
+                return Vec::new();
+            }
         };
 
         // The usage chunk usually arrives last and carries no choices; capture
@@ -216,6 +225,7 @@ impl StreamAssembler {
             }
             let reasoning = choice.delta.reasoning_content.or(choice.delta.reasoning);
             if let Some(text) = reasoning.filter(|t| !t.is_empty()) {
+                self.saw_reasoning = true;
                 events.push(StreamEvent::Reasoning(text));
             }
             if let Some(text) = choice.delta.content {
@@ -285,6 +295,10 @@ impl StreamAssembler {
         }
     }
 
+    pub(crate) fn malformed(&self) -> bool {
+        self.malformed
+    }
+
     /// Finalize the stream into the assembled message.
     pub fn finish(self) -> AssembledMessage {
         let tool_calls = self
@@ -303,6 +317,7 @@ impl StreamAssembler {
             content: self.content,
             tool_calls,
             finish_reason: self.finish_reason,
+            saw_reasoning: self.saw_reasoning,
             usage: self.usage,
             service_tier: self.service_tier,
             reasoning_effort_dropped: false,

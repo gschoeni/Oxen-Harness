@@ -389,6 +389,18 @@ pub(crate) const LOOP_NUDGE: &str =
     "The same tool call with identical arguments has returned the same result several times. \
      Use different arguments, try a different tool, or explain what's blocking you.";
 
+/// These reminders are sent once, outside the transcript. No tool in the
+/// rejected reply has been executed.
+pub(crate) const EMPTY_REPLY_NUDGE: &str =
+    "<system-reminder>The last reply had no usable text or tool call. Give a brief answer \
+     using the results already available. If more work is needed, make one valid tool call \
+     with only the necessary arguments.</system-reminder>";
+
+pub(crate) const MALFORMED_CALL_NUDGE: &str =
+    "<system-reminder>The provider rejected the last tool call. No tool ran. Make one valid tool call \
+     using a declared tool name and a small JSON object matching its schema. Split large edits into \
+     smaller calls. If the task is already complete, give a brief answer.</system-reminder>";
+
 /// The one-shot corrective sent after a reply that spent its whole output
 /// allowance and delivered nothing — a tool call too large to finish, which a
 /// gateway that buffers tool calls drops whole. Re-asking unchanged would

@@ -224,6 +224,20 @@ impl LlmError {
         }
     }
 
+    /// OxenHub puts this provider code in the error detail for both an HTTP
+    /// rejection and an in-band stream error. A fresh generation needs a
+    /// different prompt, not another transport retry of the same bytes.
+    pub fn gemini_generation_failure(&self) -> Option<&str> {
+        match self {
+            Self::Api {
+                status: 502,
+                message,
+                ..
+            } => message.strip_prefix("Gemini generation failed: "),
+            _ => None,
+        }
+    }
+
     /// Whether this failure is plausibly transient — a provider hiccup or a
     /// network blip — and therefore worth retrying with backoff. Transport
     /// errors (connect failures, timeouts, a dropped stream) and the statuses
@@ -282,6 +296,7 @@ impl LlmError {
     pub fn transient_kind(&self) -> Option<Transient> {
         match self {
             LlmError::Http(e) => (!e.is_builder()).then_some(Transient::Blip),
+            LlmError::Api { .. } if self.gemini_generation_failure().is_some() => None,
             LlmError::Api { status, .. } => retry::transient_status(*status),
             // A stream cut off mid-reply (upstream timeout, dropped connection)
             // is a network blip: re-sending the same request is safe because

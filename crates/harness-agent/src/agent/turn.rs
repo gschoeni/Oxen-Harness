@@ -20,9 +20,10 @@ use crate::{budget, cache, prompt};
 use super::call::error_kind;
 use super::{build_user_message, Agent};
 
-/// Consecutive degenerate rounds tolerated before a turn gives up on getting
-/// a non-empty reply.
-const MAX_EMPTY_RESAMPLES: u32 = 2;
+/// One corrected generation for a blank response. A large write that hit
+/// the output cap may need a second correction to fit.
+const MAX_EMPTY_RESAMPLES: u32 = 1;
+const MAX_CAP_RESAMPLES: u32 = 2;
 
 /// The share of its allowance a lane may have left before it is told to
 /// wrap up: enough for a step and a report, not for more reading.
@@ -424,6 +425,7 @@ impl Agent {
                         .await?;
                     continue;
                 }
+                Err(error) if self.correct_generation_failure(&error, &mut turn) => continue,
                 reply => reply?,
             };
             self.rule_history.next_round();
@@ -812,18 +814,46 @@ impl Agent {
     /// call. Bounded, so a provider stuck returning nothing can't spin; past
     /// the bound the turn fails rather than ending on a blank reply.
     ///
-    /// Two causes look alike here. A stream that completed carrying nothing
-    /// is a provider anomaly, and asking again is the cure. A reply that
-    /// spent its whole output allowance is a tool call too large to finish
-    /// (a gateway that buffers tool calls drops the partial one, and may
-    /// still report `stop`), so the re-sample carries a corrective — the
-    /// same request would be cut off at the same place.
+    /// These failures can arrive before the HTTP 200 or inside the stream.
+    /// Share the consecutive-empty budget with hubs that still send a bare stop.
+    fn correct_generation_failure(&self, error: &AgentError, turn: &mut TurnState) -> bool {
+        let Some(code) = error.llm().and_then(LlmError::gemini_generation_failure) else {
+            return false;
+        };
+        if turn.empty_rounds >= MAX_EMPTY_RESAMPLES {
+            return false;
+        }
+        let reminder = match code {
+            "MALFORMED_FUNCTION_CALL" | "TOO_MANY_TOOL_CALLS" => prompt::MALFORMED_CALL_NUDGE,
+            "EMPTY_RESPONSE"
+            | "MALFORMED_RESPONSE"
+            | "MISSING_FINISH_REASON"
+            | "INVALID_STREAM_EVENT" => prompt::EMPTY_REPLY_NUDGE,
+            _ => return false,
+        };
+        turn.empty_rounds += 1;
+        crate::errlog::record(
+            self.config.error_log.as_deref(),
+            "generation_corrected",
+            serde_json::json!({"session": self.session_id(), "model": self.config.model, "reason": code}),
+        );
+        turn.set_nudge(reminder, format!("Gemini generation failed: {code}"));
+        true
+    }
+
+    /// Even a clean stop can be empty. A gateway may buffer a tool call
+    /// and drop it at the cap, so check usage as well as the finish reason.
     fn resample_empty_round(
         &self,
         assembled: &AssembledMessage,
         turn: &mut TurnState,
     ) -> Result<bool, AgentError> {
-        if !assembled.content.is_empty() || !assembled.tool_calls.is_empty() {
+        if assembled.finish_reason.as_deref() == Some("content_filter") {
+            return Err(AgentError::ContentFiltered {
+                model: self.config.model.clone(),
+            });
+        }
+        if !assembled.content.trim().is_empty() || !assembled.tool_calls.is_empty() {
             turn.empty_rounds = 0;
             return Ok(false);
         }
@@ -838,7 +868,12 @@ impl Agent {
                 Some("length" | "max_tokens")
             ))
         .then_some(cap);
-        if turn.empty_rounds >= MAX_EMPTY_RESAMPLES {
+        let limit = if output_cap.is_some() {
+            MAX_CAP_RESAMPLES
+        } else {
+            MAX_EMPTY_RESAMPLES
+        };
+        if turn.empty_rounds >= limit {
             return Err(AgentError::EmptyReply {
                 attempts: turn.empty_rounds + 1,
                 model: self.config.model.clone(),
@@ -853,7 +888,11 @@ impl Agent {
                 "session": self.session_id(),
                 "model": self.config.model,
                 "attempt": turn.empty_rounds,
-                "max_attempts": MAX_EMPTY_RESAMPLES,
+                "max_attempts": limit,
+                "finish_reason": assembled.finish_reason,
+                "saw_reasoning": assembled.saw_reasoning,
+                "completion_tokens": assembled.usage.map(|usage| usage.completion_tokens),
+                "reasoning_tokens": assembled.usage.and_then(|usage| usage.reasoning_tokens()),
                 "output_cap_hit": output_cap,
             }),
         );
@@ -861,6 +900,11 @@ impl Agent {
             turn.set_nudge(
                 prompt::output_cap_nudge(cap),
                 "the reply hit its output-token limit before anything arrived",
+            );
+        } else {
+            turn.set_nudge(
+                prompt::EMPTY_REPLY_NUDGE,
+                "the reply contained no text or tool call",
             );
         }
         Ok(true)
@@ -2657,17 +2701,151 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn gemini_generation_failure_gets_one_corrective_on_either_transport() {
+        for status in [200, 502] {
+            let mut server = mockito::Server::new_async().await;
+            let failure = serde_json::json!({"error": {
+                "type": "model_response_error", "code": 502,
+                "detail": "Gemini generation failed: MALFORMED_FUNCTION_CALL"
+            }});
+            let body = if status == 200 {
+                format!("data: {failure}\n\ndata: [DONE]\n\n")
+            } else {
+                failure.to_string()
+            };
+            let failed = server
+                .mock("POST", "/chat/completions")
+                .with_status(status)
+                .with_body(body)
+                .expect(1)
+                .create_async()
+                .await;
+            let corrected = server
+                .mock("POST", "/chat/completions")
+                .match_body(mockito::Matcher::Regex("one valid tool call".into()))
+                .with_body(sse_prose("recovered"))
+                .expect(1)
+                .create_async()
+                .await;
+            let mut agent = retry_test_agent(server.url(), fast_retry(4));
+            let mut nudges = Vec::new();
+            let answer = agent
+                .run_turn("finish", |event| match event {
+                    AgentEvent::Nudged { reason } => nudges.push(reason.clone()),
+                    AgentEvent::Retrying { .. } => {
+                        panic!("generation failure took the network retry path")
+                    }
+                    _ => {}
+                })
+                .await
+                .unwrap();
+            assert_eq!(answer, "recovered");
+            assert_eq!(nudges.len(), 1);
+            assert!(nudges[0].contains("MALFORMED_FUNCTION_CALL"));
+            assert_eq!(
+                agent.messages().iter().filter(|m| m.role == "user").count(),
+                1
+            );
+            failed.assert_async().await;
+            corrected.assert_async().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn gemini_generation_failure_preserves_the_reason_and_bounds_work() {
+        for (reason, requests) in [
+            ("EMPTY_RESPONSE", 2),
+            ("MALFORMED_RESPONSE", 2),
+            ("MISSING_THOUGHT_SIGNATURE", 1),
+        ] {
+            let mut server = mockito::Server::new_async().await;
+            let body = serde_json::json!({"error": {"detail": format!("Gemini generation failed: {reason}")}});
+            let mock = server
+                .mock("POST", "/chat/completions")
+                .with_status(502)
+                .with_body(body.to_string())
+                .expect(requests)
+                .create_async()
+                .await;
+            let mut agent = retry_test_agent(server.url(), fast_retry(4));
+            let err = agent.run_turn("finish", |_| {}).await.unwrap_err();
+            assert!(err.to_string().contains(reason), "{err}");
+            assert!(agent.messages().iter().all(|m| m.role != "assistant"));
+            mock.assert_async().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn gemini_reasoning_only_stop_is_corrected_and_accounted_without_logging_text() {
+        let mut server = mockito::Server::new_async().await;
+        let log = tempfile::tempdir().unwrap();
+        let path = log.path().join("requests.jsonl");
+        let chunk = serde_json::json!({
+            "choices":[{"delta":{"reasoning_content":"private thought","content":"  "},"finish_reason":"stop"}],
+            "usage":{"prompt_tokens":197389,"completion_tokens":8187,"completion_tokens_details":{"reasoning_tokens":8187}}
+        });
+        let failure = server
+            .mock("POST", "/chat/completions")
+            .with_body(format!("data: {chunk}\n\ndata: [DONE]\n\n"))
+            .expect(1)
+            .create_async()
+            .await;
+        let good = server
+            .mock("POST", "/chat/completions")
+            .match_body(mockito::Matcher::Regex("brief answer".into()))
+            .with_body(sse_prose("finished"))
+            .expect(1)
+            .create_async()
+            .await;
+        let mut agent = retry_test_agent(server.url(), fast_retry(4));
+        agent.config.max_output_tokens = Some(65_536);
+        agent.config.context_window = Some(1_048_576);
+        agent.config.request_log = Some(path.clone());
+        let answer = agent.run_turn("finish", |_| {}).await.unwrap();
+        assert_eq!(answer, "finished");
+        let log = std::fs::read_to_string(path).unwrap();
+        assert!(!log.contains("private thought"));
+        let first: serde_json::Value = serde_json::from_str(log.lines().next().unwrap()).unwrap();
+        assert_eq!(first["usage"]["completion_tokens"], 8187);
+        assert_eq!(first["usage"]["reasoning_tokens"], 8187);
+        assert_eq!(first["usage"]["non_reasoning_tokens"], 0);
+        assert_eq!(first["saw_reasoning"], true);
+        failure.assert_async().await;
+        good.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn a_filtered_reply_never_retries_or_runs_partial_tools() {
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("POST", "/chat/completions")
+            .with_body(sse_snap_call().replace(
+                r#""finish_reason":"tool_calls""#,
+                r#""finish_reason":"content_filter""#,
+            ))
+            .expect(1)
+            .create_async()
+            .await;
+        let mut agent = retry_test_agent(server.url(), fast_retry(4));
+        let error = agent.run_turn("finish", |_| {}).await.unwrap_err();
+        assert!(error.to_string().contains("content_filter"), "{error}");
+        assert!(agent
+            .messages()
+            .iter()
+            .all(|m| m.role != "assistant" && m.role != "tool"));
+        mock.assert_async().await;
+    }
+
+    #[tokio::test]
     async fn empty_reply_resampling_is_bounded() {
         let mut server = mockito::Server::new_async().await;
-        // Every call returns the degenerate empty reply: first round + two
-        // re-samples = exactly three calls, then the turn ends empty rather
-        // than looping forever.
+        // After one corrected retry, another empty reply must end the turn.
         let empty = server
             .mock("POST", "/chat/completions")
             .with_status(200)
             .with_header("content-type", "text/event-stream")
             .with_body(sse_prose(""))
-            .expect(3)
+            .expect(2)
             .create_async()
             .await;
 
@@ -2680,14 +2858,14 @@ mod tests {
             matches!(
                 err,
                 AgentError::EmptyReply {
-                    attempts: 3,
+                    attempts: 2,
                     output_cap: None,
                     ..
                 }
             ),
             "{err:?}"
         );
-        assert!(err.to_string().contains("empty reply 3 times"), "{err}");
+        assert!(err.to_string().contains("empty reply 2 times"), "{err}");
         // Nothing blank was left in the transcript for a resume to trip on.
         assert!(agent.messages().iter().all(|m| m.role != "assistant"));
         empty.assert_async().await;

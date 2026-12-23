@@ -5,6 +5,13 @@
 
 ---
 
+## Empty Gemini replies — 2026-12-22
+
+An empty answer or a recoverable Gemini generation failure now gets one
+corrected request. A repeated failure surfaces the reason. Request logs
+separate reasoning from other output when the server reports the split.
+See [the retry decision](03-decisions.md#empty-generations-and-retry-cost--2026-12-22).
+
 ## Project memory and cache diagnosis — 2026-12-22
 
 Native project and personal notes persist across sessions. Local learning

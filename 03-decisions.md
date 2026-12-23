@@ -5,6 +5,24 @@
 
 ---
 
+## Empty generations and retry cost — 2026-12-22
+
+Gemini Neon returned ten empty stops across two turns, reporting 68,218
+completion tokens. A completion total can include reasoning. The original
+logs cannot distinguish an upstream failure from a lost stream event.
+
+The Hub reports generation failures through the same error detail over
+HTTP and SSE. A recognized malformed call or empty generation gets one
+short corrective in the next request. A bare empty stop from an older
+Hub shares that limit. Neither the corrective nor an incomplete assistant
+message goes into history. Content filters end the turn, and transport
+failures retain their separate backoff. An output cap keeps the existing
+two chances to split a large write.
+
+Request logs distinguish observed reasoning, answer bytes and tool counts.
+The reasoning count is part of the completion total and is never added
+twice. No reasoning text is recorded.
+
 ## Native memory and portability — 2026-12-22
 
 Keep native notes separate from imported snapshots. Local learning can
