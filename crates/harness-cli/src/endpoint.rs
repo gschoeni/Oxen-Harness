@@ -303,6 +303,8 @@ pub(crate) fn coding_prompt(root: &std::path::Path, tools: &ToolRegistry) -> Str
              For resource lifetimes, test failure after partial progress on the project's configured backends \
              with warnings as errors. Check immediate cleanup of nested resources, including suspended \
              iterators. For cancellation, include pending work and cleanup that itself awaits. \
+             For parsers, compare acceptance and output with a reference implementation on valid \
+             samples and single-token mutations around delimiters in each input mode. \
              Keep checks focused on the requested behavior. ",
         );
     }
@@ -680,6 +682,8 @@ mod tests {
         assert!(prompt.contains("nested resources"));
         assert!(prompt.contains("project's configured backends"));
         assert!(prompt.contains("cleanup that itself awaits"));
+        assert!(prompt.contains("reference implementation"));
+        assert!(prompt.contains("single-token mutations"));
         assert!(prompt.contains("Read named paths directly"));
         assert!(tools.files().unwrap().requires_read());
         let bytes =
