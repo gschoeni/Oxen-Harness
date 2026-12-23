@@ -21,6 +21,7 @@ mod event_lines;
 mod fleet_sink;
 mod fleet_ui;
 mod graphics;
+mod headless;
 mod highlight;
 mod interrupt;
 mod live;
@@ -61,6 +62,9 @@ use crate::turn::{ends_mid_turn, live_enabled};
 #[derive(Debug, Parser)]
 #[command(name = "oxen-harness", version, about)]
 struct Args {
+    #[command(flatten)]
+    headless: headless::Headless,
+
     /// Model to use (any Oxen.ai chat-completions model with tool calling).
     #[arg(long)]
     model: Option<String>,
@@ -446,7 +450,9 @@ async fn main() -> Result<()> {
     if !interactive {
         tools.remove(harness_tools::ASK_USER_TOOL);
     }
-    let config = agent_config(&model, context_window, &tools, &workspace, &ui, args.coding);
+    let mut config = agent_config(&model, context_window, &tools, &workspace, &ui, args.coding);
+    args.headless.apply(&mut config)?;
+    let context_window = config.context_window;
     if args.yolo {
         // The gate is one shared Arc, so this reaches the resume factory, the
         // fleet spawner, and every subagent gate derived from it.
@@ -557,9 +563,11 @@ async fn main() -> Result<()> {
             eprintln!("{}", commands::permissions::yolo_notice(&ui, false));
         }
         let code = commands::print::run(&mut agent, &ui, prompt, &args, workspace.root()).await;
+        let export = args.headless.export(&agent);
         preview::shutdown().await;
         // `exit` runs no destructors: stop the local model now.
         local::release();
+        export?;
         std::process::exit(code);
     }
 
@@ -656,6 +664,49 @@ mod tests {
 
     fn parse(argv: &[&str]) -> Args {
         Args::try_parse_from(argv).expect("valid arguments")
+    }
+
+    #[test]
+    fn explicit_limits_apply_to_a_fresh_headless_run_only() {
+        let args = parse(&[
+            "oxen-harness",
+            "--context-window",
+            "131072",
+            "--max-output-tokens",
+            "32768",
+            "--reasoning-effort",
+            "low",
+            "--trajectory",
+            "out.json",
+            "-p",
+            "fix",
+        ]);
+        let mut config = harness_agent::AgentConfig::default();
+        args.headless.apply(&mut config).unwrap();
+        assert_eq!(config.context_window, Some(131072));
+        assert_eq!(config.effective_response_reserve(), 32768);
+        assert_eq!(config.reasoning_effort.as_deref(), Some("low"));
+        assert_eq!(config.efforts.summary, config.reasoning_effort);
+        let bad = parse(&[
+            "oxen-harness",
+            "-p",
+            "fix",
+            "--context-window",
+            "8192",
+            "--max-output-tokens",
+            "9000",
+        ]);
+        assert!(bad.headless.apply(&mut config).is_err());
+        for flags in [
+            &["--context-window", "131072"][..],
+            &["--max-output-tokens", "0", "-p", "fix"],
+            &["--trajectory", "out.json", "-c", "-p", "fix"],
+        ] {
+            assert!(Args::try_parse_from(
+                std::iter::once("oxen-harness").chain(flags.iter().copied())
+            )
+            .is_err());
+        }
     }
 
     #[test]
