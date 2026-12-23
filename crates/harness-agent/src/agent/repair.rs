@@ -7,7 +7,8 @@
 //! oh-my-pi: **never invent a value — only massage a shape the model almost
 //! got right**, and only in the direction the tool's own schema asks for.
 //!
-//! Two entry points, both pure:
+//! Three pure entry points:
+//! - [`normalize_aliases`] — canonical field names for approval, preview and execution.
 //! - [`heal_json`] — for arguments that don't parse at all: trim a trailing
 //!   fragment and close up to a few unclosed brackets.
 //! - [`coerce_to_schema`] — for parsed arguments the tool rejected: walk the
@@ -43,6 +44,9 @@ pub(super) fn normalize_aliases(tool: &str, args: &mut Value) -> Result<bool, St
         READ_FILE_TOOL | WRITE_FILE_TOOL | EDIT_FILE_TOOL => {
             let mut changed = rename(args, "file_path", "path")?;
             changed |= rename(args, "filePath", "path")?;
+            if tool == WRITE_FILE_TOOL {
+                changed |= rename(args, "content", "contents")?;
+            }
             if tool == EDIT_FILE_TOOL {
                 changed |= edit(args)?;
                 if let Some(edits) = args.get_mut("edits").and_then(Value::as_array_mut) {

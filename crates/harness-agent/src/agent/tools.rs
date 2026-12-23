@@ -1063,6 +1063,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn write_content_alias_preserves_previews_and_rejects_ambiguous_payloads() {
+        let dir = tempfile::tempdir().unwrap();
+        let (server, mocks) = scripted_server(&[
+            (
+                "new",
+                "write_file",
+                r#"{"filePath":"a.txt","content":"line\n"}"#,
+            ),
+            (
+                "both",
+                "write_file",
+                r#"{"path":"b.txt","content":"a","contents":"b"}"#,
+            ),
+        ])
+        .await;
+        let tools =
+            ToolRegistry::default_for_workspace(harness_tools::Workspace::new(dir.path()).unwrap());
+        let (mut agent, store, session) = agent_with(server.url(), tools, None);
+        let mut preview = String::new();
+        agent
+            .run_turn("go", |event| {
+                if let AgentEvent::ToolStart {
+                    call_id, arguments, ..
+                } = event
+                {
+                    if call_id == "new" {
+                        preview.clone_from(arguments);
+                    }
+                }
+            })
+            .await
+            .unwrap();
+        for m in mocks {
+            m.assert_async().await;
+        }
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&preview).unwrap(),
+            serde_json::json!({"path":"a.txt","contents":"line\n"})
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+            "line\n"
+        );
+        assert!(!dir.path().join("b.txt").exists());
+        assert!(tool_results(&store, &session)[1].contains("both content and contents"));
+    }
+
+    #[tokio::test]
     async fn file_aliases_apply_to_batched_edits_and_survive_resume() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("file.txt");
