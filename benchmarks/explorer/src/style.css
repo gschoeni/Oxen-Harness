@@ -299,6 +299,7 @@ nav svg,
   border-radius: 50%;
 }
 .context {
+  flex-wrap: wrap;
   margin-top: 17px;
   gap: 18px;
   font-size: 13px;

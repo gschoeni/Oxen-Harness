@@ -7,7 +7,10 @@ review. Neither path uploads results or opens a pull request.
 
 See the [six-task pilot](../../plans/harbor-pilot-2026-12-23.md) for the
 matched comparison and its limitations. Recompute it offline from the
-repository root with `python3 benchmarks/harbor/report.py benchmarks/harbor/pilot.csv`.
+repository root with
+`python3 benchmarks/harbor/report.py benchmarks/harbor/{pilot,repeat}.csv`.
+The `candidate` rows are the previous run. The `repeat` rows are three
+new attempts per task with the same model, effort and task inputs.
 
 ## Run a pilot
 

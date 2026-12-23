@@ -4,11 +4,13 @@ import { buildTrace, parseRecording, matches, activity, failureNotes } from './t
 
 const run = local[0]
 
-test('verifier notes distinguish the six failed recordings without labeling successful runs', () => {
+test('verifier notes distinguish failed recordings without labeling successful runs', () => {
   const failures = local.filter((r) => !r.score)
   expect(Object.keys(failureNotes).sort()).toEqual(failures.map((r) => r.key).sort())
   for (const r of failures) {
     const note = failureNotes[r.key]
+    expect(note?.trim()).toBeTruthy()
+    if (r.id === 'repeat') continue
     if (snapshot.traces[r.key].interrupted) expect(note).toMatch(/rate limit/i)
     else if (r.task === 'cancel-async-tasks') expect(note).toMatch(/cleanup/i)
     else if (r.id === 'candidate') expect(note).toMatch(/open/i)

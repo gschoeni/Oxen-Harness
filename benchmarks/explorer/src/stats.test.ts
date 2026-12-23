@@ -13,7 +13,7 @@ import {
 } from './stats'
 
 test('reproduces the matched pilot, including task and suite weighting', () => {
-  const rows = rank('all')
+  const rows = rank('all', 'candidate')
   expect(rows).toHaveLength(26)
   const oxen = rows.find((r) => r.id === 'candidate')!
   expect(oxen).toMatchObject({ score: 0.75, passes: 13, count: 14 })
@@ -26,8 +26,40 @@ test('reproduces the matched pilot, including task and suite weighting', () => {
   expect(compare('candidate', 'goose', 'all')).toHaveLength(6)
 })
 
+test('ranks the fresh build alone and counts three new trials per task', () => {
+  const rows = rank('all')
+  expect(rows).toHaveLength(26)
+  expect(rows.filter((r) => !snapshot.info[r.id]).map((r) => r.id)).toEqual(['repeat'])
+  const pairs = compare('repeat', 'candidate', 'all')
+  expect(pairs).toHaveLength(6)
+  for (const { main, peer } of pairs) {
+    expect(main).toHaveLength(3)
+    expect(peer.length).toBeGreaterThan(0)
+    expect(main.every((r) => snapshot.traces[r.key])).toBe(true)
+  }
+  const delta = breakdown('candidate', 'all', 'score').rows
+  for (const { main, peer, task } of pairs) {
+    expect(delta.find((r) => r.task === task)).toMatchObject({
+      a: main.filter((r) => r.score).length / 3,
+      b: peer.filter((r) => r.score).length / peer.length,
+    })
+  }
+})
+
+test('breaks the repeat run’s score tie with Copilot CLI by reference cost', () => {
+  const rows = standings(rank('all'), false)
+  const oxen = rows.find((r) => r.id === 'repeat')!
+  const copilot = rows.find((r) => r.id === 'copilot-cli')!
+  expect(oxen).toMatchObject({ place: 7, passes: 17, count: 18 })
+  expect(oxen.score).toBeCloseTo(11 / 12, 10)
+  expect(oxen.cost).toBeCloseTo(0.05257993208, 9)
+  expect(oxen.score).toBe(copilot.score)
+  expect(copilot.cost).toBeLessThan(oxen.cost)
+  expect(copilot.place).toBe(6)
+})
+
 test('excludes incomplete experiments and never treats missing grades as failures', () => {
-  expect(local).toHaveLength(48)
+  expect(local).toHaveLength(66)
   expect(snapshot.catalog).toHaveLength(195)
   expect(runs.filter((r) => r.id === 'claude-code')).toHaveLength(15)
   expect(snapshot.catalog.filter((t) => t.light)).toHaveLength(137)
@@ -59,7 +91,7 @@ test('drill-downs partition the exact trials counted by a bar, even at decimal b
   const trials = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7]
   expect(bin(trials, 6).flat()).toEqual(trials)
   for (const metric of ['cost', 'input', 'output', 'uncached'] as const) {
-    const runs = local.filter((r) => r.id === 'candidate')
+    const runs = local.filter((r) => r.id === 'repeat')
     const bins = histogram(runs, 7, (r) => r[metric])
     expect(
       bins
@@ -84,14 +116,20 @@ test('labels public ties and keeps them separate from local ranks', () => {
   expect(publicRows).toHaveLength(25)
   expect(publicRows.filter((r) => r.place === 1)).toHaveLength(15)
   expect(publicRows.some((r) => r.id === 'candidate')).toBe(false)
-  expect(standings(rank('all'), false).find((r) => r.id === 'candidate')?.place).toBe(19)
+  expect(standings(rank('all', 'candidate'), false).find((r) => r.id === 'candidate')?.place).toBe(
+    19,
+  )
 })
 
 test('finds the largest absolute shortfall for the selected metric, in the right direction', () => {
-  const missed = breakdown('goose', 'all', 'score').worst
+  const missed = breakdown('goose', 'all', 'score', 'candidate').worst
   expect(missed?.task).toBe('httpx-streaming-json-iteration')
   expect(missed?.difference).toBe(0.5)
-  expect(breakdown('goose', 'terminal-bench-2.1', 'score').worst).toBeUndefined()
-  expect(breakdown('goose', 'all', 'output').worst?.task).toBe('tomlkit-toml-table-converters')
-  expect(breakdown('goose', 'terminal-bench-2.1', 'output').worst?.task).toBe('regex-log')
+  expect(breakdown('goose', 'terminal-bench-2.1', 'score', 'candidate').worst).toBeUndefined()
+  expect(breakdown('goose', 'all', 'output', 'candidate').worst?.task).toBe(
+    'tomlkit-toml-table-converters',
+  )
+  expect(breakdown('goose', 'terminal-bench-2.1', 'output', 'candidate').worst?.task).toBe(
+    'regex-log',
+  )
 })

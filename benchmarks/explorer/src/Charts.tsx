@@ -6,12 +6,14 @@ import {
   display,
   frontier,
   histogram,
+  localNames,
   metricNames,
   name,
   percent,
   publicNames,
   usd,
   type Axis,
+  type Build,
   type Metric,
   type Run,
   type Suite,
@@ -71,7 +73,7 @@ function Plot({ rows, metric, inspect }: { metric: Axis } & ChartProps) {
     r,
     x: x(r[metric]),
     y: y(r.score),
-    featured: r.id === 'candidate',
+    featured: Boolean(localNames[r.id]),
     optimal: curve.includes(r),
   }))
   const selected = pts.find((p) => p.r.id === focus)
@@ -282,7 +284,7 @@ export function Pareto({ rows, inspect }: ChartProps) {
 }
 
 export function Leaders({ rows, inspect, all }: { all: () => void } & ChartProps) {
-  const show = rows.filter((r, i) => i < 5 || r.id === 'candidate')
+  const show = rows.filter((r, i) => i < 5 || localNames[r.id])
   return (
     <section className="card leaders">
       <div className="card-head">
@@ -299,7 +301,7 @@ export function Leaders({ rows, inspect, all }: { all: () => void } & ChartProps
       </div>
       {show.map((r) => (
         <button
-          className={'leader-grid leader ' + (r.id === 'candidate' ? 'highlight' : '')}
+          className={'leader-grid leader ' + (localNames[r.id] ? 'highlight' : '')}
           onClick={() => inspect(r.id)}
           key={r.id}
         >
@@ -318,16 +320,22 @@ export function Leaders({ rows, inspect, all }: { all: () => void } & ChartProps
   )
 }
 export function Breakdown({
+  build,
   suite,
   openTask,
 }: {
+  build: Build
   suite: Suite
   openTask: (id: string, peer: string) => void
 }) {
   const [metric, setMetric] = useState<Metric>('output')
   const [other, setOther] = useState('goose')
-  const { rows, worst } = breakdown(other, suite, metric)
-  const options = { oxen: 'Oxen baseline', ...publicNames }
+  const { rows, worst } = breakdown(other, suite, metric, build)
+  const options = {
+    ...(build === 'repeat' ? { candidate: localNames.candidate } : { repeat: 'Oxen latest' }),
+    oxen: localNames.oxen,
+    ...publicNames,
+  }
   const max = metric === 'score' ? 1 : Math.max(...rows.flatMap((t) => [t.a, t.b]))
   const labels: Record<string, string> = {
     'httpx-streaming-json-iteration': 'HTTPX streaming',
@@ -360,7 +368,7 @@ export function Breakdown({
       <div className="legend">
         <span>
           <i />
-          Oxen
+          {name(build)}
         </span>
         <span>
           <i className="peer" />

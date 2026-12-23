@@ -11,6 +11,7 @@ import {
   Coins,
   Cpu,
   Download,
+  GitBranch,
   Layers3,
   LayoutGrid,
   ListChecks,
@@ -23,18 +24,21 @@ import { Board, Harness, RunList, TaskDetail, Tasks, Traces } from './Explore'
 import { Terrain } from './Terrain'
 import { Delta, Dialog, Pick } from './ui'
 import {
+  buildLabels,
   compact,
   inSuite,
   local,
   name,
   title,
   percent,
+  previous,
   rank,
   standings,
   snapshot,
   suites,
   summary,
   usd,
+  type Build,
   type Run,
   type Suite,
 } from './stats'
@@ -52,7 +56,7 @@ const pages = [
 const current = () => pages.find((p) => location.hash.split('/')[0] === '#' + p.key) ?? pages[0]
 type Detail =
   | { kind: 'Methodology' }
-  | { kind: 'Oxen vs baseline' }
+  | { kind: 'Compare runs' }
   | { kind: 'Harness results'; id: string }
   | { kind: 'Task details'; id: string; initial?: string; peer?: string }
   | { kind: 'Trial trace'; run: Run }
@@ -73,14 +77,16 @@ function Method() {
       </p>
       <p>
         We average graded trials for each task, then average tasks within each suite and give the
-        two suites equal weight. For example, Oxen passed 13 of 14 trials, but one of the two
-        DeepSWE tasks failed. That gives 50% on DeepSWE and 100% on Terminal-Bench, or 75% overall.
+        two suites equal weight. The latest run has three fresh attempts per task. The previous run
+        had one attempt per DeepSWE task and three per terminal task. Both runs used the same tasks
+        during development. Repair sessions are excluded.
       </p>
       <h3>Costs and changes</h3>
       <p>
         Reference costs per million tokens are $0.13 for new input, $0.002 for cached input and
-        $0.59 for output. Changes compare Oxen with its earlier baseline on the selected suites.
-        Pass rate changes use percentage points (pp). A task counts as solved if any trial passed.
+        $0.59 for output. The latest run compares with the previous run. The previous run compares
+        with the original baseline. Pass rate changes use percentage points (pp). A task counts as
+        solved if any trial passed.
       </p>
       <h3>Sources</h3>
       <p>
@@ -111,9 +117,9 @@ function Method() {
     </>
   )
 }
-function Baseline({ suite }: { suite: Suite }) {
-  const now = summary('candidate', suite)
-  const base = summary('oxen', suite)
+function Comparison({ suite, build }: { suite: Suite; build: Build }) {
+  const base = previous[build]
+  const columns = [summary(base, suite), summary(build, suite)]
   return (
     <>
       <h3>{suites[suite]}</h3>
@@ -121,34 +127,36 @@ function Baseline({ suite }: { suite: Suite }) {
         <thead>
           <tr>
             <th>Metric</th>
-            <th>Baseline</th>
-            <th>Oxen</th>
+            <th>{base === 'oxen' ? 'Baseline' : buildLabels[base]}</th>
+            <th>{buildLabels[build]}</th>
           </tr>
         </thead>
         <tbody>
           <tr>
             <th>Trials passed</th>
-            <td>
-              {base.passes}/{base.count}
-            </td>
-            <td>
-              {now.passes}/{now.count}
-            </td>
+            {columns.map((r) => (
+              <td key={r.id}>
+                {r.passes}/{r.count}
+              </td>
+            ))}
           </tr>
           <tr>
             <th>Pass rate</th>
-            <td>{percent(base.score)}</td>
-            <td>{percent(now.score)}</td>
+            {columns.map((r) => (
+              <td key={r.id}>{percent(r.score)}</td>
+            ))}
           </tr>
           <tr>
             <th>Cost per trial</th>
-            <td>{usd(base.cost)}</td>
-            <td>{usd(now.cost)}</td>
+            {columns.map((r) => (
+              <td key={r.id}>{usd(r.cost)}</td>
+            ))}
           </tr>
           <tr>
             <th>Output tokens</th>
-            <td>{Math.round(base.output).toLocaleString()}</td>
-            <td>{Math.round(now.output).toLocaleString()}</td>
+            {columns.map((r) => (
+              <td key={r.id}>{Math.round(r.output).toLocaleString()}</td>
+            ))}
           </tr>
         </tbody>
       </table>
@@ -157,25 +165,31 @@ function Baseline({ suite }: { suite: Suite }) {
         suite equal weight overall. Cost uses the same reference prices for both builds.
       </p>
       {suite !== 'terminal-bench-2.1' && (
-        <p>Oxen had one attempt per DeepSWE task. The baseline had three.</p>
+        <p>
+          The previous run had one attempt per DeepSWE task. The latest run and the baseline had
+          three.
+        </p>
       )}
     </>
   )
 }
 
 function Metrics({
+  build,
   suite,
   data,
   inspect,
   compare,
 }: {
   compare: () => void
+  build: Build
   suite: Suite
   data: Run[]
   inspect: (r: Run) => void
 }) {
-  const now = summary('candidate', suite),
-    base = summary('oxen', suite)
+  const now = summary(build, suite)
+  const base = summary(previous[build], suite)
+  const against = base.id === 'oxen' ? 'baseline' : 'previous run'
   const attempts = [...new Set(data.map((r) => r.task))]
     .map((id) => {
       const list = data.filter((r) => r.task === id)
@@ -185,35 +199,41 @@ function Metrics({
   const solved = attempts.filter((r) => r.score).length
   const change = (k: 'output' | 'cost') => (now[k] / base[k] - 1) * 100
   return (
-    <section className="card metrics" aria-label="Oxen compared with baseline">
-      <div title={'Oxen baseline · ' + percent(base.score)}>
+    <section className="card metrics" aria-label={'Oxen compared with ' + against}>
+      <div title={name(base.id) + ' · ' + percent(base.score)}>
         <span>
           <CheckCircle2 />
           Pass rate
         </span>
         <strong>
           {percent(now.score)}
-          <Delta compare={compare} value={(now.score - base.score) * 100} positive suffix=" pp" />
+          <Delta
+            against={against}
+            compare={compare}
+            value={(now.score - base.score) * 100}
+            positive
+            suffix=" pp"
+          />
         </strong>
       </div>
-      <div title={'Oxen baseline · ' + usd(base.cost)}>
+      <div title={name(base.id) + ' · ' + usd(base.cost)}>
         <span>
           <Coins />
           Cost per trial
         </span>
         <strong>
           {usd(now.cost)}
-          <Delta compare={compare} value={change('cost')} />
+          <Delta against={against} compare={compare} value={change('cost')} />
         </strong>
       </div>
-      <div title={'Oxen baseline · ' + compact(Math.round(base.output))}>
+      <div title={name(base.id) + ' · ' + compact(Math.round(base.output))}>
         <span>
           <ChartNoAxesColumn />
           Output tokens
         </span>
         <strong>
           {compact(Math.round(now.output))}
-          <Delta compare={compare} value={change('output')} />
+          <Delta against={against} compare={compare} value={change('output')} />
         </strong>
       </div>
       <div>
@@ -241,6 +261,7 @@ function Metrics({
 }
 function App() {
   const [page, setPage] = useState(current)
+  const [build, setBuild] = useState<Build>('repeat')
   const [suite, setSuite] = useState<Suite>('all')
   const [publicBoard, setPublic] = useState(false)
   const official = page.key === 'leaderboard' && publicBoard
@@ -267,9 +288,9 @@ function App() {
     window.addEventListener('hashchange', change)
     return () => window.removeEventListener('hashchange', change)
   }, [])
-  const rows = useMemo(() => rank(suite), [suite])
+  const rows = useMemo(() => rank(suite, build), [suite, build])
   const results = useMemo(() => standings(rows, official), [rows, official])
-  const data = local.filter((r) => r.id === 'candidate' && inSuite(suite, r))
+  const data = local.filter((r) => r.id === build && inSuite(suite, r))
   const csv = [
     'rank,harness,pass_rate,cost_per_trial,graded_trials',
     ...results.map((r) => [r.place, name(r.id), r.score, r.cost, r.count].join(',')),
@@ -322,6 +343,15 @@ function App() {
             </span>
           </div>
           <div className="context">
+            {!official && page.key !== 'traces' && (
+              <Pick
+                icon={<GitBranch size={16} />}
+                label="Oxen run"
+                value={build}
+                onChange={setBuild}
+                options={buildLabels}
+              />
+            )}
             {!official && (
               <Pick
                 icon={<Layers3 size={16} />}
@@ -348,7 +378,8 @@ function App() {
         {page.key === 'overview' ? (
           <>
             <Metrics
-              compare={() => show({ kind: 'Oxen vs baseline' })}
+              build={build}
+              compare={() => show({ kind: 'Compare runs' })}
               data={data}
               suite={suite}
               inspect={inspectRun}
@@ -357,6 +388,8 @@ function App() {
               <Pareto rows={rows} inspect={inspect} />
               <Leaders rows={rows} inspect={inspect} all={() => (location.hash = 'leaderboard')} />
               <Breakdown
+                key={build}
+                build={build}
                 suite={suite}
                 openTask={(id, peer) => show({ kind: 'Task details', id, peer })}
               />
@@ -369,7 +402,7 @@ function App() {
         ) : page.key === 'leaderboard' ? (
           <Board source={results} inspect={inspect} official={official} setOfficial={setPublic} />
         ) : page.key === 'tasks' ? (
-          <Tasks key={suite} suite={suite} inspectTask={inspectTask} />
+          <Tasks build={build} key={suite} suite={suite} inspectTask={inspectTask} />
         ) : (
           <Traces key={suite} suite={suite} inspectRun={inspectRun} />
         )}
@@ -401,12 +434,12 @@ function App() {
                   {stack.at(-2)?.kind}
                 </button>
               )}
-              {sheet.kind === 'Oxen vs baseline' ? (
-                <Baseline suite={suite} />
+              {sheet.kind === 'Compare runs' ? (
+                <Comparison suite={suite} build={build} />
               ) : sheet.kind === 'Task details' ? (
                 <TaskDetail
                   id={sheet.id}
-                  initial={sheet.initial}
+                  initial={sheet.initial ?? build}
                   peer={sheet.peer}
                   inspectRun={inspectRun}
                 />

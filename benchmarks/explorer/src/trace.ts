@@ -5,6 +5,8 @@ import { failed, snapshot, type Run, type Step } from './stats'
 const unclosedIterators =
   'The response closed, but Trio reported that both aiter_bytes and aiter_raw were still open after a decoding error.'
 export const failureNotes: Partial<Record<string, string>> = {
+  'httpx-streaming-json-iteration__Y5pJMrZ':
+    'JSON iteration closed the response but cached the whole stream. Byte and text readers could replay data that had already been consumed.',
   'httpx-streaming-json-iteration__ZXY2Tyr':
     'The response closed, but Trio reported that the underlying aiter_raw iterator was still open after a decoding error.',
   'httpx-streaming-json-iteration__XERtNCQ': unclosedIterators,

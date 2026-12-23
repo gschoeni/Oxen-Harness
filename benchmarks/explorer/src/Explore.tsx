@@ -34,6 +34,7 @@ import {
   taskUrl,
   title,
   usd,
+  type Build,
   type Run,
   type Suite,
 } from './stats'
@@ -99,7 +100,11 @@ function Segments({
     </div>
   )
 }
-export function Tasks({ suite, inspectTask }: { suite: Suite } & Pick<Selectors, 'inspectTask'>) {
+export function Tasks({
+  suite,
+  build,
+  inspectTask,
+}: { suite: Suite; build: Build } & Pick<Selectors, 'inspectTask'>) {
   const [query, search] = useState('')
   const [source, setSource] = useState(0)
   const [tag, filter] = useState('all')
@@ -145,7 +150,7 @@ export function Tasks({ suite, inspectTask }: { suite: Suite } & Pick<Selectors,
       <div className="task-list">
         {list.map((t) => {
           const info = descriptions[t.task]
-          const group = local.filter((r) => r.id === 'candidate' && r.task === t.task)
+          const group = local.filter((r) => r.id === build && r.task === t.task)
           const contents = (
             <>
               <div className="split">
@@ -260,7 +265,7 @@ export function Board({
         {shown.map((row) => (
           <button
             key={row.id}
-            className={'board-row data-row ' + (row.id === 'candidate' ? 'highlight' : '')}
+            className={'board-row data-row ' + (localNames[row.id] ? 'highlight' : '')}
             onClick={() => inspect(row.id)}
           >
             <span>
@@ -433,9 +438,9 @@ export function Traces({ suite, inspectRun }: { suite: Suite } & Pick<Selectors,
 export function TaskDetail({
   id,
   inspectRun,
-  initial = 'candidate',
+  initial,
   peer,
-}: { id: string; initial?: string; peer?: string } & Pick<Selectors, 'inspectRun'>) {
+}: { id: string; initial: string; peer?: string } & Pick<Selectors, 'inspectRun'>) {
   const task = tasks.find((t) => t.task === id)!
   const [h, select] = useState(initial)
   const group = runs.filter((r) => r.task === id)
@@ -461,7 +466,7 @@ export function TaskDetail({
             <span>Cost</span>
             <span>Output</span>
           </div>
-          {['candidate', peer].map((k) => {
+          {[initial, peer].map((k) => {
             const attempts = group.filter((r) => r.id === k)
             return (
               <button key={k} aria-pressed={k === h} onClick={() => select(k)}>

@@ -23,10 +23,16 @@ The [six failure investigations](plans/harbor-pilot-2026-12-23.md#follow-up-on-t
 led to a Python iterator lifetime advisory, focused verification guidance,
 and a longer rate-limit retry window for unattended coding. Fresh runs
 passed cancellation and TOML. HTTPX passed twice in four development runs,
-including the one on the latest build. The pilot score remains unchanged.
+including the one on the latest build. These diagnostics are excluded from
+the matched comparison.
 
-[Oxen Bench](benchmarks/explorer/README.md) now compares the pilot with
-25 public harnesses on the same tasks. It includes the task catalog, 48
+[The fresh run](plans/harbor-pilot-2026-12-23.md#fresh-run-after-the-fixes)
+passed 17/18 trials, including 2/3 on HTTPX. Oxen moved from 19th to 7th of
+26 on the matched tasks. The suite mean rose to 91.7% and reference cost
+rose to $0.0526 per trial. No submission was made.
+
+[Oxen Bench](benchmarks/explorer/README.md) compares either run with
+25 public harnesses on the same tasks. It includes the task catalog, 66
 local trace summaries, public trace links, cost and token distributions,
 and a separate full-suite leaderboard snapshot. The trace viewer opens
 matching local ATIF recordings as conversations with tool inputs, results

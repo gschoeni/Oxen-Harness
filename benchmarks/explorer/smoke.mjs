@@ -69,6 +69,21 @@ test('explore the built app without a network connection', async (t) => {
     highlightedName: 'rgb(113, 42, 204)',
     accent: 'rgb(141, 52, 255)',
   })
+  const run = page.getByRole('combobox', { name: 'Oxen run' })
+  assert.equal(await run.inputValue(), 'repeat')
+  await page.locator('.delta').nth(1).click()
+  await dialog.getByText('$0.0439', { exact: true }).first().waitFor()
+  await dialog.getByText(/18$/, { exact: true }).first().waitFor()
+  await close()
+  await choose('Comparison harness', 'candidate')
+  await page.locator('.paired button').first().click()
+  assert.deepEqual(await dialog.locator('.compare-detail button .identity').allTextContents(), [
+    'Oxen',
+    'Oxen previous',
+  ])
+  assert.equal(await dialog.locator('.run-list button').count(), 3)
+  await close()
+  await choose('Oxen run', 'candidate')
   await page.locator('.delta').nth(1).click()
   await dialog.getByText('$0.1316', { exact: true }).waitFor()
   await close()
@@ -115,7 +130,11 @@ test('explore the built app without a network connection', async (t) => {
   assert.equal(await dialog.locator('.run-list button').count(), 10)
   await close()
   await button('View all').click()
+  assert.equal(await run.inputValue(), 'candidate')
+  await choose('Oxen run', 'repeat')
+  await page.locator('.data-row.highlight').getByText('Oxen', { exact: true }).waitFor()
   await button('Public board').click()
+  assert.equal(await run.count(), 0)
   assert.equal(await page.locator('.data-row').count(), 25)
   assert.equal(await page.locator('.data-row.highlight').count(), 0)
   const exporting = page.waitForEvent('download')
@@ -123,11 +142,19 @@ test('explore the built app without a network connection', async (t) => {
   assert.equal((await exporting).suggestedFilename(), 'oxen-bench-public.csv')
   await page.setViewportSize({ width: 375, height: 812 })
   await navigate('Tasks')
+  assert.equal(await run.inputValue(), 'repeat')
+  assert.equal(
+    await page.locator('.task-card .status').filter({ hasText: '/ 3 passed' }).count(),
+    6,
+  )
   await button('Full catalog').click()
   assert.equal(await page.locator('.task-card').count(), 195)
   await button('Light suite').click()
   assert.equal(await page.locator('.task-card').count(), 137)
   await navigate('Traces')
+  await choose('Build', 'repeat')
+  assert.equal(await page.locator('.run-list button').count(), 18)
+  await choose('Build', 'all')
   await page.getByRole('button', { name: /ZXY2Tyr/ }).click()
   await dialog.getByText('Recorded task', { exact: true }).waitFor()
   await dialog.getByText('Here is my answer.').waitFor()

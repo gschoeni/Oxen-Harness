@@ -110,6 +110,7 @@ oxen-harness/
 - `benchmarks/harbor/manifest.py` and `test_manifest.py` — versioned Linux release manifest and digest.
 - `benchmarks/harbor/report.py` and `test_report.py` — per-task and per-suite scoring, comparable token costs and coverage.
 - `benchmarks/harbor/pilot.csv` — trial IDs, rewards and token counts for the six-task comparison.
+- `benchmarks/harbor/repeat.csv` — three fresh attempts per task on the revised coding profile.
 - `benchmarks/explorer/README.md` — Oxen Bench setup, interpretation and snapshot provenance.
 - `benchmarks/explorer/{index.html,package.json,package-lock.json,tsconfig.json,.gitignore}` — standalone Vite app and toolchain.
 - `benchmarks/explorer/public/{oxen.svg,marks/}` — Oxen Hub mascot and public harness marks.

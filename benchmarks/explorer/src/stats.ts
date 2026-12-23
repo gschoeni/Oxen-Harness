@@ -1,5 +1,6 @@
 import data from './snapshot.json?raw'
 import csv from '../../harbor/pilot.csv?raw'
+import repeatCsv from '../../harbor/repeat.csv?raw'
 
 export type Suite = 'terminal-bench-2.1' | 'deep-swe' | 'all'
 export const suites: Record<Suite, string> = {
@@ -91,8 +92,12 @@ export const tasks = Object.keys(descriptions).map((id) =>
   snapshot.catalog.find((t) => t.task === id)!,
 )
 export const title = (id: string) => descriptions[id]?.[0] ?? id
+export const buildLabels = { repeat: 'Latest run', candidate: 'Previous run' }
+export type Build = keyof typeof buildLabels
+export const previous = { repeat: 'candidate', candidate: 'oxen' } as const
 export const localNames: Record<string, string> = {
-  candidate: 'Oxen',
+  repeat: 'Oxen',
+  candidate: 'Oxen previous',
   oxen: 'Oxen baseline',
   'wire-probe': 'Wire probe',
   'short-prompt': 'Short prompt',
@@ -114,10 +119,8 @@ function trial([id, key, path, score, input, cached, output]: Row) {
 }
 export type Run = ReturnType<typeof trial>
 // report.py writes identifiers with no commas and empty rewards for ungraded rows.
-const pilot = csv
-  .trim()
-  .split(/\r?\n/)
-  .slice(1)
+const pilot = [repeatCsv, csv]
+  .flatMap((text) => text.trim().split(/\r?\n/).slice(1))
   .flatMap((line) => {
     const [id, key, path, reward, input, cached, output] = line.split(',')
     return reward ? [trial([id, key, path, +reward, +input, +cached, +output])] : []
@@ -170,9 +173,9 @@ export function summary(id: string, suite: Suite) {
   }
 }
 export type Summary = ReturnType<typeof summary>
-export function rank(s: Suite) {
+export function rank(s: Suite, build: Build = 'repeat') {
   const required = tasks.filter((t) => inSuite(s, t)).length
-  return ['candidate', ...Object.keys(snapshot.info)]
+  return [build, ...Object.keys(snapshot.info)]
     .map((id) => summary(id, s))
     .filter((r) => r.tasks === required)
     .sort((a, b) => b.score - a.score || a.cost - b.cost)
@@ -229,8 +232,8 @@ export function standings(rows: Summary[], official: boolean) {
   return rows.map((r, i) => ({ ...r, place: i + 1 }))
 }
 
-export function breakdown(other: string, suite: Suite, metric: Metric) {
-  const rows = compare('candidate', other, suite).map(({ task, main, peer }) => {
+export function breakdown(other: string, suite: Suite, metric: Metric, build: Build = 'repeat') {
+  const rows = compare(build, other, suite).map(({ task, main, peer }) => {
     const a = mean(main.map((r) => r[metric])),
       b = mean(peer.map((r) => r[metric]))
     return { task, a, b, difference: metric === 'score' ? b - a : a - b }

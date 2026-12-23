@@ -185,9 +185,11 @@ def build(folder):
         for b in SUITES
         for t in benches[b]["subsets"]["full"]
     ]
-    with (ROOT.parent / "harbor/pilot.csv").open() as file:
-        pilot = [r for r in csv.DictReader(file) if r["reward"]]
-    local = {"oxen", "candidate", "wire-probe", "short-prompt"}
+    pilot = []
+    for filename in ("pilot.csv", "repeat.csv"):
+        with (ROOT.parent / "harbor" / filename).open() as file:
+            pilot.extend(r for r in csv.DictReader(file) if r["reward"])
+    local = {"oxen", "candidate", "wire-probe", "short-prompt", "repeat"}
     ids = {r["trial"] for r in pilot if r["harness"] in local}
     peers = {r["trial"] for r in pilot if r["harness"] not in local}
     tasks = {r["task"] for r in pilot}

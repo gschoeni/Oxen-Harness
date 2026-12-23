@@ -1,13 +1,71 @@
 # Oxen Harness pilot · December 23, 2026
 
-**Hold submission.** The candidate matched the baseline's 75% suite-weighted
+## Fresh run after the fixes
+
+**Oxen passed 17 of 18 trials and placed 7th of 26 locally.** The score
+rose from 75.0% to 91.7% on this six-task slice. The sole failure was in
+HTTPX. Both suites have equal weight, so the 5/6 DeepSWE result matters as
+much as the 12/12 Terminal-Bench result. The raw pass fraction is 94.4%.
+
+| Matched build | Terminal-Bench | DeepSWE | Suite mean | Reference USD / trial | Local position |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Previous Oxen | 12/12 | 1/2 | 75.0% | $0.04389 | 19/26 |
+| Latest Oxen | 12/12 | 5/6 | 91.7% | $0.05258 | 7/26 |
+
+Each ranking compares one Oxen build with the same 25 public peers in
+[Oxen Bench](../benchmarks/explorer/README.md). Copilot CLI also scored
+91.7% and placed sixth on lower cost ($0.04230). Claude Code scored 87.5%
+at $0.03500 and Goose scored 79.2% at $0.03605. All six entries above Oxen
+cost less per trial. Oxen remains off the score versus cost Pareto frontier.
+
+| Task | Previous | Latest | Latest reference USD / trial |
+| --- | ---: | ---: | ---: |
+| Async cancellation | 3/3 | 3/3 | $0.02143 |
+| Log date extraction | 3/3 | 3/3 | $0.02294 |
+| Log summary by date | 3/3 | 3/3 | $0.00199 |
+| Multi-source data merge | 3/3 | 3/3 | $0.00392 |
+| HTTPX streaming JSON | 0/1 | 2/3 | $0.04512 |
+| TOML table conversions | 1/1 | 3/3 | $0.14006 |
+
+**Where to focus next.** TOML accounts for 97% of the net increase in
+weighted cost. Its mean reference cost grew from $0.10639 to $0.14006.
+Examine repeated checks on this task before reducing verification across
+all tasks. The comparison has only one previous TOML sample. Across all
+tasks, weighted output rose from 51,909 to 57,375 tokens per trial and
+weighted reference cost rose 19.8%.
+
+HTTPX trial `Y5pJMrZ` passed 106/108 new and 1,404/1,404 existing checks.
+The patch buffered the response and tracked consumption for JSON alone.
+In an independent replay, a second JSON iteration raised `StreamConsumed`,
+but byte and text readers could still read the cached body. Trials
+`QtFd6Wj` and `yyXTvLz` passed all 1,512 checks each. All three patches
+passed both independent cleanup tests and all 580 JSON comparisons after
+grading. The replay case exercises a separate requirement.
+
+**Run conditions.** The [18 new trials](../benchmarks/harbor/repeat.csv)
+used the same six tasks, DeepSeek V4.1 Flash at low effort, Harbor 0.31.0
+and the original verifiers. Each attempt started from scratch with the same
+Linux binary, up to three trials at a time. The checkout was `52ab90a`.
+Production code was unchanged from `bfc46a3`. No repair prompts, extra test
+inputs or saved patches were supplied. Every attempt was graded and counted.
+The meter and CLI agreed on all token totals. Estimated Oxen.ai spend was
+**$2.20** for 848 successful requests, with no rate limits. Cached input was
+99.33% of 81,730,953 prompt tokens. Output totaled 801,755 tokens.
+
+This is a development set with prior exposure, few attempts and different
+provider conditions from the original pilot. It cannot isolate the effect of
+the changes or establish a public rank. Submission remains on hold.
+
+## Original pilot
+
+The candidate matched the baseline's 75% suite-weighted
 score at about one third of the normalized cost. It passed all 12 terminal
 attempts and one of two repository attempts. The HTTPX failure repeated
 across builds. Goose averaged 79.2% with lower token costs on the same
 tasks. These data support an efficiency improvement. They give little
 evidence for a change in task success.
 
-## Matched results
+### Original matched results
 
 The two suites each receive half the weight. A raw count of 13/14 overweights
 the four terminal tasks because each had three attempts. There was only one
@@ -282,12 +340,13 @@ Use a fresh holdout for decisions about release quality.
 
 ## Reproduce the arithmetic
 
-The [snapshot](../benchmarks/harbor/pilot.csv) contains only trial identifiers,
+The [original CSV](../benchmarks/harbor/pilot.csv) and
+[repeat CSV](../benchmarks/harbor/repeat.csv) contain only trial identifiers,
 task names, rewards and token counts. The [local runner](../benchmarks/harbor/README.md)
 describes the sandbox and meter prerequisites for a fresh trial.
 
 ```sh
-python3 benchmarks/harbor/report.py benchmarks/harbor/pilot.csv
-python3 benchmarks/harbor/report.py benchmarks/harbor/pilot.csv --suite terminal-bench-2.1
-python3 benchmarks/harbor/report.py benchmarks/harbor/pilot.csv --suite deep-swe
+python3 benchmarks/harbor/report.py benchmarks/harbor/{pilot,repeat}.csv
+python3 benchmarks/harbor/report.py benchmarks/harbor/{pilot,repeat}.csv --suite terminal-bench-2.1
+python3 benchmarks/harbor/report.py benchmarks/harbor/{pilot,repeat}.csv --suite deep-swe
 ```

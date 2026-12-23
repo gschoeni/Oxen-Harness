@@ -52,11 +52,13 @@ export function Pick<T extends string>({
   )
 }
 export function Delta({
+  against,
   compare,
   value,
   positive = false,
   suffix = '%',
 }: {
+  against: string
   compare: () => void
   value: number
   positive?: boolean
@@ -66,9 +68,11 @@ export function Delta({
   return (
     <button
       onClick={compare}
-      title="Compare Oxen with baseline"
+      title={'Compare Oxen with ' + against}
       aria-label={
-        'Compare with baseline, ' +
+        'Compare with ' +
+        against +
+        ', ' +
         (value === 0
           ? 'unchanged'
           : Math.abs(value).toFixed(1) + suffix + (value > 0 ? ' increase' : ' decrease'))
