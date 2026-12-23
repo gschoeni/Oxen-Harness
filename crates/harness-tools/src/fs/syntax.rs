@@ -1,4 +1,4 @@
-//! Did that edit leave the file parseable?
+//! Structural feedback for edits and writes.
 //!
 //! The most common way a patch goes wrong is structural: a replacement that
 //! drops a closing brace, an `old_string` that straddled a block boundary, a
@@ -17,7 +17,7 @@
 
 use std::path::Path;
 
-use tree_sitter::{Node, Parser};
+use tree_sitter::{Node, Parser, Tree};
 
 /// Where an edit broke the syntax.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,17 +28,17 @@ pub struct SyntaxBreak {
     pub text: String,
 }
 
-/// The first syntax error in `source`, if the language is one we parse.
-/// `None` also means "not parseable by us", which is why callers compare a
-/// before and an after rather than trusting a single result.
-fn first_error(path: &Path, source: &str) -> Option<SyntaxBreak> {
+fn parse(path: &Path, source: &str) -> Option<Tree> {
+    if source.len() as u64 > super::outline::MAX_OUTLINE_BYTES {
+        return None;
+    }
     let language = super::outline::language_for(path)?;
     let mut parser = Parser::new();
     parser.set_language(&language).ok()?;
-    let tree = parser.parse(source, None)?;
-    if !tree.root_node().has_error() {
-        return None;
-    }
+    parser.parse(source, None)
+}
+
+fn first_error(tree: &Tree, source: &str) -> Option<SyntaxBreak> {
     let node = find_error(tree.root_node())?;
     let line = node.start_position().row + 1;
     Some(SyntaxBreak {
@@ -71,18 +71,72 @@ fn find_error<'t>(node: Node<'t>) -> Option<Node<'t>> {
     children.into_iter().find_map(find_error)
 }
 
-/// A warning to append to a tool result when an edit introduced a syntax
-/// error that wasn't there before. `before` of `None` means the file is new.
-pub fn regression_note(path: &Path, before: Option<&str>, after: &str) -> Option<String> {
-    // Files too large to outline are too large to re-parse twice per edit.
-    if after.len() as u64 > super::outline::MAX_OUTLINE_BYTES {
+// A directly called iterator can remain suspended when its consumer fails.
+// Match real yield sites, stopping at scope boundaries. A named iterator may
+// be borrowed or already managed by an enclosing context manager.
+fn forwarding_loops<'a>(tree: &'a Tree, source: &'a str) -> impl Iterator<Item = (&'a str, usize)> {
+    source
+        .match_indices("yield")
+        .filter_map(move |(start, word)| {
+            let mut node = tree
+                .root_node()
+                .descendant_for_byte_range(start, start + word.len())?;
+            if node.kind() != "yield" {
+                return None;
+            }
+            while let Some(parent) = node.parent() {
+                match parent.kind() {
+                    "function_definition" | "lambda" | "class_definition" => return None,
+                    "for_statement"
+                        if parent.child(0)?.kind() == "async"
+                            && parent.child_by_field_name("right")?.kind() == "call"
+                            && parent.child_by_field_name("body")? == node =>
+                    {
+                        return Some((
+                            source.get(parent.byte_range())?,
+                            parent.start_position().row + 1,
+                        ));
+                    }
+                    _ => node = parent,
+                }
+            }
+            None
+        })
+}
+
+fn lifetime_note(path: &Path, tree: &Tree, before: Option<&str>, after: &str) -> Option<String> {
+    if !path.extension()?.to_str()?.eq_ignore_ascii_case("py") || !after.contains("async") {
         return None;
     }
-    let broke = first_error(path, after)?;
+    let mut loops = forwarding_loops(tree, after).peekable();
+    loops.peek()?;
+    let mut existing = std::collections::HashSet::new();
+    if let Some(text) = before {
+        let old = parse(path, text)?;
+        existing.extend(forwarding_loops(&old, text).map(|(body, _)| body.to_owned()));
+    }
+    let (_, line) = loops.find(|(body, _)| !existing.contains(*body))?;
+    Some(format!(
+        "Check async iteration at line {line}: if the source is an async generator, \
+         closing the outer object may leave nested generators suspended. Test a failure \
+         after one item with input still pending on each configured backend, with warnings \
+         as errors. Explicitly close each owned generator (e.g. contextlib.aclosing)."
+    ))
+}
+
+/// Report newly introduced issues only. `before` of `None` means a new file.
+pub fn regression_note(path: &Path, before: Option<&str>, after: &str) -> Option<String> {
+    let tree = parse(path, after)?;
+    if !tree.root_node().has_error() {
+        return lifetime_note(path, &tree, before, after);
+    }
+    let broke = first_error(&tree, after)?;
     // Already broken before the edit: not this edit's doing, and saying so
     // would be noise at best and misleading at worst.
-    if before.is_some_and(|text| first_error(path, text).is_some()) {
-        return None;
+    if let Some(text) = before {
+        if parse(path, text)?.root_node().has_error() {
+            return None;
+        }
     }
     Some(format!(
         "warning: this left a syntax error at line {} (`{}`) — the file no longer parses. \
@@ -94,6 +148,34 @@ pub fn regression_note(path: &Path, before: Option<&str>, after: &str) -> Option
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_generator_wrapping_an_async_call_prompts_a_lifetime_check() {
+        let path = Path::new("events.py");
+        let before = "async def original():\n    async for x in source():\n        yield x\n";
+        let after = format!(
+            "{before}\nasync def decode():\n    async for block in source():\n        for event in parse(block):\n            yield event\n"
+        );
+        let note = regression_note(path, Some(before), &after).unwrap();
+        assert!(note.contains("line 6"), "{note}");
+        assert!(note.contains("aclosing"), "{note}");
+        assert!(note.contains("warnings"), "{note}");
+        assert!(regression_note(path, Some(&after), &format!("# moved\n{after}")).is_none());
+        assert!(regression_note(path, None, before).is_some());
+    }
+
+    #[test]
+    fn async_iteration_advice_skips_borrowed_iterators_and_unrelated_yields() {
+        for source in [
+            "async def forward(stream):\n    async for x in stream:\n        yield x\n",
+            "async def forward():\n    async with aclosing(events()) as it:\n        async for x in it:\n            yield x\n",
+            "async def collect():\n    async for x in events():\n        print('yield')\n",
+            "async def visit():\n    async for x in events():\n        def other():\n            yield x\n",
+            "def sync():\n    for x in events():\n        yield x\n",
+        ] {
+            assert_eq!(regression_note(Path::new("events.py"), None, source), None, "{source}");
+        }
+    }
 
     #[test]
     fn an_edit_that_breaks_the_syntax_is_reported_with_its_line() {
