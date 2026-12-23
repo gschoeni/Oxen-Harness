@@ -55,6 +55,16 @@ impl Default for RetryPolicy {
 }
 
 impl RetryPolicy {
+    /// Give unattended work a full minute to clear a rate limit. Without a
+    /// server hint, equal jitter can shorten the first five waits to 31s.
+    /// The sixth wait adds 30–60s. Other transient failures keep their budget.
+    pub fn unattended() -> Self {
+        Self {
+            rate_limit_max_attempts: 7,
+            ..Self::default()
+        }
+    }
+
     /// A policy with `backoff`'s schedule and the given fallback models.
     pub fn from_backoff(backoff: Backoff, fallback_models: Vec<String>) -> Self {
         Self {

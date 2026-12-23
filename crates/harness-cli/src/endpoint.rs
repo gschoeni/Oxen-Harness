@@ -592,7 +592,11 @@ pub(crate) fn agent_config(
         // than ending the turn.
         retry: harness_agent::RetryPolicy {
             fallback_models: limits.fallback_models,
-            ..Default::default()
+            ..if coding {
+                harness_agent::RetryPolicy::unattended()
+            } else {
+                Default::default()
+            }
         },
         // Gate tool calls behind the permission layer, with approval prompts
         // rendered through the terminal picker. Fleet/review subagents get the

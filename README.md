@@ -888,8 +888,11 @@ for a fresh, unattended coding task. The agent gets a short prompt plus the
 enabled file, search, shell, task-control and output retrieval tools. It keeps
 project instructions, read-before-edit checks and normal permissions. Use
 plain `-p` for web access, media, custom tools, skills or delegation. A
-headless run omits the interactive question tool. The coding selection
-applies to this invocation only.
+headless run omits the interactive question tool. With shell access, the coding
+profile asks for checks of cleanup after partial failure and cancellation.
+When a model request hits a rate limit, `--coding` allows seven attempts
+including the first request. Interactive sessions keep six. The coding
+selection applies to this invocation only.
 
 For a fresh `-p` run, `--context-window` and `--max-output-tokens` set the
 token limits for the endpoint. The reply limit also reserves room when

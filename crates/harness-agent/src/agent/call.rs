@@ -1046,6 +1046,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn unattended_turn_survives_six_consecutive_rate_limits() {
+        let mut server = mockito::Server::new_async().await;
+        let limited = server
+            .mock("POST", "/chat/completions")
+            .with_status(429)
+            .expect(6)
+            .create_async()
+            .await;
+        let resumed = server
+            .mock("POST", "/chat/completions")
+            .with_header("content-type", "text/event-stream")
+            .with_body(sse_prose("recovered"))
+            .expect(1)
+            .create_async()
+            .await;
+        let retry = RetryPolicy {
+            rate_limit_base_delay: std::time::Duration::ZERO,
+            ..RetryPolicy::unattended()
+        };
+        let mut agent = retry_test_agent(server.url(), retry);
+        assert_eq!(
+            agent.run_turn("continue", |_| {}).await.unwrap(),
+            "recovered"
+        );
+        limited.assert_async().await;
+        resumed.assert_async().await;
+    }
+
+    #[tokio::test]
     async fn a_rate_limit_gets_the_longer_budget_and_obeys_retry_after() {
         let mut server = mockito::Server::new_async().await;
         let limited = server

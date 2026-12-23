@@ -7,6 +7,14 @@
 
 ## Benchmark isolation and comparability — 2026-12-23
 
+Keep task-specific examples and verifier diagnostics out of the coding prompt.
+Ask for evidence of cleanup on partial failure and cancellation when the
+agent has a shell. Preserve the cost of ordinary runs by keeping this within
+the existing turn. For unattended coding, allow one additional attempt on
+a rate limit. With no server hint the first five waits can total just 31s
+after jitter. The sixth brings the minimum to 61s. Keep the existing
+Retry-After cap, fallback models and limits on other transient errors.
+
 Use the shipped coding profile and normal agent loop in a disposable task
 container. Keep the Oxen.ai credential with the host meter. Set the model's
 context, reply reserve and effort explicitly so an empty catalog cache cannot
