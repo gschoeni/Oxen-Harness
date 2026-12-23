@@ -25,11 +25,12 @@ use super::{Agent, CallOutcome};
 /// tool call whose arguments end mid-value. Only a genuine cut-off counts —
 /// arguments that ended at the reply's own token limit are the model's to fix
 /// (see `reply_truncated` in the turn), and arguments one bracket short are
-/// healed there without a retry.
+/// healed there without a retry. A filter can cut through a tool argument
+/// too. Let the turn report that decision without retrying the fragment.
 fn cut_off_call(assembled: &AssembledMessage) -> Option<String> {
     if matches!(
         assembled.finish_reason.as_deref(),
-        Some("length" | "max_tokens")
+        Some("length" | "max_tokens" | "content_filter")
     ) {
         return None;
     }

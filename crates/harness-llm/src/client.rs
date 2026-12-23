@@ -293,15 +293,16 @@ impl OxenClient {
             return Err(LlmError::api(failure.status, &failure.body));
         }
 
+        if assembler.malformed() {
+            return Err(LlmError::Stream("invalid chat completion chunk".into()));
+        }
+
         // A stream that ends without `[DONE]` or a finish reason was cut off —
         // typically an upstream timeout dropping the connection mid-reply.
         // Treating the fragment as a finished answer would end the turn on a
         // truncated reply (the agent would persist "I'll do X…" and stop), so
         // surface it as the transient failure it is and let the caller's retry
         // policy re-send the request.
-        if assembler.malformed() {
-            return Err(LlmError::Stream("invalid chat completion chunk".into()));
-        }
         if !assembler.is_complete() {
             return Err(LlmError::Stream(
                 "the connection closed before the reply finished".into(),

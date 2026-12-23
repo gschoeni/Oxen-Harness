@@ -183,6 +183,10 @@ impl StreamAssembler {
     /// a [`StreamEvent::ToolCallStart`] and a [`StreamEvent::ToolCallDelta`].
     /// Returns an empty vec for payloads that carry no surfaced event.
     pub fn accept(&mut self, payload: &str) -> Vec<StreamEvent> {
+        // Local endpoints can use empty data lines as keep-alives.
+        if payload.is_empty() {
+            return Vec::new();
+        }
         if payload == "[DONE]" {
             self.done = true;
             return vec![StreamEvent::Done {

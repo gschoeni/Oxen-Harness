@@ -425,8 +425,13 @@ impl Agent {
                         .await?;
                     continue;
                 }
-                Err(error) if self.correct_generation_failure(&error, &mut turn) => continue,
-                reply => reply?,
+                Err(error) => {
+                    if self.correct_generation_failure(&error, &mut turn) {
+                        continue;
+                    }
+                    return Err(error);
+                }
+                Ok(reply) => reply,
             };
             self.rule_history.next_round();
 
@@ -478,7 +483,8 @@ impl Agent {
             // A round that produced neither prose nor a tool call is
             // re-sampled (nothing is persisted, so re-asking is safe); past
             // the bound the turn fails, so the user learns nothing was done.
-            if self.resample_empty_round(&assembled, &mut turn)? {
+            let answered_by = outcome.model_or(&self.config.model);
+            if self.resample_empty_round(&assembled, answered_by, &mut turn)? {
                 continue;
             }
 
@@ -810,10 +816,6 @@ impl Agent {
         (prefix_diff, tools_changed)
     }
 
-    /// Whether to re-sample a round that produced neither prose nor a tool
-    /// call. Bounded, so a provider stuck returning nothing can't spin; past
-    /// the bound the turn fails rather than ending on a blank reply.
-    ///
     /// These failures can arrive before the HTTP 200 or inside the stream.
     /// Share the consecutive-empty budget with hubs that still send a bare stop.
     fn correct_generation_failure(&self, error: &AgentError, turn: &mut TurnState) -> bool {
@@ -846,11 +848,12 @@ impl Agent {
     fn resample_empty_round(
         &self,
         assembled: &AssembledMessage,
+        model: &str,
         turn: &mut TurnState,
     ) -> Result<bool, AgentError> {
         if assembled.finish_reason.as_deref() == Some("content_filter") {
             return Err(AgentError::ContentFiltered {
-                model: self.config.model.clone(),
+                model: model.to_owned(),
             });
         }
         if !assembled.content.trim().is_empty() || !assembled.tool_calls.is_empty() {
@@ -876,7 +879,7 @@ impl Agent {
         if turn.empty_rounds >= limit {
             return Err(AgentError::EmptyReply {
                 attempts: turn.empty_rounds + 1,
-                model: self.config.model.clone(),
+                model: model.to_owned(),
                 output_cap,
             });
         }
@@ -886,7 +889,7 @@ impl Agent {
             "empty_reply_resampled",
             serde_json::json!({
                 "session": self.session_id(),
-                "model": self.config.model,
+                "model": model,
                 "attempt": turn.empty_rounds,
                 "max_attempts": limit,
                 "finish_reason": assembled.finish_reason,
@@ -2817,12 +2820,18 @@ mod tests {
     #[tokio::test]
     async fn a_filtered_reply_never_retries_or_runs_partial_tools() {
         let mut server = mockito::Server::new_async().await;
+        let filtered = serde_json::json!({
+            "choices": [{
+                "delta": {"tool_calls": [{
+                    "index": 0, "id": "call_snap",
+                    "function": {"name": "snap", "arguments": "{\"private\":"}
+                }]},
+                "finish_reason": "content_filter"
+            }]
+        });
         let mock = server
             .mock("POST", "/chat/completions")
-            .with_body(sse_snap_call().replace(
-                r#""finish_reason":"tool_calls""#,
-                r#""finish_reason":"content_filter""#,
-            ))
+            .with_body(format!("data: {filtered}\n\ndata: [DONE]\n\n"))
             .expect(1)
             .create_async()
             .await;
