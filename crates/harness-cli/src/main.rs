@@ -562,8 +562,9 @@ async fn main() -> Result<()> {
         if args.yolo {
             eprintln!("{}", commands::permissions::yolo_notice(&ui, false));
         }
+        let trajectory = args.headless.reserve_trajectory()?;
         let code = commands::print::run(&mut agent, &ui, prompt, &args, workspace.root()).await;
-        let export = args.headless.export(&agent);
+        let export = trajectory.map(|target| target.export(&agent)).transpose();
         preview::shutdown().await;
         // `exit` runs no destructors: stop the local model now.
         local::release();

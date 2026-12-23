@@ -5,6 +5,7 @@ import hashlib
 import json
 import re
 import shutil
+import tarfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -20,6 +21,11 @@ def build(archive: Path) -> dict:
         raise ValueError(
             "Use a stable x86_64 Linux CLI archive newer than 0.0.16. Earlier builds lack headless ATIF."
         )
+    binary = archive.name.removesuffix(".tar.gz") + "/oxen-harness"
+    with tarfile.open(archive, "r:gz") as bundle:
+        entries = [member for member in bundle if member.name == binary]
+        if len(entries) != 1 or not entries[0].isfile() or not entries[0].mode & 0o111:
+            raise ValueError(f"Expected one executable at {binary}")
     with archive.open("rb") as source:
         digest = hashlib.file_digest(source, "sha256").hexdigest()
     return {
