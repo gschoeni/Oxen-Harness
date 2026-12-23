@@ -298,7 +298,14 @@ pub(crate) fn coding_prompt(root: &std::path::Path, tools: &ToolRegistry) -> Str
         root.display()
     );
     if tools.get(harness_tools::RUN_SHELL_TOOL).is_some() {
-        text.push_str("Reproduce the issue and run relevant checks. Inspect their actual output. ");
+        text.push_str(
+            "Reproduce the issue and run relevant checks. Inspect their actual output. \
+             For resource lifetimes, test failure after partial progress with real inputs. \
+             Assert immediate cleanup of nested resources, including suspended iterators, \
+             without relying on garbage collection. Exercise each supported backend with \
+             resource warnings treated as errors. For cancellation, interrupt under load \
+             with work pending and verify completion of cleanup that itself awaits. ",
+        );
     }
     text.push_str(
         "Complete the work before replying. Summarize changes, checks and any unverified behavior.",
@@ -665,6 +672,10 @@ mod tests {
         assert_eq!(tools.definitions().len(), 9);
         let prompt = coding_prompt(workspace.root(), &tools);
         assert!(prompt.contains("run relevant checks"));
+        assert!(prompt.contains("after partial progress"));
+        assert!(prompt.contains("nested resources"));
+        assert!(prompt.contains("each supported backend"));
+        assert!(prompt.contains("cleanup that itself awaits"));
         assert!(prompt.contains("Read named paths directly"));
         assert!(tools.files().unwrap().requires_read());
         let bytes =
@@ -678,7 +689,9 @@ mod tests {
             tools.description_override("read_file"),
             Some("project reader")
         );
-        assert!(!coding_prompt(workspace.root(), &tools).contains("run relevant checks"));
+        let restricted = coding_prompt(workspace.root(), &tools);
+        assert!(!restricted.contains("run relevant checks"));
+        assert!(!restricted.contains("each supported backend"));
         for tool in [
             "run_shell",
             "edit_file",
