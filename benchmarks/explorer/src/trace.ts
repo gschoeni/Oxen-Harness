@@ -1,5 +1,22 @@
 import { failed, snapshot, type Run, type Step } from './stats'
 
+// Reviewed summaries of the private verifier reports. Tie each to a recording,
+// since attempts at the same task failed for different reasons.
+const unclosedIterators =
+  'The response closed, but Trio reported that both aiter_bytes and aiter_raw were still open after a decoding error.'
+export const failureNotes: Partial<Record<string, string>> = {
+  'httpx-streaming-json-iteration__ZXY2Tyr':
+    'The response closed, but Trio reported that the underlying aiter_raw iterator was still open after a decoding error.',
+  'httpx-streaming-json-iteration__XERtNCQ': unclosedIterators,
+  'httpx-streaming-json-iteration__iQweasU': unclosedIterators,
+  'httpx-streaming-json-iteration__b2EcQCt':
+    'Invalid input left the response open on asyncio and Trio, and when reading line-delimited JSON synchronously.',
+  'cancel-async-tasks__MdxBZMt':
+    'With a third job waiting, neither active job finished cleanup after the interrupt.',
+  'tomlkit-toml-table-converters__btBMq2p':
+    'Six consecutive rate limits stopped the run before the agent committed its changes.',
+}
+
 // The pilot uses the text-only Oxen ATIF exporter. Keep the parsed object
 // intact for JSON inspection, including fields the conversation doesn't need.
 interface Invocation {

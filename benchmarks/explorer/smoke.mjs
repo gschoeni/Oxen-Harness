@@ -77,6 +77,10 @@ test('explore the built app without a network connection', async (t) => {
   await dialog.getByRole('heading', { name: 'Streaming JSON in HTTPX' }).waitFor()
   await dialog.locator('.run-list button').first().click()
   await dialog.getByText(/105\/108 new checks/).waitFor()
+  await dialog
+    .locator('.verdict')
+    .getByText(/left the response open/)
+    .waitFor()
   await dialog.getByText('Summary only', { exact: true }).waitFor()
   await dialog.locator('input[type=file]').setInputFiles({
     name: 'trajectory.json',
@@ -127,6 +131,9 @@ test('explore the built app without a network connection', async (t) => {
   await page.getByRole('button', { name: /ZXY2Tyr/ }).click()
   await dialog.getByText('Recorded task', { exact: true }).waitFor()
   await dialog.getByText('Here is my answer.').waitFor()
+  await button('Run details').click()
+  await dialog.locator('.verdict').getByText(/Trio/).waitFor()
+  await button('Hide details').click()
   await dialog.locator('.call-group > summary').first().click()
   await dialog.locator('.calls summary').first().click()
   await dialog.getByText('fixture result 1', { exact: true }).waitFor()

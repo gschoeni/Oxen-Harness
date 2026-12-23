@@ -1,8 +1,21 @@
 import { expect, test } from 'vitest'
 import { local, snapshot, type Step } from './stats'
-import { buildTrace, parseRecording, matches, activity } from './trace'
+import { buildTrace, parseRecording, matches, activity, failureNotes } from './trace'
 
 const run = local[0]
+
+test('verifier notes distinguish the six failed recordings without labeling successful runs', () => {
+  const failures = local.filter((r) => !r.score)
+  expect(Object.keys(failureNotes).sort()).toEqual(failures.map((r) => r.key).sort())
+  for (const r of failures) {
+    const note = failureNotes[r.key]
+    if (snapshot.traces[r.key].interrupted) expect(note).toMatch(/rate limit/i)
+    else if (r.task === 'cancel-async-tasks') expect(note).toMatch(/cleanup/i)
+    else if (r.id === 'candidate') expect(note).toMatch(/open/i)
+    else expect(note).toMatch(/Trio/)
+  }
+})
+
 const calls: Step[] = [
   [3, 'read_file', 'run.py', 'Returned', 5],
   [3, 'run_shell', 'python', 'Exit 1', 8],

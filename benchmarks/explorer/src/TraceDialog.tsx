@@ -32,7 +32,14 @@ import {
   type Run,
   type Suite,
 } from './stats'
-import { buildTrace, parseRecording, activity, type Call, type Recording } from './trace'
+import {
+  buildTrace,
+  parseRecording,
+  activity,
+  failureNotes,
+  type Call,
+  type Recording,
+} from './trace'
 import { CallList, JsonView, Timeline, ToolExplorer, type InspectStep } from './TraceTools'
 import './trace.css'
 
@@ -86,7 +93,8 @@ function useRecording(run: Run) {
 }
 
 function Verdict({ run }: { run: Run }) {
-  const { checks, interrupted } = snapshot.traces[run.key]
+  const { checks } = snapshot.traces[run.key]
+  const note = failureNotes[run.key]
   const Icon = run.score ? CircleCheck : CircleAlert
   return (
     <section className="verdict">
@@ -106,16 +114,9 @@ function Verdict({ run }: { run: Run }) {
             ' existing checks passed.'
           : run.score
             ? 'All required checks passed.'
-            : run.task === 'cancel-async-tasks'
-              ? 'The cancellation test missed cleanup when tasks were interrupted.'
-              : 'The verifier reported a failure.'}
+            : (note ?? 'The verifier reported a failure.')}
       </p>
-      {interrupted ? (
-        <p>The run stopped after repeated rate limits.</p>
-      ) : (
-        run.task.startsWith('httpx') &&
-        !run.score && <p>Invalid JSON left a response open during asynchronous iteration.</p>
-      )}
+      {checks[0] !== null && note && <p>{note}</p>}
     </section>
   )
 }
