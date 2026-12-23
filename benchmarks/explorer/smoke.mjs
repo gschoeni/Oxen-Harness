@@ -27,6 +27,30 @@ test('explore the built app without a network connection', async (t) => {
   const close = () => page.keyboard.press('Escape')
   const dialog = page.getByRole('dialog')
   await page.locator('.point.ox').waitFor()
+  await page.getByRole('link', { name: 'Oxen Bench', exact: true }).waitFor()
+  const brand = await page.evaluate(async () => {
+    await document.fonts.ready
+    const mascot = document.querySelector('.brand img')
+    const avatar = document.querySelector('.leader.highlight img')
+    const wordmark = document.querySelector('.brand img[alt=Oxen]')
+    await Promise.all([mascot.decode(), avatar.decode(), wordmark?.decode()])
+    return {
+      sameMark:
+        mascot.src === avatar.src && mascot.src === document.querySelector('link[rel=icon]').href,
+      hasWordmark: !!wordmark,
+      heading:
+        [...document.fonts].some(
+          (face) => face.family.includes('BW Seido Raw') && face.status === 'loaded',
+        ) && getComputedStyle(document.querySelector('h1')).fontFamily.includes('BW Seido Raw'),
+      accent: getComputedStyle(document.querySelector('nav [aria-current]')).color,
+    }
+  })
+  assert.deepEqual(brand, {
+    sameMark: true,
+    hasWordmark: true,
+    heading: true,
+    accent: 'rgb(141, 52, 255)',
+  })
   await page.locator('.delta').nth(1).click()
   await dialog.getByText('$0.1316', { exact: true }).waitFor()
   await close()

@@ -145,7 +145,7 @@ function Plot({ rows, metric, inspect }: { metric: Axis } & ChartProps) {
         <polyline
           points={path}
           strokeWidth="2"
-          stroke="#13a37c"
+          stroke="var(--color-border-success)"
           strokeDasharray="5 4"
           strokeLinejoin="round"
           fill="none"

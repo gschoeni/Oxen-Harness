@@ -38,6 +38,7 @@ import {
   type Run,
   type Suite,
 } from './stats'
+import './brand.css'
 import './style.css'
 
 const pages = [
@@ -263,8 +264,9 @@ function App() {
       <header>
         <div className="frame topbar">
           <a className="brand" href="#overview">
-            <img width="33" height="33" alt="" src="./oxen.svg" />
-            Oxen Bench
+            <img width="40" height="40" alt="" src="./oxen.svg" />
+            <img width="81" height="24" alt="Oxen" src="./oxen-wordmark.svg" />
+            Bench
           </a>
           <nav>
             {pages.map(({ label, key, icon: Icon }) => (

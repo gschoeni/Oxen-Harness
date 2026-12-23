@@ -1,0 +1,54 @@
+/* Oxen Hub light theme, from oxenhub-nextjs f1b44a462 (src/tokens and
+   src/styles/gradientStops.ts). Keep the explorer independent of Next.js. */
+@font-face {
+  font-family: 'BW Seido Raw';
+  src: url('./bwseidoraw-medium-webfont.woff2') format('woff2');
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+}
+
+:root {
+  --font-bwseido-raw: 'BW Seido Raw', 'Inter Variable', sans-serif;
+  --font-family-inter: 'Inter Variable', system-ui, sans-serif;
+
+  --color-text-default: #1a1a1a;
+  --color-text-secondary: #666666;
+  --color-text-success: #13631e;
+  --color-surface-page: #ffffff;
+  --color-surface-default: #f2f2f2;
+  --color-surface-success-light: #e9f6ea;
+  --color-border-default-alt: #e6e6e6;
+  --color-border-secondary: #cccccc;
+  --color-border-success: #1fa532;
+  --color-brand-purple: #8d34ff;
+  --color-brand-purple-alt: #f4ebff;
+  --color-brand-pink: #f57ab1;
+  --color-brand-violet: #e07de8;
+  --color-brand-peach: #f9947d;
+  --color-text-action-hover: #712acc;
+  --brand-coral: #f87a7a;
+  --brand-gradient: linear-gradient(
+    90deg,
+    var(--brand-coral),
+    var(--color-brand-peach),
+    var(--color-brand-pink),
+    var(--color-brand-violet),
+    #dbb2ed,
+    #efb4c9
+  );
+
+  /* Additional shades from the Hub primitives for data visualization. */
+  --grey-300: #b3b3b3;
+  --grey-400: #999999;
+  --grey-700: #4d4d4d;
+  --purple-100: #e8d6ff;
+  --purple-200: #d1aeff;
+  --purple-300: #bb85ff;
+  --red-50: #ffe9e9;
+  --red-600: #cc1d1b;
+
+  --radius-sm: 8px;
+  --radius: 16px;
+  --radius-lg: 24px;
+}

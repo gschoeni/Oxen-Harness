@@ -26,15 +26,21 @@ export const Terrain = memo(function Terrain() {
     <svg className="terrain" viewBox="0 0 920 212" aria-hidden="true" preserveAspectRatio="none">
       <defs>
         <linearGradient id="altitude" x1="0" y1="0" x2="0" y2="1">
-          <stop stopColor="#c8dbff" />
-          <stop offset="1" stopColor="#f3f7ff" />
+          <stop stopColor="var(--color-brand-purple-alt)" />
+          <stop offset="1" stopColor="var(--color-surface-page)" />
+        </linearGradient>
+        <linearGradient id="ridge" gradientUnits="userSpaceOnUse" x1="140" x2="920">
+          <stop stopColor="var(--color-brand-peach)" />
+          <stop offset=".32" stopColor="var(--color-brand-pink)" />
+          <stop offset=".58" stopColor="var(--color-brand-violet)" />
+          <stop offset="1" stopColor="var(--color-brand-purple)" />
         </linearGradient>
         <pattern id="dots" width="14" height="14" patternUnits="userSpaceOnUse">
-          <circle cx="2" cy="1.5" r=".8" fill="#7c9aff" opacity=".4" />
+          <circle cx="2" cy="1.5" r=".8" fill="var(--purple-300)" opacity=".4" />
         </pattern>
       </defs>
       <rect width="100%" height="100%" fill="url(#dots)" />
-      <g stroke="#668eff" strokeWidth="1" opacity=".6">
+      <g stroke="var(--color-brand-purple)" strokeWidth="1" opacity=".6">
         {[
           [312, 60],
           [489, 39],
@@ -55,7 +61,7 @@ export const Terrain = memo(function Terrain() {
           <path
             d={'M' + grid[i].join('L') + front.map((p, k) => 'M' + grid[i][k] + 'L' + p).join('')}
             fill="none"
-            stroke="#4a7cff"
+            stroke="url(#ridge)"
             strokeWidth={0.72}
             opacity={0.81 - i * 0.006}
           />

@@ -112,7 +112,8 @@ oxen-harness/
 - `benchmarks/harbor/pilot.csv` — trial IDs, rewards and token counts for the six-task comparison.
 - `benchmarks/explorer/README.md` — Oxen Bench setup, interpretation and snapshot provenance.
 - `benchmarks/explorer/{index.html,package.json,package-lock.json,tsconfig.json,.gitignore}` — standalone Vite app and toolchain.
-- `benchmarks/explorer/public/{oxen.svg,marks/}` — local icon and harness marks with license.
+- `benchmarks/explorer/public/{oxen.svg,oxen-wordmark.svg,marks/}` — Oxen Hub mascot, wordmark and public harness marks.
+- `benchmarks/explorer/src/{brand.css,bwseidoraw-medium-webfont.woff2}` — Oxen Hub light theme and local heading font.
 - `benchmarks/explorer/{snapshot.py,test_snapshot.py,src/snapshot.json}` — structured trace extraction, privacy checks and offline data.
 - `benchmarks/explorer/src/{stats.ts,stats.test.ts}` — scoring, ranking, distributions and frontier checks.
 - `benchmarks/explorer/src/{main.tsx,ui.tsx,Terrain.tsx,style.css}` — navigation, controls and responsive presentation.

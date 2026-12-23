@@ -53,6 +53,15 @@ npx playwright install chromium
 npm run test:browser  # type-check, build, serve locally and exercise the UI
 ```
 
+## Oxen branding
+
+The explorer bundles its own copy of the Oxen Hub assets so it can run
+without a second checkout. The source is `oxenhub-nextjs` at `f1b44a462`.
+
+- `public/oxen.svg` is Hub's `public/favicon.svg`. The header, browser tab and Oxen rows share this mascot.
+- `public/oxen-wordmark.svg` is the short `OxenLogo` from `src/ui/OxenLogo`, rendered with Hub's default text color.
+- `src/brand.css` uses the light theme from `src/tokens`, the header gradient from `src/styles/gradientStops.ts` and the BW Seido Raw medium face from `src/styles/fonts`. Body text uses the bundled Inter variable font.
+
 ## Snapshot provenance
 
 The checked-in snapshot is sufficient to run the app. To reproduce it from
