@@ -2,11 +2,19 @@
 
 import argparse
 import csv
+import hashlib
 import json
+import os
+import re
+import sys
+import tempfile
 from collections import defaultdict
+from datetime import datetime
 from pathlib import Path
 from statistics import mean
 from typing import NamedTuple
+
+ROOT = Path(__file__).resolve().parent
 
 
 class Trial(NamedTuple):
@@ -91,7 +99,63 @@ def read_csv(path):
             )
 
 
-def main():
+def update_bench(jobs):
+    """One idempotent, portable report per set of trials, independent of input order."""
+    sys.path.insert(0, str(ROOT.parent / "explorer"))
+    from snapshot import trace_summary
+
+    known = {r.task for r in read_csv(ROOT / "pilot.csv")}
+    rows, traces = [], {}
+    finished = []
+    comparable = True
+    for row, path, result in sorted(jobs, key=lambda entry: entry[0].trial):
+        finished.append(datetime.fromisoformat(result["finished_at"]))
+        agent = result.get("agent_info") or {}
+        metadata = (result.get("agent_result") or {}).get("metadata") or {}
+        # Only public task identifiers and Harbor's generated trial suffixes
+        # can enter a shareable trace. Other tasks contribute counts only.
+        slug = row.task.split("/")[-1]
+        if row.task not in known or not re.fullmatch(
+            re.escape(slug) + r"__[a-zA-Z0-9_-]{1,24}", row.trial
+        ):
+            comparable = False
+            continue
+        comparable &= (
+            agent.get("name") == "oxen-harness"
+            and (agent.get("model_info") or {}).get("name") == "deepseek-v4-1-flash"
+            and metadata.get("reasoning_effort") == "low"
+        )
+        if row.reward is None or row.usd() is None:
+            comparable = False
+            continue
+        rows.append(list(row[1:]))
+        traces[row.trial] = trace_summary(result, path.parent)
+
+    trials = [r for r, _, _ in jobs]
+    identity = json.dumps(sorted(r.trial for r in trials)).encode()
+    key = "harbor-" + hashlib.sha256(identity).hexdigest()[:20]
+    report = {
+        "id": key,
+        "kind": "harbor",
+        "at": int(max(finished).timestamp() * 1000),
+        "comparable": comparable,
+        "rows": rows,
+        "traces": traces,
+        "summary": summarize(trials),
+    }
+    folder = Path(os.environ.get("OXEN_BENCH_DIR") or ROOT / "runs")
+    folder.mkdir(parents=True, exist_ok=True)
+    destination = folder / (key + ".json")
+    payload = json.dumps(report, separators=(",", ":"), allow_nan=False) + "\n"
+    if not destination.exists() or destination.read_text() != payload:
+        with tempfile.TemporaryDirectory(dir=folder) as staging:
+            temp = Path(staging) / "report"
+            temp.write_text(payload)
+            temp.replace(destination)
+    print(f"Oxen Bench updated · {destination}", file=sys.stderr)
+
+
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "inputs", type=Path, nargs="+", help="Pilot CSV or Harbor job directories"
@@ -99,20 +163,31 @@ def main():
     parser.add_argument("--label", default="oxen", help="Label for all job directories")
     parser.add_argument("--suite", choices=["deep-swe", "terminal-bench-2.1"])
     parser.add_argument(
+        "--no-bench", action="store_true", help="Skip the Oxen Bench report"
+    )
+    parser.add_argument(
         "--export", type=Path, help="Write metrics without prompts or traces"
     )
-    args = parser.parse_args()
-    rows = []
+    args = parser.parse_args(argv)
+    rows, jobs = [], []
     for path in args.inputs:
         if path.suffix == ".csv":
             rows.extend(read_csv(path))
         else:
             results = sorted(path.glob("*/result.json"))
-            if not results or not (path / "result.json").is_file():
+            result_path = path / "result.json"
+            if (
+                not results
+                or not result_path.is_file()
+                or not json.loads(result_path.read_text()).get("finished_at")
+            ):
                 parser.error(f"Expected a finished Harbor job directory at {path}")
-            rows.extend(
-                from_result(args.label, json.loads(p.read_text())) for p in results
-            )
+            for p in results:
+                result = json.loads(p.read_text())
+                row = from_result(args.label, result)
+                rows.append(row)
+                if not args.suite or row.task.startswith(args.suite + "/"):
+                    jobs.append((row, p, result))
     if args.suite:
         rows = [r for r in rows if r.task.startswith(args.suite + "/")]
     if not rows:
@@ -128,6 +203,8 @@ def main():
             writer = csv.writer(stream, lineterminator="\n")
             writer.writerow(Trial._fields)
             writer.writerows(sorted(rows))
+    if jobs and not args.no_bench:
+        update_bench(jobs)
 
 
 if __name__ == "__main__":

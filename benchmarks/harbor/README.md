@@ -45,6 +45,20 @@ Model calls use credits.
 export OXEN_HARBOR_BINARY="$PWD/target/release/oxen-harness"
 export OXEN_HARBOR_CONTEXT_WINDOW=1048576
 export OXEN_HARBOR_MAX_OUTPUT_TOKENS=262144
+python benchmarks/harbor/run.py "$TASK_DIR"
+```
+
+Pass multiple task directories to run a batch. Use `--attempts 3` for three
+samples per task. The runner uses DeepSeek V4.1 Flash at low effort, one
+trial at a time, with no retries. It collects just these jobs, then writes
+one [Oxen Bench](../explorer/README.md) report after grading. Private logs
+go to the ignored `benchmarks/harbor/jobs/` directory. To store them outside
+the checkout, export the same absolute `OXEN_BENCH_JOBS` in the runner and
+app shells.
+
+For custom Harbor options or existing jobs, use the underlying commands.
+
+```sh
 export OXEN_HARBOR_REASONING_EFFORT=low
 harbor run -a oxen:Oxen -m deepseek-v4-1-flash -p "$TASK_DIR" \
   --no-force-build --max-retries 0 -n 1 --jobs-dir jobs
@@ -59,6 +73,14 @@ It accepts multiple CSVs and completed Harbor jobs together. A missing task
 blocks the combined score. A missing token count blocks the cost comparison.
 The cost covers scored attempts. Count all calls, including aborted trials,
 in the meter for budgeting.
+
+Both `run.py` and `report.py` on finished jobs save a redacted report under
+`benchmarks/harbor/runs/` by default. Repeating the same group of trials
+updates one file. Review and include that JSON with the experiment for
+other checkouts. Nothing is uploaded. CSV-only comparisons and
+`report.py --no-bench` skip this step. Use the latter for diagnostic
+experiments and repair attempts. The standalone `harbor run` command
+does not invoke our reporter.
 
 ## Stage a release locally
 

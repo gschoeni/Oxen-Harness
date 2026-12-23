@@ -1,16 +1,19 @@
 import { strict as assert } from 'node:assert'
+import { execFileSync } from 'node:child_process'
 import test from 'node:test'
-import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, mkdir, writeFile, readFile, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { chromium } from 'playwright'
-import { preview } from 'vite'
+import { build, preview } from 'vite'
 
 test('explore the built app without a network connection', async (t) => {
   const jobs = await mkdtemp(join(tmpdir(), 'oxen-browser-'))
   t.after(() => rm(jobs, { recursive: true, force: true }))
   const { key, raw } = await fixture(jobs)
   process.env.OXEN_BENCH_JOBS = jobs
+  process.env.OXEN_BENCH_DIR = join(jobs, 'reports')
+  process.env.OXEN_HARNESS_DIR = join(jobs, 'state')
   const server = await preview({ preview: { host: '127.0.0.1', port: 0 } })
   t.after(() => server.close())
   const browser = await chromium.launch()
@@ -71,6 +74,10 @@ test('explore the built app without a network connection', async (t) => {
   })
   const run = page.getByRole('combobox', { name: 'Oxen run' })
   assert.equal(await run.inputValue(), 'repeat')
+  await button('Run history').click()
+  await dialog.getByText('17/18 passed', { exact: true }).waitFor()
+  await dialog.getByText('13/14 passed', { exact: true }).waitFor()
+  await close()
   await page.locator('.delta').nth(1).click()
   await dialog.getByText('$0.0439', { exact: true }).waitFor()
   await dialog.getByText('17/18', { exact: true }).waitFor()
@@ -228,8 +235,103 @@ test('explore the built app without a network connection', async (t) => {
     await page.locator('nav [aria-current]').filter({ hasText: view }).waitFor()
     assert(await page.evaluate(() => document.body.scrollWidth <= innerWidth), view)
   }
+  await navigate('Overview')
+  await page.reload()
+  await page.locator('.leader.highlight').waitFor()
+  const fresh = await finishRun(jobs)
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await page
+    .locator('.metrics strong')
+    .filter({ hasText: /^100[.]0%/ })
+    .waitFor()
+  assert.equal(await run.inputValue(), fresh)
+  await button('Run history').click()
+  await dialog.getByText('Editing', { exact: true }).waitFor()
+  await dialog.getByText('1/2 passed', { exact: true }).waitFor()
+  await close()
+  await page.goto(url + '#traces/regex-log__fresh')
+  await dialog.getByText('Private fixture', { exact: true }).waitFor()
+  await close()
+  const publicFeed = await (await fetch(url + 'oxen-runs.json')).text()
+  assert.equal(JSON.parse(publicFeed).length, 1)
+  assert(!publicFeed.includes('Private fixture'))
+  assert(!publicFeed.includes('private-model'))
+  const bundle = await build({ logLevel: 'silent', build: { write: false } })
+  const asset = bundle.output.find((file) => file.fileName === 'oxen-runs.json')
+  assert.deepEqual(JSON.parse(asset.source), JSON.parse(publicFeed))
+  await page.reload()
+  await navigate('Overview')
+  await page
+    .locator('.metrics strong')
+    .filter({ hasText: /^100[.]0%/ })
+    .waitFor()
+  assert.equal(await run.inputValue(), fresh)
   assert.deepEqual(errors, [])
 })
+
+async function finishRun(jobs) {
+  const folder = join(jobs, 'finished')
+  const finished_at = '2027-01-01T12:00:00Z'
+  const csv = await readFile('../harbor/repeat.csv', 'utf8')
+  const tasks = new Set(
+    csv
+      .trim()
+      .split('\n')
+      .slice(1)
+      .map((s) => s.split(',')[2]),
+  )
+  for (const task_name of tasks) {
+    const trial_name = task_name.split('/')[1] + '__fresh'
+    const dir = join(folder, trial_name)
+    await mkdir(join(dir, 'agent'), { recursive: true })
+    await writeFile(
+      join(dir, 'result.json'),
+      JSON.stringify({
+        finished_at,
+        task_name,
+        trial_name,
+        reward_valid: true,
+        agent_info: { name: 'oxen-harness', model_info: { name: 'deepseek-v4-1-flash' } },
+        agent_result: {
+          n_input_tokens: 12,
+          n_cache_tokens: 3,
+          n_output_tokens: 5,
+          metadata: { reasoning_effort: 'low' },
+        },
+        verifier_result: { rewards: { reward: 1 } },
+      }),
+    )
+    await writeFile(
+      join(dir, 'agent', 'trajectory.json'),
+      JSON.stringify({
+        schema_version: 'ATIF-v1.6',
+        steps: [{ step_id: 1, source: 'user', message: 'Private fixture' }],
+        final_metrics: {
+          total_prompt_tokens: 12,
+          total_cached_tokens: 3,
+          total_completion_tokens: 5,
+        },
+      }),
+    )
+  }
+  await writeFile(join(folder, 'result.json'), JSON.stringify({ finished_at }))
+  execFileSync('python3', ['../harbor/report.py', folder], { stdio: 'pipe' })
+  const state = join(process.env.OXEN_HARNESS_DIR, 'bench')
+  await mkdir(state, { recursive: true })
+  await writeFile(
+    join(state, 'eval-123-1.json'),
+    JSON.stringify({
+      kind: 'eval',
+      id: 'eval-123-1',
+      at: Date.parse(finished_at),
+      suite: 'editing-v1',
+      model: 'private-model',
+      summary: { attempts: 2, passed: 1, tasks: 1, estimated_usd: null },
+    }),
+  )
+  const [file] = await readdir(process.env.OXEN_BENCH_DIR)
+  return file.slice(0, -5)
+}
 
 // Synthetic content mirrors the public call index without reading anyone's recordings.
 async function fixture(jobs) {

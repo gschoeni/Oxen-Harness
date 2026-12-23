@@ -12,6 +12,7 @@ import {
   Cpu,
   Download,
   GitBranch,
+  History,
   Layers3,
   LayoutGrid,
   ListChecks,
@@ -21,12 +22,14 @@ import {
 import '@fontsource-variable/inter'
 import { Breakdown, Distribution, Leaders, Pareto } from './Charts'
 import { Board, Harness, RunList, TaskDetail, Tasks, Traces } from './Explore'
+import { ReportHistory, watchReports } from './Reports'
 import { Terrain } from './Terrain'
 import { Delta, Dialog, Pick } from './ui'
 import {
   buildLabels,
   compact,
   inSuite,
+  latestBuild,
   local,
   name,
   title,
@@ -39,6 +42,7 @@ import {
   summary,
   usd,
   type Build,
+  type Report,
   type Run,
   type Suite,
 } from './stats'
@@ -56,6 +60,7 @@ const pages = [
 const current = () => pages.find((p) => location.hash.split('/')[0] === '#' + p.key) ?? pages[0]
 type Detail =
   | { kind: 'Methodology' }
+  | { kind: 'Run history' }
   | { kind: 'Compare runs' }
   | { kind: 'Harness results'; id: string }
   | { kind: 'Task details'; id: string; initial?: string; peer?: string }
@@ -77,16 +82,14 @@ function Method() {
       </p>
       <p>
         We average graded trials for each task, then average tasks within each suite and give the
-        two suites equal weight. The latest run has three fresh attempts per task. The previous run
-        had one attempt per DeepSWE task and three per terminal task. Both runs used the same tasks
-        during development. Repair sessions are excluded.
+        two suites equal weight. A matched run needs graded trials on all six tasks. Standalone
+        editing and workflow evaluations stay separate from this comparison.
       </p>
       <h3>Costs and changes</h3>
       <p>
         Reference costs per million tokens are $0.13 for new input, $0.002 for cached input and
-        $0.59 for output. The latest run compares with the previous run. The previous run compares
-        with the original baseline. Pass rate changes use percentage points (pp). A task counts as
-        solved if any trial passed.
+        $0.59 for output. Each run compares with the preceding matched run. Pass rate changes use
+        percentage points (pp). A task counts as solved if any trial passed.
       </p>
       <h3>Sources</h3>
       <p>
@@ -165,10 +168,7 @@ function Comparison({ suite, build }: { suite: Suite; build: Build }) {
         suite equal weight overall. Cost uses the same reference prices for both builds.
       </p>
       {suite !== 'terminal-bench-2.1' && (
-        <p>
-          The previous run had one attempt per DeepSWE task. The latest run and the baseline had
-          three.
-        </p>
+        <p>A task with more attempts has the same weight as another task in its suite.</p>
       )}
     </>
   )
@@ -259,9 +259,12 @@ function Metrics({
     </section>
   )
 }
-function App() {
+function App({ reports, error }: { reports: Report[]; error: boolean }) {
   const [page, setPage] = useState(current)
-  const [build, setBuild] = useState<Build>('repeat')
+  const [chosen, choose] = useState<Build>()
+  const build = chosen && buildLabels[chosen] ? chosen : latestBuild
+  const setBuild = (id: Build) => choose(id === latestBuild ? undefined : id)
+  const runDate = reports.find((r) => r.id === build)?.at ?? snapshot.date + 'T00:00:00'
   const [suite, setSuite] = useState<Suite>('all')
   const [publicBoard, setPublic] = useState(false)
   const official = page.key === 'leaderboard' && publicBoard
@@ -288,9 +291,13 @@ function App() {
     window.addEventListener('hashchange', change)
     return () => window.removeEventListener('hashchange', change)
   }, [])
-  const rows = useMemo(() => rank(suite, build), [suite, build])
+  const rows = useMemo(() => rank(suite, build), [suite, build, reports])
   const results = useMemo(() => standings(rows, official), [rows, official])
-  const exportName = official ? 'public' : (build === 'repeat' ? 'latest-' : 'previous-') + suite
+  const exportName = official
+    ? 'public'
+    : (build === latestBuild ? 'latest' : build === previous[latestBuild] ? 'previous' : build) +
+      '-' +
+      suite
   const data = local.filter((r) => r.id === build && inSuite(suite, r))
   const csv = [
     'rank,harness,pass_rate,cost_per_trial,graded_trials',
@@ -334,6 +341,11 @@ function App() {
         </div>
       </header>
       <main className="frame">
+        {error && (
+          <p role="alert">
+            Oxen Bench couldn’t refresh reports. Showing the last available results.
+          </p>
+        )}
         <div className="hero">
           <Terrain />
           <div className="title">
@@ -362,17 +374,29 @@ function App() {
                 options={suites}
               />
             )}
+            {!official && (
+              <button
+                className="pick"
+                aria-label="Run history"
+                onClick={() => show({ kind: 'Run history' })}
+              >
+                <History size={16} /> Run history
+              </button>
+            )}
             <span>
               <Cpu />
               DeepSeek V4.1 Flash <b>·</b> Low effort
             </span>
             <span>
               <CalendarDays />
-              {new Date(snapshot.date + 'T00:00:00').toLocaleDateString('en-US', {
-                month: 'short',
-                day: 'numeric',
-                year: 'numeric',
-              })}
+              {new Date(official ? snapshot.date + 'T00:00:00' : runDate).toLocaleDateString(
+                'en-US',
+                {
+                  month: 'short',
+                  day: 'numeric',
+                  year: 'numeric',
+                },
+              )}
             </span>
           </div>
         </div>
@@ -434,7 +458,16 @@ function App() {
                   {stack.at(-2)?.kind}
                 </button>
               )}
-              {sheet.kind === 'Compare runs' ? (
+              {sheet.kind === 'Run history' ? (
+                <ReportHistory
+                  reports={reports}
+                  select={(id) => {
+                    setBuild(id)
+                    update([])
+                    location.hash = 'overview'
+                  }}
+                />
+              ) : sheet.kind === 'Compare runs' ? (
                 <Comparison suite={suite} build={build} />
               ) : sheet.kind === 'Task details' ? (
                 <TaskDetail
@@ -462,4 +495,5 @@ function App() {
     </>
   )
 }
-createRoot(document.getElementById('root')!).render(<App />)
+const root = createRoot(document.getElementById('root')!)
+watchReports((reports, error) => root.render(<App reports={reports} error={error} />))

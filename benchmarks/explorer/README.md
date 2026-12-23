@@ -19,13 +19,43 @@ network connection. The app has no credentials, telemetry or submission path.
   the largest absolute shortfall for the selected metric and comparison.
 - **Tasks** shows six pilot briefs, the 137-task community light set or the
   full 195-task catalog. Original specifications open at pinned GitHub revisions.
-- **Traces** searches 66 recorded Oxen trials from five builds. The timeline
+- **Traces** searches the original 66 Oxen trials and new pilot runs. The timeline
   follows tool calls in order. Orange marks nonzero exits, errors or missing
   results. A nonzero exit can be intentional. The public archive links to 437
   scored runs in the [trajectory analyser](https://huggingface.co/spaces/harness-hub/traj-analyser).
 - **Leaderboard** keeps the matched pilot separate from the published board.
   Export downloads the current board and suite as CSV. Columns contain ranks,
   names, fractional pass rates, dollars per trial and counts of graded trials.
+
+## Automatic updates
+
+Open **Run history** for the original comparisons and new results. Dev and
+preview read the current files on open, on tab focus and every 15 seconds
+while visible. An open detail dialog pauses refresh. A selected historical
+run stays selected. **Latest run** follows new matched batches.
+
+- [Run a Harbor batch](../harbor/README.md) or run
+  `python3 benchmarks/harbor/report.py jobs/<job> ...` from the repository
+  root. Group all attempts for one configuration together. The resulting
+  `benchmarks/harbor/runs/harbor-*.json` contains metrics and redacted
+  activity for recognized pilot tasks. Review and commit or copy that file
+  for teammates. Their checkout will pick it up without the original
+  jobs, a Python environment or a snapshot rebuild. For a shared folder
+  set `OXEN_BENCH_DIR` to the same absolute path in the reporter and server.
+- [Editing and workflow evaluations](../../README.md#measure-editing-reliability)
+  from this checkout save summaries in `~/.oxen-harness/bench/`. The local
+  server uses the same `OXEN_HARNESS_DIR` override as the CLI. These
+  evaluations have their own grading and stay in local history.
+- `npm run build` packages the current portable reports as
+  `dist/oxen-runs.json`. Static hosts can replace that file with one from
+  a later build. Private evaluation state and raw jobs stay out of the
+  build. There is no background upload or Git sync.
+
+The comparison requires all six tasks, complete grading, token counts
+and the Oxen adapter's DeepSeek V4.1 Flash / low metadata. A partial
+batch with matching settings adds trace summaries. Other reports,
+including older jobs without effort metadata, show aggregate counts in
+history. Repeated trial IDs never count twice.
 
 ## Read a local trial
 
@@ -42,22 +72,23 @@ and select that trial's `agent/trajectory.json`. The browser checks the trial
 metrics and ordered tool calls. The selected file stays in memory for that
 dialog. Treat raw JSON downloads and clipboard contents as private.
 
-For automatic loading in local development or preview, set
+Local development and preview look for recordings in the ignored
+`benchmarks/harbor/jobs/` and repository-root `jobs/` folders. To use an
+external folder, set
 `OXEN_BENCH_JOBS=/absolute/private/path/to/jobs` in an ignored `.env.local`
 here and restart the server. The folder must contain
-`<job>/<trial>/agent/trajectory.json`. Keep it outside the checkout. The
-loopback server reads only the requested pilot recording, on demand. The
+`<job>/<trial>/agent/trajectory.json`. The loopback server reads only
+the requested known recording, on demand. The
 production build never copies the jobs folder. Public archive entries still
 link to the external analyser.
 
 ## Interpretation
 
-Both views use DeepSeek V4.1 Flash at low effort. **Latest run** shows
+Both boards use DeepSeek V4.1 Flash at low effort. The bundled latest run shows
 [18 fresh trials](../harbor/repeat.csv) with three attempts per task.
-Switch to **Previous run** for the [original candidate](../harbor/pilot.csv),
-which had three terminal attempts per task and one per DeepSWE task. The
-change indicators compare the latest run with the previous run, and the
-previous run with the original baseline. Select a change to see both values.
+The [original candidate](../harbor/pilot.csv)
+had three terminal attempts per task and one per DeepSWE task. Change
+indicators compare each run with its predecessor. Select a change to see both values.
 
 The matched view uses [report.py](../harbor/report.py) weighting and reference
 prices. It preserves the original public peers. Only the selected Oxen run

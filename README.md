@@ -905,12 +905,18 @@ tool inputs, results and token totals. Treat it as private. See
 Explore the pilot, compare harnesses and inspect redacted traces in
 [Oxen Bench](benchmarks/explorer/README.md). From `benchmarks/explorer`,
 run `npm ci && npm run dev` and open the local URL.
+**Run history** refreshes automatically as local evaluations finish or
+new Harbor reports arrive in your checkout. The [pilot runner](benchmarks/harbor/README.md)
+generates portable, redacted reports. Raw recordings stay private.
 
 ### Measure editing reliability
 
 Run `oxen-harness eval` to list 30 built-in tasks offline. Start with one
 task before running the full set. **Hosted runs use credits.** With the
 default three attempts, `--run all` starts 90 independent trials.
+Completed runs save an aggregate to `~/.oxen-harness/bench/` (or
+`$OXEN_HARNESS_DIR/bench/`), including runs with failed grades. Keep
+the JSONL output for per-attempt analysis.
 
 ```sh
 oxen-harness eval --run inclusive-bound --attempts 3

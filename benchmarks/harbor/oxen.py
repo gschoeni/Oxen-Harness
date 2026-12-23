@@ -65,6 +65,10 @@ class Oxen(BaseAgent):
     ) -> None:
         if not self.model_name:
             raise ValueError("Choose the model with -m")
+        context.metadata = {
+            **(context.metadata or {}),
+            "reasoning_effort": os.environ.get("OXEN_HARBOR_REASONING_EFFORT"),
+        }
         env = sandbox_env()
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "instruction.txt"

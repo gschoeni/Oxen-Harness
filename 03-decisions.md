@@ -7,6 +7,14 @@
 
 ## Benchmark isolation and comparability — 2026-12-23
 
+Keep the offline pilot as a fallback. Use one redacted report per group
+of Harbor trial IDs so rerunning the reporter or combining checkouts
+doesn't duplicate scores. Reports can travel with the experiment in Git.
+Keep native eval summaries in the user's harness directory and serve
+recordings on demand to the local app. Each uses a separate same-origin
+request. Neither is part of a static build. The public snapshot stays
+independent of local evaluations.
+
 Keep task-specific examples and verifier diagnostics out of the coding prompt.
 When the agent has a shell, ask for evidence of cleanup on partial failure
 and cancellation. For parsers, compare valid and mutated input against a

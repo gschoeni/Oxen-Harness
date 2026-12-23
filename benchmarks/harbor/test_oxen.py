@@ -19,6 +19,7 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
                     "OXEN_HARBOR_URL": "http://meter:8000/v1",
                     "OXEN_HARBOR_KEY": "dummy-key",
                     "OXEN_HARBOR_BINARY": str(Path(tmp) / "binary"),
+                    "OXEN_HARBOR_REASONING_EFFORT": "low",
                 },
             ),
         ):
@@ -57,6 +58,7 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
             env.download_file.side_effect = download
             context = AgentContext()
             await agent.run(prompt, env, context)
+            self.assertEqual(context.metadata["reasoning_effort"], "low")
             command = env.exec.call_args.args[0]
             self.assertNotIn(prompt, command)
             self.assertNotIn("dummy-key", command)

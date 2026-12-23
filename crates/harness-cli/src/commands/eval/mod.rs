@@ -423,6 +423,33 @@ impl Totals {
     }
 }
 
+// The viewer only needs the completed aggregate. Keep prompts, examples and
+// model output out of the file, and concurrent readers away from partial JSON.
+fn save_bench(
+    dir: &Path,
+    suite: &str,
+    model: &str,
+    draft: Option<&str>,
+    effort: Option<&str>,
+    summary: &Value,
+) -> Result<()> {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
+    let id = format!("eval-{}-{}", now.as_nanos(), std::process::id());
+    let report = json!({
+        "kind": "eval", "id": id, "at": now.as_millis(), "suite": suite,
+        "model": model, "draft": draft, "effort": effort, "summary": summary
+    });
+    fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    let mut file = tempfile::NamedTempFile::new_in(dir)
+        .with_context(|| format!("staging an eval in {}", dir.display()))?;
+    serde_json::to_writer(&mut file, &report)
+        .with_context(|| format!("writing an eval in {}", dir.display()))?;
+    let path = dir.join(format!("{id}.json"));
+    file.persist_noclobber(&path)
+        .with_context(|| format!("saving {}", path.display()))?;
+    Ok(())
+}
+
 pub(crate) async fn run(args: &Args, eval: EvalArgs, ui: &Ui) -> Result<()> {
     let (suite, tasks) = match eval.suite {
         Suite::Editing => ("editing-v1", catalog()?),
@@ -488,7 +515,24 @@ pub(crate) async fn run(args: &Args, eval: EvalArgs, ui: &Ui) -> Result<()> {
         }
         totals.add(&trials);
     }
-    writeln!(out, "{}", json!({"summary":totals.report()}))?;
+    let summary = totals.report();
+    writeln!(out, "{}", json!({"summary":summary}))?;
+    let saved = harness_config::paths::bench_dir()
+        .map_err(anyhow::Error::from)
+        .and_then(|dir| {
+            save_bench(
+                &dir,
+                suite,
+                &endpoint.model,
+                eval.draft_model.as_deref(),
+                eval.effort.as_deref(),
+                &summary,
+            )
+        });
+    if let Err(error) = saved {
+        // A reporting error must not change the grade or corrupt JSONL stdout.
+        eprintln!("Could not update Oxen Bench: {error:#}");
+    }
     if totals.passed < totals.attempts {
         bail!(
             "{} of {} editing attempts failed verification",

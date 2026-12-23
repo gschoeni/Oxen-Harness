@@ -49,6 +49,11 @@ pub fn history_db() -> Result<PathBuf, ConfigError> {
     under("history.sqlite")
 }
 
+/// Local aggregate reports for Oxen Bench, separate from raw task logs.
+pub fn bench_dir() -> Result<PathBuf, ConfigError> {
+    under("bench")
+}
+
 /// `~/.oxen-harness/connection.json` — provider host + non-secret settings.
 pub fn connection_file() -> Result<PathBuf, ConfigError> {
     under("connection.json")

@@ -1,5 +1,9 @@
 import { expect, test } from 'vitest'
 import {
+  installReports,
+  latestBuild,
+  previous,
+  type HarborReport,
   standings,
   breakdown,
   compare,
@@ -11,6 +15,45 @@ import {
   summary,
   rank,
 } from './stats'
+
+test('new reports keep past rankings intact, group all attempts and ignore duplicates', () => {
+  const trials = local.filter((r) => r.id === 'repeat')
+  const report: HarborReport = {
+    id: 'harbor-00000000000000000001',
+    at: Date.UTC(2027, 0),
+    kind: 'harbor',
+    comparable: true,
+    summary: { scored: 18, passes: 17, ungraded: 0 },
+    rows: trials.map((r, i) => [
+      r.task + '__new' + i,
+      r.suite + '/' + r.task,
+      r.score,
+      r.input,
+      r.cached,
+      r.output,
+    ]),
+    traces: Object.fromEntries(
+      trials.map((r, i) => [r.task + '__new' + i, snapshot.traces[r.key]]),
+    ),
+  }
+  try {
+    installReports([{ ...report, rows: report.rows.slice(0, 2) }])
+    expect(latestBuild).toBe('repeat')
+    expect(local).toHaveLength(68)
+    installReports([{ ...report, comparable: false }])
+    expect(latestBuild).toBe('repeat')
+    installReports([report, report])
+    expect(latestBuild).toBe(report.id)
+    expect(previous[report.id]).toBe('repeat')
+    expect(local).toHaveLength(84)
+    expect(rank('all').find((r) => r.id === report.id)?.count).toBe(18)
+    expect(rank('all').some((r) => r.id === 'repeat')).toBe(false)
+    expect(summary('repeat', 'all').count).toBe(18)
+  } finally {
+    installReports([])
+  }
+  expect(local).toHaveLength(66)
+})
 
 test('reproduces the matched pilot, including task and suite weighting', () => {
   const rows = rank('all', 'candidate')

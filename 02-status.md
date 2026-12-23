@@ -38,6 +38,11 @@ and a separate full-suite leaderboard snapshot. The trace viewer opens
 matching local ATIF recordings as conversations with tool inputs, results
 and searchable step or trial JSON.
 
+The [Harbor batch runner](benchmarks/harbor/README.md) and job reporter
+produce shareable, redacted results. Bench picks up new reports in the
+checkout and completed CLI editing and workflow evaluations on this
+machine. Only complete comparable batches change the matched leaderboard.
+
 ## Empty Gemini replies — 2026-12-22
 
 An empty answer or a recoverable Gemini generation failure now gets one

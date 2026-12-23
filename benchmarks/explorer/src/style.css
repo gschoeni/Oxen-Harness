@@ -1722,3 +1722,28 @@ dialog::backdrop {
     transition: none !important;
   }
 }
+
+.report-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 16px 0;
+  text-align: left;
+  font-size: 14px;
+  border-bottom: 1px solid var(--color-border-default-alt);
+  font-variant-numeric: tabular-nums;
+}
+.report-row span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.report-row small {
+  display: block;
+  color: var(--color-text-secondary);
+  margin-top: 4px;
+}
+button.report-row:hover {
+  color: var(--color-brand-purple);
+}

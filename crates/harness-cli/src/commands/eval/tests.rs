@@ -2,6 +2,38 @@
 use super::*;
 
 #[test]
+fn completed_evals_leave_distinct_bench_summaries_even_when_a_grade_failed() {
+    let dir = tempfile::tempdir().unwrap();
+    let totals = Totals {
+        tasks: 1,
+        attempts: 2,
+        passed: 1,
+        missing_cost: true,
+        ..Totals::default()
+    };
+    let summary = totals.report();
+    for _ in 0..2 {
+        save_bench(dir.path(), "editing-v1", "model", None, None, &summary).unwrap();
+    }
+    let entries: Vec<_> = fs::read_dir(dir.path()).unwrap().collect();
+    assert_eq!(entries.len(), 2);
+    for entry in entries {
+        let path = entry.unwrap().path();
+        assert_eq!(path.extension().unwrap(), "json");
+        let run: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(run["kind"], "eval");
+        assert_eq!(run["summary"]["passed"], 1);
+        assert_eq!(run["summary"]["attempts"], 2);
+        assert!(run["summary"]["estimated_usd"].is_null());
+        assert!(run.get("trials").is_none());
+    }
+    let blocked = dir.path().join("blocked");
+    fs::write(&blocked, "").unwrap();
+    let err = save_bench(&blocked, "editing-v1", "model", None, None, &summary).unwrap_err();
+    assert!(err.to_string().contains("blocked"));
+}
+
+#[test]
 fn catalog_has_thirty_distinct_tasks_with_real_changes() {
     let tasks = catalog().unwrap();
     let names: std::collections::HashSet<_> = tasks.iter().map(|t| &t.id).collect();

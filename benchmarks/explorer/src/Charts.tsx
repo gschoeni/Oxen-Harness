@@ -3,6 +3,7 @@ import { ArrowRight, ChevronRight, Info, Maximize2 } from 'lucide-react'
 import { Avatar, Dialog, Pick } from './ui'
 import {
   breakdown,
+  buildLabels,
   display,
   frontier,
   histogram,
@@ -330,14 +331,14 @@ export function Breakdown({
 }) {
   const [metric, setMetric] = useState<Metric>('output')
   const [comparison, setComparison] = useState('goose')
-  const alternative = build === 'repeat' ? 'candidate' : 'repeat'
-  const other = comparison === build ? alternative : comparison
-  const { rows, worst } = breakdown(other, suite, metric, build)
+  const peers = Object.keys(buildLabels).filter((id) => id !== build)
   const options = {
-    [alternative]: alternative === 'repeat' ? 'Oxen latest' : localNames.candidate,
+    ...Object.fromEntries(peers.map((id) => [id, name(id)])),
     oxen: localNames.oxen,
     ...publicNames,
   }
+  const other = comparison === build ? peers[0] : comparison in options ? comparison : 'goose'
+  const { rows, worst } = breakdown(other, suite, metric, build)
   const max = metric === 'score' ? 1 : Math.max(...rows.flatMap((t) => [t.a, t.b]))
   const labels: Record<string, string> = {
     'httpx-streaming-json-iteration': 'HTTPX streaming',

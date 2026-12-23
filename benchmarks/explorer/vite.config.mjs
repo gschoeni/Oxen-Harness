@@ -1,29 +1,98 @@
+import { createHash } from 'node:crypto'
 import { readFile, readdir, realpath } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import { join, sep } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { defineConfig, loadEnv } from 'vite'
 
-// Index only known pilot IDs. Requests can select a trial, never a filesystem path.
-async function indexRecordings(root, known) {
-  const result = new Map()
-  const dirs = async (dir) =>
-    (await readdir(dir, { withFileTypes: true })).filter((e) => e.isDirectory())
-  for (const job of await dirs(root)) {
-    const folder = join(root, job.name)
-    for (const trial of await dirs(folder)) {
-      if (!known.has(trial.name)) continue
-      if (result.has(trial.name)) throw new Error('Duplicate recording for ' + trial.name)
-      result.set(trial.name, join(folder, trial.name, 'agent', 'trajectory.json'))
+const harbor = fileURLToPath(new URL('../harbor/', import.meta.url))
+const feed = 'oxen-runs.json'
+
+function localRequest(req, kind) {
+  return (
+    req.method === 'GET' &&
+    ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress) &&
+    /^(127\.0\.0\.1|localhost)(:\d+)?$/.test(req.headers.host ?? '') &&
+    req.headers['sec-fetch-site'] === 'same-origin' &&
+    req.headers['x-oxen-bench'] === kind
+  )
+}
+
+async function entries(dir) {
+  try {
+    return await readdir(dir, { withFileTypes: true })
+  } catch (error) {
+    if (error.code === 'ENOENT') return []
+    throw error
+  }
+}
+
+async function reports(folder, kind) {
+  const pattern = kind === 'eval' ? /^eval-\d+-\d+\.json$/ : /^harbor-[a-f0-9]{20}\.json$/
+  const files = (await entries(folder)).filter((f) => f.isFile() && pattern.test(f.name))
+  return Promise.all(
+    files.map(async (f) => {
+      const r = JSON.parse(await readFile(join(folder, f.name), 'utf8'))
+      if (r.id + '.json' !== f.name || r.kind !== kind || !Number.isSafeInteger(r.at) || !r.summary)
+        throw new Error('Invalid Oxen Bench report ' + f.name)
+      return r
+    }),
+  )
+}
+
+// Look up just the selected trial. A job can finish after the server starts.
+async function recording(roots, key) {
+  let found
+  for (const root of roots) {
+    for (const job of await entries(root)) {
+      if (!job.isDirectory()) continue
+      const path = join(root, job.name, key, 'agent', 'trajectory.json')
+      let file
+      try {
+        file = await realpath(path)
+      } catch (error) {
+        if (error.code === 'ENOENT') continue
+        throw error
+      }
+      if (!file.startsWith((await realpath(root)) + sep)) return 403
+      if (found && found !== file) throw new Error('Duplicate recording for ' + key)
+      found = file
     }
   }
-  return result
+  return found ? readFile(found) : 204
 }
 
 export default defineConfig(({ mode }) => {
-  const { OXEN_BENCH_JOBS: jobs } = loadEnv(mode, process.cwd(), 'OXEN_BENCH_')
+  const env = loadEnv(mode, process.cwd(), ['OXEN_BENCH_', 'OXEN_HARNESS_DIR'])
+  const jobs = env.OXEN_BENCH_JOBS
+    ? [env.OXEN_BENCH_JOBS]
+    : [join(harbor, 'jobs'), join(harbor, '../../jobs')]
+  const shared = env.OXEN_BENCH_DIR || join(harbor, 'runs')
+  const local = join(env.OXEN_HARNESS_DIR || join(homedir(), '.oxen-harness'), 'bench')
+  const portable = () => reports(shared, 'harbor')
+
   async function connect({ middlewares }) {
     const snapshot = await readFile(new URL('./src/snapshot.json', import.meta.url), 'utf8')
     const known = new Set(Object.keys(JSON.parse(snapshot).traces))
-    let index
+    middlewares.use('/' + feed, async (req, res) => {
+      try {
+        const runs = await portable()
+        if (localRequest(req, 'runs')) runs.push(...(await reports(local, 'eval')))
+        const text = JSON.stringify(runs)
+        const etag = '"' + createHash('sha256').update(text).digest('hex') + '"'
+        const same = req.headers['if-none-match'] === etag
+        res.writeHead(same ? 304 : 200, {
+          'Content-Type': 'application/json',
+          'Cache-Control': 'private, no-store',
+          Vary: 'X-Oxen-Bench',
+          ETag: etag,
+        })
+        res.end(same ? undefined : text)
+      } catch (error) {
+        console.error('Cannot read Oxen Bench reports', error.message)
+        res.writeHead(500).end()
+      }
+    })
     middlewares.use('/__oxen/trace', async (req, res) => {
       const reply = (status, data = '') => {
         res.writeHead(status, {
@@ -33,27 +102,14 @@ export default defineConfig(({ mode }) => {
         })
         res.end(data)
       }
-      if (
-        req.method !== 'GET' ||
-        !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress) ||
-        !/^(127\.0\.0\.1|localhost)(:\d+)?$/.test(req.headers.host ?? '') ||
-        req.headers['sec-fetch-site'] !== 'same-origin' ||
-        req.headers['x-oxen-bench'] !== 'trace'
-      )
-        return reply(403)
+      if (!localRequest(req, 'trace')) return reply(403)
       try {
         const key = req.url.slice(1)
-        if (!known.has(key)) return reply(404)
-        if (!jobs) return reply(204)
-        if (!index) {
-          const root = await realpath(jobs)
-          index = { root, files: await indexRecordings(root, known) }
-        }
-        const file = index.files.get(key)
-        if (!file) return reply(204)
-        const path = await realpath(file)
-        if (!path.startsWith(index.root + sep)) return reply(403)
-        reply(200, await readFile(path))
+        if (!/^[a-zA-Z0-9_-]+$/.test(key)) return reply(404)
+        if (!known.has(key) && !(await portable()).some((r) => Object.hasOwn(r.traces, key)))
+          return reply(404)
+        const data = await recording(jobs, key)
+        return typeof data === 'number' ? reply(data) : reply(200, data)
       } catch (error) {
         console.error('Cannot open benchmark recording', error.code ?? error.message)
         reply(500)
@@ -62,7 +118,15 @@ export default defineConfig(({ mode }) => {
   }
   return {
     plugins: [
-      { name: 'oxen-local-recordings', configureServer: connect, configurePreviewServer: connect },
+      {
+        name: 'oxen-local-recordings',
+        configureServer: connect,
+        configurePreviewServer: connect,
+        async generateBundle() {
+          // Static builds never consult the user's state or raw jobs directory.
+          this.emitFile({ type: 'asset', fileName: feed, source: JSON.stringify(await portable()) })
+        },
+      },
     ],
   }
 })

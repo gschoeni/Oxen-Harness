@@ -106,6 +106,8 @@ oxen-harness/
 - `crates/harness-cli/src/headless.rs` — per-run endpoint limits and private ATIF export.
 - `crates/harness-llm/src/continuation.rs` — bounded, turn-local DeepSeek tool continuation on the wire.
 - `benchmarks/harbor/README.md` — local runner, meter requirements and release staging.
+- `benchmarks/harbor/{run.py,test_run.py}` — batch pilot tasks and report just the finished jobs from this invocation.
+- `benchmarks/harbor/runs/harbor-*.json` — generated redacted reports to share alongside experiments.
 - `benchmarks/harbor/oxen.py` and `test_oxen.py` — Harbor adapter, sandbox boundary and ATIF validation.
 - `benchmarks/harbor/manifest.py` and `test_manifest.py` — versioned Linux release manifest and digest.
 - `benchmarks/harbor/report.py` and `test_report.py` — per-task and per-suite scoring, comparable token costs and coverage.
@@ -119,7 +121,8 @@ oxen-harness/
 - `benchmarks/explorer/src/{stats.ts,stats.test.ts}` — scoring, ranking, distributions and frontier checks.
 - `benchmarks/explorer/src/{main.tsx,ui.tsx,Terrain.tsx,style.css}` — navigation, controls and responsive presentation.
 - `benchmarks/explorer/src/{Charts.tsx,Explore.tsx}` — interactive comparisons, tasks, leaderboard and trace inspection.
-- `benchmarks/explorer/vite.config.mjs` — optional loopback access to known local pilot recordings.
+- `benchmarks/explorer/vite.config.mjs` — portable report builds and loopback access to eval summaries and known recordings.
+- `benchmarks/explorer/src/Reports.tsx` — automatic updates and run history.
 - `benchmarks/explorer/src/{trace.ts,trace.test.ts}` — match ATIF recordings and group messages with tool results.
 - `benchmarks/explorer/src/{TraceDialog.tsx,TraceTools.tsx,trace.css}` — conversation, tool inspection and JSON navigation.
 - `benchmarks/explorer/smoke.mjs` — offline Chromium checks of the production build.

@@ -147,6 +147,24 @@ def read(path):
     return json.loads(path.read_text())
 
 
+def trace_summary(details, folder):
+    path = folder / "agent/trajectory.json"
+    raw = read(path) if path.is_file() else {"steps": []}
+    rewards = details["verifier_result"]["rewards"]
+    counts = [
+        rewards.get(k) for k in ("f2p_passed", "f2p_total", "p2p_passed", "p2p_total")
+    ]
+    # Verifier output is untrusted. Never carry strings into a portable report.
+    if not all(type(n) is int and n >= 0 for n in counts):
+        counts = [None] * 4
+    return {
+        "steps": activity(raw["steps"]),
+        "rounds": sum(s["source"] == "agent" for s in raw["steps"]),
+        "checks": counts,
+        "interrupted": bool(details.get("exception_info")),
+    }
+
+
 def traces(jobs, ids):
     out = {}
     for result in sorted(jobs.glob("*/*/result.json")):
@@ -154,17 +172,9 @@ def traces(jobs, ids):
         key = details["trial_name"]
         if key not in ids:
             continue
-        raw = read(result.parent / "agent/trajectory.json")
-        rewards = details["verifier_result"]["rewards"]
-        out[key] = {
-            "steps": activity(raw["steps"]),
-            "rounds": sum(s["source"] == "agent" for s in raw["steps"]),
-            "checks": [
-                rewards.get(k)
-                for k in ("f2p_passed", "f2p_total", "p2p_passed", "p2p_total")
-            ],
-            "interrupted": bool(details.get("exception_info")),
-        }
+        if not (result.parent / "agent/trajectory.json").is_file():
+            raise ValueError(f"Missing pilot recording for {key}")
+        out[key] = trace_summary(details, result.parent)
     if out.keys() != ids:
         raise ValueError("Incomplete pilot traces")
     return out

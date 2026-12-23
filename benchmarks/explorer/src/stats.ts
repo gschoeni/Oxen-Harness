@@ -92,16 +92,18 @@ export const tasks = Object.keys(descriptions).map((id) =>
   snapshot.catalog.find((t) => t.task === id)!,
 )
 export const title = (id: string) => descriptions[id]?.[0] ?? id
-export const buildLabels = { repeat: 'Latest run', candidate: 'Previous run' }
-export type Build = keyof typeof buildLabels
-export const previous = { repeat: 'candidate', candidate: 'oxen' } as const
-export const localNames: Record<string, string> = {
+export type Build = string
+export let latestBuild = 'repeat'
+export let buildLabels: Record<Build, string> = { repeat: 'Latest run', candidate: 'Previous run' }
+export let previous: Record<Build, string> = { repeat: 'candidate', candidate: 'oxen' }
+const pilotNames = {
   repeat: 'Oxen',
   candidate: 'Oxen previous',
   oxen: 'Oxen baseline',
   'wire-probe': 'Wire probe',
   'short-prompt': 'Short prompt',
 }
+export let localNames: Record<string, string> = { ...pilotNames }
 export const name = (id: string) => localNames[id] ?? snapshot.info[id]?.name ?? id
 export const publicNames = Object.fromEntries(
   Object.keys(snapshot.info)
@@ -125,8 +127,89 @@ const pilot = [repeatCsv, csv]
     const [id, key, path, reward, input, cached, output] = line.split(',')
     return reward ? [trial([id, key, path, +reward, +input, +cached, +output])] : []
   })
-export const runs = [...pilot, ...snapshot.extra.map(trial)]
-export const local = runs.filter((r) => snapshot.traces[r.key])
+const initialRuns = [...pilot, ...snapshot.extra.map(trial)]
+const initialTraces = snapshot.traces
+export let runs = initialRuns
+export let local = runs.filter((r) => snapshot.traces[r.key])
+
+export interface HarborReport {
+  kind: 'harbor'
+  id: string
+  at: number
+  comparable: boolean
+  summary: { scored: number; passes: number; ungraded: number }
+  rows: [string, string, number, number, number, number][]
+  traces: Record<string, Trace>
+}
+
+export interface EvalReport {
+  kind: 'eval'
+  id: string
+  at: number
+  suite: string
+  model: string
+  draft?: string
+  effort?: string
+  summary: { attempts: number; passed: number; tasks: number; estimated_usd: number | null }
+}
+export type Report = EvalReport | HarborReport
+export const runDate = (at: number) =>
+  new Date(at).toLocaleString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+  })
+
+// Rebuild from the immutable pilot on each publication. A suite-only report
+// may overlap a later full report. Prefer the newest complete set for ranking
+// and keep a single canonical trace for each trial.
+export function installReports(reports: Report[]) {
+  const matches = reports
+    .filter((r): r is HarborReport => r.kind === 'harbor' && r.comparable)
+    .sort((a, b) => b.at - a.at || b.rows.length - a.rows.length)
+  const traces = { ...initialTraces }
+  const names: Record<string, string> = { ...pilotNames }
+  const additions: Run[] = []
+  const builds: string[] = []
+  const seen = new Set(initialRuns.map((r) => r.key))
+  for (const { id, at, rows, traces: summaries, summary: totals } of matches) {
+    if (names[id]) continue
+    const group: Run[] = []
+    for (const row of rows) {
+      const r = trial([id, ...row])
+      if (
+        seen.has(r.key) ||
+        !summaries[r.key] ||
+        !tasks.some((t) => t.suite === r.suite && t.task === r.task)
+      )
+        continue
+      seen.add(r.key)
+      traces[r.key] = summaries[r.key]
+      group.push(r)
+    }
+    if (!group.length) continue
+    names[id] = 'Oxen · ' + runDate(at)
+    additions.push(...group)
+    if (
+      !totals.ungraded &&
+      group.length === totals.scored &&
+      new Set(group.map((r) => r.task)).size === tasks.length
+    )
+      builds.push(id)
+  }
+  builds.push('repeat', 'candidate')
+  latestBuild = builds[0]
+  if (latestBuild !== 'repeat') names.repeat = 'Oxen · December pilot'
+  buildLabels = Object.fromEntries(
+    builds.map((id, i) => [id, i === 0 ? 'Latest run' : i === 1 ? 'Previous run' : names[id]]),
+  )
+  previous = Object.fromEntries(builds.map((id, i) => [id, builds[i + 1] ?? 'oxen']))
+  localNames = names
+  snapshot.traces = traces
+  runs = [...additions, ...initialRuns]
+  local = runs.filter((r) => traces[r.key])
+}
 export function peerLink(r: Run) {
   const [run] = snapshot.links[r.key]
   return (
@@ -173,7 +256,7 @@ export function summary(id: string, suite: Suite) {
   }
 }
 export type Summary = ReturnType<typeof summary>
-export function rank(s: Suite, build: Build = 'repeat') {
+export function rank(s: Suite, build: Build = latestBuild) {
   const required = tasks.filter((t) => inSuite(s, t)).length
   return [build, ...Object.keys(snapshot.info)]
     .map((id) => summary(id, s))
@@ -232,7 +315,7 @@ export function standings(rows: Summary[], official: boolean) {
   return rows.map((r, i) => ({ ...r, place: i + 1 }))
 }
 
-export function breakdown(other: string, suite: Suite, metric: Metric, build: Build = 'repeat') {
+export function breakdown(other: string, suite: Suite, metric: Metric, build: Build = latestBuild) {
   const rows = compare(build, other, suite).map(({ task, main, peer }) => {
     const a = mean(main.map((r) => r[metric])),
       b = mean(peer.map((r) => r[metric]))
