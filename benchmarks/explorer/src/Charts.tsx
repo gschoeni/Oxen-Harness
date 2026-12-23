@@ -5,7 +5,6 @@ import {
   breakdown,
   display,
   frontier,
-  gap,
   histogram,
   metricNames,
   name,
@@ -25,7 +24,6 @@ const axes: Record<Axis, string> = {
   output: 'Output tokens',
   uncached: 'Uncached input',
 }
-const palette = ['#5f81fd', '#94a5cb', '#21ab86']
 function scale(min: number, max: number, count: number) {
   const range = max - min || Math.max(1, max / 10)
   const rough = range / count
@@ -46,13 +44,17 @@ const tick = (v: number, m: Axis) =>
 type ChartProps = { rows: Summary[]; inspect: (id: string) => void }
 function Plot({ rows, metric, inspect }: { metric: Axis } & ChartProps) {
   const host = useRef<HTMLDivElement>(null)
-  const [box, resize] = useState({ width: 600, height: 258 })
+  const [box, resize] = useState<DOMRectReadOnly>()
   const [focus, show] = useState<string>()
   useLayoutEffect(() => {
+    const hostNode = host.current
+    if (!hostNode) return
+    resize(hostNode.getBoundingClientRect())
     const observer = new ResizeObserver(([entry]) => resize(entry.contentRect))
-    observer.observe(host.current!)
+    observer.observe(hostNode)
     return () => observer.disconnect()
   }, [])
+  if (!box) return <div className="plot" ref={host} />
   const { width: w, height: h } = box
   const lo = 43,
     right = w - 22,
@@ -324,8 +326,7 @@ export function Breakdown({
 }) {
   const [metric, setMetric] = useState<Metric>('output')
   const [other, setOther] = useState('goose')
-  const rows = breakdown(other, suite, metric)
-  const worst = gap(other, suite, metric)
+  const { rows, worst } = breakdown(other, suite, metric)
   const options = { oxen: 'Oxen baseline', ...publicNames }
   const max = metric === 'score' ? 1 : Math.max(...rows.flatMap((t) => [t.a, t.b]))
   const labels: Record<string, string> = {
@@ -421,11 +422,8 @@ export function Breakdown({
 }
 export function Distribution({ data, drill }: { data: Run[]; drill: (runs: Run[]) => void }) {
   const [metric, setMetric] = useState<Axis>('cost')
-  const bins = histogram(
-    data.map((r) => r[metric]),
-    Math.min(data.length, 7),
-  )
-  const max = Math.max(...bins.map((b) => b.count))
+  const bins = histogram(data, Math.min(data.length, 7), (r) => r[metric])
+  const max = Math.max(...bins.map((b) => b.items.length))
   return (
     <section className="card distribution">
       <div className="card-head">
@@ -434,10 +432,8 @@ export function Distribution({ data, drill }: { data: Run[]; drill: (runs: Run[]
       </div>
       <div className="muted">{data.length} runs · Select a bar to inspect traces</div>
       <div className="histogram">
-        {bins.map(({ min, max: hi, count }, i) => {
-          const hits = data.filter(
-            (r) => r[metric] >= min && (i === bins.length - 1 ? r[metric] <= hi : r[metric] < hi),
-          )
+        {bins.map(({ min, max: hi, items: hits }, i) => {
+          const count = hits.length
           const misses = hits.filter((r) => !r.score).length
           const label = display(metric, min) + ' – ' + display(metric, hi)
           return (
@@ -446,10 +442,10 @@ export function Distribution({ data, drill }: { data: Run[]; drill: (runs: Run[]
               key={i}
               title={label}
               onClick={() => drill(hits)}
-              aria-label={label + ', ' + count + ' trials'}
+              aria-label={label + ', ' + count + ' trials, ' + misses + ' failed'}
             >
               <b>{count}</b>
-              <div style={{ height: (count / max) * 82 + '%', background: palette[0] }}>
+              <div style={{ height: (count / max) * 82 + '%' }}>
                 <div style={{ height: (count ? (misses / count) * 100 : 0) + '%' }} />
               </div>
             </button>

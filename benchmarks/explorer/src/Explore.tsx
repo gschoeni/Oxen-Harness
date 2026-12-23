@@ -197,19 +197,18 @@ export function Tasks({ suite, inspectTask }: { suite: Suite } & Pick<Selectors,
 }
 type SortKey = 'score' | 'cost' | 'count' | 'label'
 export function Board({
-  suite,
+  source,
   inspect,
   official,
   setOfficial,
 }: {
-  suite: Suite
+  source: ReturnType<typeof standings>
   inspect: (id: string) => void
   official: boolean
   setOfficial: (v: boolean) => void
 }) {
   const [query, search] = useState('')
   const [sort, setSort] = useState<{ key: SortKey; dir: number }>({ key: 'score', dir: -1 })
-  const source = standings(suite, official)
   const ranked = source.map((r) => ({ ...r, label: name(r.id) }))
   const shown = ranked
     .filter((r) => r.label.toLowerCase().includes(query.toLowerCase()))
@@ -451,6 +450,7 @@ export function Trace({ run }: { run: Run }) {
   const trace = snapshot.traces[run.key]
   const [query, search] = useState('')
   const [filter, setFilter] = useState(0)
+  const [cursor, setCursor] = useState(0)
   const [focal, focus] = useState<number>()
   const steps = trace.steps
     .map((step, index) => ({ step, index }))
@@ -492,7 +492,9 @@ export function Trace({ run }: { run: Run }) {
             ? `${checks[0]}/${checks[1]} new checks and ${checks[2]}/${checks[3]} existing checks passed.`
             : run.score
               ? 'All required checks passed.'
-              : 'The cancellation test missed cleanup when tasks were interrupted.'}
+              : run.task === 'cancel-async-tasks'
+                ? 'The cancellation test missed cleanup when tasks were interrupted.'
+                : 'The verifier reported a failure.'}
           {trace.interrupted
             ? ' The run stopped after repeated rate limits.'
             : run.task.startsWith('httpx') && !run.score
@@ -503,7 +505,7 @@ export function Trace({ run }: { run: Run }) {
       <h3 className="activity-title">
         Tool activity <span className="badge">{trace.steps.length}</span>
       </h3>
-      <div className="timeline" aria-label="Tool activity overview">
+      <div className="timeline" role="toolbar" aria-label="Tool activity overview">
         {trace.steps.map((s, i) => (
           <button
             key={i}
@@ -512,6 +514,20 @@ export function Trace({ run }: { run: Run }) {
             }
             title={`${i + 1}. ${tools[s[1]]} · ${s[3]}`}
             aria-label={`Go to tool call ${i + 1}`}
+            tabIndex={i === cursor ? 0 : -1}
+            onFocus={() => setCursor(i)}
+            onKeyDown={(event) => {
+              const next: Record<string, number> = {
+                ArrowLeft: i - 1,
+                ArrowRight: i + 1,
+                Home: 0,
+                End: trace.steps.length - 1,
+              }
+              if (!(event.key in next)) return
+              event.preventDefault()
+              const target = event.currentTarget.parentElement?.children[next[event.key]]
+              if (target instanceof HTMLButtonElement) target.focus()
+            }}
             onClick={() => {
               search('')
               setFilter(0)

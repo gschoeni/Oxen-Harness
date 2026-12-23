@@ -52,21 +52,33 @@ export function Pick<T extends string>({
   )
 }
 export function Delta({
+  compare,
   value,
   positive = false,
   suffix = '%',
 }: {
+  compare: () => void
   value: number
   positive?: boolean
   suffix?: string
 }) {
   const Icon = value === 0 ? Minus : value > 0 ? ArrowUpRight : ArrowDownRight
   return (
-    <span className={'delta ' + (!value ? 'equal' : value > 0 === positive ? 'better' : 'worse')}>
+    <button
+      onClick={compare}
+      title="Compare Oxen with baseline"
+      aria-label={
+        'Compare with baseline, ' +
+        (value === 0
+          ? 'unchanged'
+          : Math.abs(value).toFixed(1) + suffix + (value > 0 ? ' increase' : ' decrease'))
+      }
+      className={'delta ' + (!value ? 'equal' : value > 0 === positive ? 'better' : 'worse')}
+    >
       <Icon size={14} />
       {Math.abs(value).toFixed(1)}
       {suffix}
-    </span>
+    </button>
   )
 }
 export function Status({ run }: { run: Run }) {

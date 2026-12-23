@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest'
 import {
   standings,
-  gap,
+  breakdown,
   compare,
   frontier,
   runs,
@@ -36,7 +36,7 @@ test('excludes incomplete experiments and never treats missing grades as failure
   expect(rank('all').every((r) => r.tasks === 6)).toBe(true)
 })
 
-test('uses strict domination, preserves tied frontier points and bins the upper bound', () => {
+test('uses strict domination, preserves tied frontier points', () => {
   const sample = [
     { score: 0.5, cost: 1 },
     { score: 0.5, cost: 1 },
@@ -45,23 +45,53 @@ test('uses strict domination, preserves tied frontier points and bins the upper 
     { score: 0.7, cost: 2 },
   ]
   expect(frontier(sample, 'cost')).toEqual([sample[0], sample[1], sample[3]])
-  expect(histogram([0, 1, 2, 3, 4], 2).map((x) => x.count)).toEqual([2, 3])
-  expect(histogram([9, 9], 3).reduce((n, x) => n + x.count, 0)).toBe(2)
+})
+
+test('drill-downs partition the exact trials counted by a bar, even at decimal boundaries', () => {
+  const bin = (values: number[], count: number) =>
+    histogram(values, count, (v) => v).map((b) => b.items)
+  expect(bin([0, 1, 2, 3, 4], 2)).toEqual([
+    [0, 1],
+    [2, 3, 4],
+  ])
+  expect(bin([9, 9], 3)).toEqual([[9, 9]])
+  expect(bin([], 3)).toEqual([])
+  const trials = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7]
+  expect(bin(trials, 6).flat()).toEqual(trials)
+  for (const metric of ['cost', 'input', 'output', 'uncached'] as const) {
+    const runs = local.filter((r) => r.id === 'candidate')
+    const bins = histogram(runs, 7, (r) => r[metric])
+    expect(
+      bins
+        .flatMap((b) => b.items)
+        .map((r) => r.key)
+        .sort(),
+    ).toEqual(runs.map((r) => r.key).sort())
+  }
+})
+
+test('all matched rows link to a local trace or a public trial', () => {
+  expect(Object.keys(snapshot.links)).toHaveLength(437)
+  for (const r of runs) {
+    expect(Boolean(snapshot.traces[r.key])).not.toBe(Boolean(snapshot.links[r.key]))
+    expect(r.uncached).toBeGreaterThanOrEqual(0)
+    expect(r.cost).toBeGreaterThan(0)
+  }
 })
 
 test('labels public ties and keeps them separate from local ranks', () => {
-  const publicRows = standings('all', true)
+  const publicRows = standings(rank('all'), true)
   expect(publicRows).toHaveLength(25)
   expect(publicRows.filter((r) => r.place === 1)).toHaveLength(15)
   expect(publicRows.some((r) => r.id === 'candidate')).toBe(false)
-  expect(standings('all', false).find((r) => r.id === 'candidate')?.place).toBe(19)
+  expect(standings(rank('all'), false).find((r) => r.id === 'candidate')?.place).toBe(19)
 })
 
 test('finds the largest absolute shortfall for the selected metric, in the right direction', () => {
-  const missed = gap('goose', 'all', 'score')
+  const missed = breakdown('goose', 'all', 'score').worst
   expect(missed?.task).toBe('httpx-streaming-json-iteration')
   expect(missed?.difference).toBe(0.5)
-  expect(gap('goose', 'terminal-bench-2.1', 'score')).toBeUndefined()
-  expect(gap('goose', 'all', 'output')?.task).toBe('tomlkit-toml-table-converters')
-  expect(gap('goose', 'terminal-bench-2.1', 'output')?.task).toBe('regex-log')
+  expect(breakdown('goose', 'terminal-bench-2.1', 'score').worst).toBeUndefined()
+  expect(breakdown('goose', 'all', 'output').worst?.task).toBe('tomlkit-toml-table-converters')
+  expect(breakdown('goose', 'terminal-bench-2.1', 'output').worst?.task).toBe('regex-log')
 })

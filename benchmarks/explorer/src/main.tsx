@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
   Activity,
@@ -27,6 +27,7 @@ import {
   inSuite,
   local,
   name,
+  title,
   percent,
   rank,
   standings,
@@ -48,6 +49,7 @@ const pages = [
 const current = () => pages.find((p) => location.hash === '#' + p.key) ?? pages[0]
 type Detail =
   | { kind: 'Methodology' }
+  | { kind: 'Oxen vs baseline' }
   | { kind: 'Harness results'; id: string }
   | { kind: 'Task details'; id: string; initial?: string; peer?: string }
   | { kind: 'Trial trace'; run: Run }
@@ -100,18 +102,78 @@ function Method() {
     </>
   )
 }
+function Baseline({ suite }: { suite: Suite }) {
+  const now = summary('candidate', suite)
+  const base = summary('oxen', suite)
+  return (
+    <>
+      <h3>{suites[suite]}</h3>
+      <table className="baseline-table">
+        <thead>
+          <tr>
+            <th>Metric</th>
+            <th>Baseline</th>
+            <th>Oxen</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th>Trials passed</th>
+            <td>
+              {base.passes}/{base.count}
+            </td>
+            <td>
+              {now.passes}/{now.count}
+            </td>
+          </tr>
+          <tr>
+            <th>Pass rate</th>
+            <td>{percent(base.score)}</td>
+            <td>{percent(now.score)}</td>
+          </tr>
+          <tr>
+            <th>Cost per trial</th>
+            <td>{usd(base.cost)}</td>
+            <td>{usd(now.cost)}</td>
+          </tr>
+          <tr>
+            <th>Output tokens</th>
+            <td>{Math.round(base.output).toLocaleString()}</td>
+            <td>{Math.round(now.output).toLocaleString()}</td>
+          </tr>
+        </tbody>
+      </table>
+      <p>
+        Pass rate, cost and output give each task equal weight within its suite and each selected
+        suite equal weight overall. Cost uses the same reference prices for both builds.
+      </p>
+      {suite !== 'terminal-bench-2.1' && (
+        <p>Oxen had one attempt per DeepSWE task. The baseline had three.</p>
+      )}
+    </>
+  )
+}
+
 function Metrics({
   suite,
   data,
   inspect,
+  compare,
 }: {
+  compare: () => void
   suite: Suite
   data: Run[]
   inspect: (r: Run) => void
 }) {
   const now = summary('candidate', suite),
     base = summary('oxen', suite)
-  const solved = new Set(data.filter((r) => r.score).map((r) => r.task)).size
+  const attempts = [...new Set(data.map((r) => r.task))]
+    .map((id) => {
+      const list = data.filter((r) => r.task === id)
+      return list.find((r) => r.score) ?? list[0]
+    })
+    .sort((a, b) => b.score - a.score)
+  const solved = attempts.filter((r) => r.score).length
   const change = (k: 'output' | 'cost') => (now[k] / base[k] - 1) * 100
   return (
     <section className="card metrics" aria-label="Oxen compared with baseline">
@@ -122,7 +184,7 @@ function Metrics({
         </span>
         <strong>
           {percent(now.score)}
-          <Delta value={(now.score - base.score) * 100} positive suffix=" pp" />
+          <Delta compare={compare} value={(now.score - base.score) * 100} positive suffix=" pp" />
         </strong>
       </div>
       <div title={'Oxen baseline · ' + usd(base.cost)}>
@@ -132,7 +194,7 @@ function Metrics({
         </span>
         <strong>
           {usd(now.cost)}
-          <Delta value={change('cost')} />
+          <Delta compare={compare} value={change('cost')} />
         </strong>
       </div>
       <div title={'Oxen baseline · ' + compact(Math.round(base.output))}>
@@ -142,7 +204,7 @@ function Metrics({
         </span>
         <strong>
           {compact(Math.round(now.output))}
-          <Delta value={change('output')} />
+          <Delta compare={compare} value={change('output')} />
         </strong>
       </div>
       <div>
@@ -154,24 +216,14 @@ function Metrics({
           {solved}
           <em>/ {now.tasks}</em>
           <span className="task-meter">
-            {[...new Set(data.map((r) => r.task))]
-              .sort(
-                (a, b) =>
-                  Number(data.some((r) => r.task === b && r.score)) -
-                  Number(data.some((r) => r.task === a && r.score)),
-              )
-              .map((id) => {
-                const list = data.filter((r) => r.task === id)
-                const run = list.find((r) => r.score) ?? list[0]
-                return (
-                  <button
-                    key={id}
-                    className={run.score ? 'solved' : ''}
-                    onClick={() => inspect(run)}
-                    title={id + ' · ' + (run.score ? 'Passed' : 'Failed')}
-                  />
-                )
-              })}
+            {attempts.map((run) => (
+              <button
+                key={run.task}
+                className={run.score ? 'solved' : ''}
+                onClick={() => inspect(run)}
+                title={title(run.task) + ' · ' + (run.score ? 'Passed' : 'Failed')}
+              />
+            ))}
           </span>
         </strong>
       </div>
@@ -199,13 +251,12 @@ function App() {
     window.addEventListener('hashchange', change)
     return () => window.removeEventListener('hashchange', change)
   }, [])
-  const rows = rank(suite)
+  const rows = useMemo(() => rank(suite), [suite])
+  const results = useMemo(() => standings(rows, official), [rows, official])
   const data = local.filter((r) => r.id === 'candidate' && inSuite(suite, r))
   const csv = [
     'rank,harness,pass_rate,cost_per_trial,graded_trials',
-    ...standings(suite, official).map((r) =>
-      [r.place, name(r.id), r.score, r.cost, r.count].join(','),
-    ),
+    ...results.map((r) => [r.place, name(r.id), r.score, r.cost, r.count].join(',')),
   ].join('\n')
   return (
     <>
@@ -281,7 +332,12 @@ function App() {
         </div>
         {page.key === 'overview' ? (
           <>
-            <Metrics data={data} suite={suite} inspect={inspectRun} />
+            <Metrics
+              compare={() => show({ kind: 'Oxen vs baseline' })}
+              data={data}
+              suite={suite}
+              inspect={inspectRun}
+            />
             <div className="dashboard">
               <Pareto rows={rows} inspect={inspect} />
               <Leaders rows={rows} inspect={inspect} all={() => (location.hash = 'leaderboard')} />
@@ -296,7 +352,7 @@ function App() {
             </div>
           </>
         ) : page.key === 'leaderboard' ? (
-          <Board suite={suite} inspect={inspect} official={official} setOfficial={setPublic} />
+          <Board source={results} inspect={inspect} official={official} setOfficial={setPublic} />
         ) : page.key === 'tasks' ? (
           <Tasks key={suite} suite={suite} inspectTask={inspectTask} />
         ) : (
@@ -320,7 +376,9 @@ function App() {
                 {stack.at(-2)?.kind}
               </button>
             )}
-            {sheet.kind === 'Trial trace' ? (
+            {sheet.kind === 'Oxen vs baseline' ? (
+              <Baseline suite={suite} />
+            ) : sheet.kind === 'Trial trace' ? (
               <Trace run={sheet.run} />
             ) : sheet.kind === 'Task details' ? (
               <TaskDetail

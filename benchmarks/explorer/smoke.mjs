@@ -27,11 +27,23 @@ test('explore the built app without a network connection', async (t) => {
   const close = () => page.keyboard.press('Escape')
   const dialog = page.getByRole('dialog')
   await page.locator('.point.ox').waitFor()
+  await page.locator('.delta').nth(1).click()
+  await dialog.getByText('$0.1316', { exact: true }).waitFor()
+  await close()
   await choose('Comparison metric', 'score')
   await page.getByRole('button', { name: /Largest gap · HTTPX/ }).click()
   await dialog.getByRole('heading', { name: 'Streaming JSON in HTTPX' }).waitFor()
   await dialog.locator('.run-list button').first().click()
   await dialog.getByText(/105\/108 new checks/).waitFor()
+  const firstCall = dialog.locator('.timeline button').first()
+  await firstCall.focus()
+  await page.keyboard.press('ArrowRight')
+  assert.equal(
+    await dialog.locator('.timeline button:focus').getAttribute('aria-label'),
+    'Go to tool call 2',
+  )
+  await page.keyboard.press('Tab')
+  assert.equal(await dialog.locator('button:focus').innerText(), 'All')
   await button('Issues').click()
   await dialog.locator('summary').first().click()
   await dialog.locator('details[open]').waitFor()
@@ -58,6 +70,22 @@ test('explore the built app without a network connection', async (t) => {
   await button('Light suite').click()
   assert.equal(await page.locator('.task-card').count(), 137)
   await navigate('Traces')
+  await page.getByRole('button', { name: /297 tool calls/ }).click()
+  await dialog.locator('.timeline button').first().focus()
+  await page.keyboard.press('End')
+  assert.equal(
+    await dialog.locator('.timeline button:focus').getAttribute('aria-label'),
+    'Go to tool call 297',
+  )
+  await page.keyboard.press('ArrowLeft')
+  assert.equal(
+    await dialog.locator('.timeline button:focus').getAttribute('aria-label'),
+    'Go to tool call 296',
+  )
+  await page.keyboard.press('Tab')
+  assert.equal(await dialog.locator('button:focus').innerText(), 'All')
+  assert(await dialog.evaluate((d) => d.scrollWidth <= d.clientWidth))
+  await close()
   await button('Failed').click()
   await choose('Build', 'candidate')
   assert.equal(await page.locator('.run-list button').count(), 1)

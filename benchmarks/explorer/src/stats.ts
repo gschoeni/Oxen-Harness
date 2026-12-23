@@ -16,7 +16,7 @@ export const metricNames = {
 }
 export type Metric = keyof typeof metricNames
 export type Axis = Exclude<Metric, 'score'>
-export type Step = [number, string, string, string, number]
+export type Step = [step: number, tool: string, target: string, result: string, bytes: number]
 interface Trace {
   steps: Step[]
   checks: (number | null)[]
@@ -36,7 +36,15 @@ export type BoardEntry = {
   tokens: number
   rank: number
 }
-type Row = [string, string, string, number, number, number, number]
+type Row = [
+  harness: string,
+  key: string,
+  path: string,
+  score: number,
+  input: number,
+  cached: number,
+  output: number,
+]
 export const snapshot: {
   date: string
   version: string
@@ -163,9 +171,10 @@ export function summary(id: string, suite: Suite) {
 }
 export type Summary = ReturnType<typeof summary>
 export function rank(s: Suite) {
+  const required = tasks.filter((t) => inSuite(s, t)).length
   return ['candidate', ...Object.keys(snapshot.info)]
     .map((id) => summary(id, s))
-    .filter((r) => r.tasks === tasks.filter((t) => inSuite(s, t)).length)
+    .filter((r) => r.tasks === required)
     .sort((a, b) => b.score - a.score || a.cost - b.cost)
 }
 export function compare(id: string, other: string, suite: Suite) {
@@ -194,40 +203,41 @@ export function frontier<K extends string, T extends { score: number } & Record<
     .sort((a, b) => a[metric] - b[metric])
 }
 
-export function histogram(values: number[], count: number) {
-  if (!values.length) return []
-  const min = Math.min(...values),
-    max = Math.max(...values)
-  if (min === max) return [{ min, max, count: values.length }]
+// Assign the actual trials once. Recomputing a bucket with division for
+// counts and inequalities for drill-down can disagree at decimal boundaries.
+export function histogram<T>(rows: T[], count: number, value: (row: T) => number) {
+  if (!rows.length || count < 1) return []
+  const values = rows.map(value)
+  const min = Math.min(...values)
+  const max = Math.max(...values)
+  if (min === max) return [{ min, max, items: rows }]
   const width = (max - min) / count
-  const bins = Array.from({ length: count }, (_, i) => ({
-    min: min + i * width,
-    max: i === count - 1 ? max : min + (i + 1) * width,
-    count: 0,
-  }))
-  for (const v of values) bins[Math.min(count - 1, Math.floor((v - min) / width))].count++
-  return bins
+  return Array.from({ length: count }, (_, i) => {
+    const start = min + i * width
+    const last = i === count - 1
+    const end = last ? max : min + (i + 1) * width
+    const items = rows.filter((_, j) => values[j] >= start && (last || values[j] < end))
+    return { min: start, max: end, items }
+  })
 }
 
-export function standings(suite: Suite, official: boolean) {
+export function standings(rows: Summary[], official: boolean) {
   if (official)
     return Object.entries(snapshot.info)
       .map(([id, h]) => ({ id, ...h, place: h.rank }))
       .sort((a, b) => a.place - b.place || b.score - a.score || a.cost - b.cost)
-  return rank(suite).map((r, i) => ({ ...r, place: i + 1 }))
+  return rows.map((r, i) => ({ ...r, place: i + 1 }))
 }
 
 export function breakdown(other: string, suite: Suite, metric: Metric) {
-  return compare('candidate', other, suite).map(({ task, main, peer }) => {
+  const rows = compare('candidate', other, suite).map(({ task, main, peer }) => {
     const a = mean(main.map((r) => r[metric])),
       b = mean(peer.map((r) => r[metric]))
     return { task, a, b, difference: metric === 'score' ? b - a : a - b }
   })
-}
-
-export function gap(other: string, suite: Suite, metric: Metric) {
-  return breakdown(other, suite, metric)
+  const worst = rows
     .filter((t) => t.difference > 0)
     .sort((a, b) => b.difference - a.difference)
     .at(0)
+  return { rows, worst }
 }

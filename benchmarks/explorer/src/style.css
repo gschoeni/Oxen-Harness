@@ -275,7 +275,8 @@ nav svg,
   z-index: -1;
   pointer-events: none;
   mask-image:
-    linear-gradient(90deg, transparent, black 44%), linear-gradient(0deg, transparent, black 40%);
+    linear-gradient(90deg, transparent 14%, black 56%),
+    linear-gradient(0deg, transparent 2%, black 40%);
   mask-composite: intersect;
 }
 .title {
@@ -392,6 +393,9 @@ nav svg,
   gap: 2px;
   padding: 3px 8px;
 }
+.delta:hover {
+  box-shadow: 0 0 0 2px currentColor;
+}
 .delta svg {
   stroke-width: 2.35;
 }
@@ -496,6 +500,7 @@ footer {
   margin: 2px var(--pad) 0;
 }
 .plot {
+  overflow: clip;
   position: relative;
   height: 247px;
   margin: 0 var(--pad);
@@ -689,6 +694,39 @@ footer {
   padding: 0 calc(var(--pad) - 12px);
   border-radius: 9px;
 }
+.insight {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px;
+  border-top: 1px solid var(--grid);
+  font-size: 12px;
+  padding: 15px var(--pad);
+  color: var(--sub);
+  width: 100%;
+  border-radius: 0 0 var(--radius) var(--radius);
+}
+.insight strong {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--blue);
+  font-weight: 540;
+}
+button.insight:hover {
+  background: var(--tint);
+}
+.breakdown .controls {
+  min-width: 0;
+}
+.breakdown .pick {
+  max-width: 170px;
+}
+.distribution {
+  display: flex;
+  flex-direction: column;
+}
 .breakdown .legend {
   justify-content: flex-start;
   margin: 1px var(--pad) 10px;
@@ -746,10 +784,11 @@ footer {
   margin: 0 var(--pad);
 }
 .histogram {
+  flex: 1;
   display: flex;
   align-items: end;
   height: 219px;
-  margin: 14px calc(var(--pad) + 12px) 0;
+  margin: 22px calc(var(--pad) + 12px) 0;
   background: repeating-linear-gradient(to top, #e3e9f3 0 1px, transparent 1px 20%);
 }
 .histogram button {
@@ -767,6 +806,7 @@ footer {
   color: var(--faint);
 }
 .histogram button > div {
+  background: var(--bar);
   width: 100%;
   border-radius: 6px 6px 0 0;
   overflow: hidden;
@@ -955,7 +995,6 @@ footer button {
 .score i {
   display: block;
   width: 60%;
-  margin-right: calc(61px - 7ch);
   background: #edf0f5;
   border-radius: 3px;
   overflow: hidden;
@@ -1112,6 +1151,59 @@ dialog::backdrop {
   font-size: 13px;
   white-space: nowrap;
 }
+.compare-detail {
+  font-size: 13px;
+  margin-top: 22px;
+}
+.compare-detail > div,
+.compare-detail button {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 16% 21% 20%;
+  align-items: center;
+  text-align: right;
+  width: 100%;
+  padding: 10px;
+}
+.compare-detail > div {
+  color: var(--sub);
+  font-size: 12px;
+}
+.compare-detail > div span:first-child,
+.compare-detail .identity {
+  text-align: left;
+}
+.compare-detail button[aria-pressed='true'] {
+  background: var(--tint);
+  border-radius: 9px;
+}
+.compare-detail button:hover {
+  color: var(--blue);
+}
+
+.baseline-table {
+  border-collapse: collapse;
+  text-align: right;
+  margin: 16px 0 20px;
+  width: 100%;
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+}
+.baseline-table td,
+.baseline-table th {
+  padding: 10px 6px;
+  border-bottom: 1px solid var(--line);
+}
+.baseline-table th {
+  font-weight: 510;
+  color: var(--sub);
+}
+.baseline-table th:first-child {
+  text-align: left;
+}
+.baseline-table tr > :last-child {
+  font-weight: 600;
+  color: var(--blue);
+}
 .facts {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
@@ -1159,6 +1251,7 @@ dialog::backdrop {
 }
 .timeline button:hover,
 .timeline button:focus-visible {
+  z-index: 1;
   background: var(--blue);
 }
 .calls details {
@@ -1304,6 +1397,7 @@ dialog::backdrop {
     display: none;
   }
   .distribution .histogram {
+    flex: auto;
     height: 180px;
   }
   .distribution .ticks {
@@ -1364,6 +1458,22 @@ dialog::backdrop {
   }
 }
 @media (max-width: 620px) {
+  .compare-detail {
+    font-size: 11px;
+  }
+  .compare-detail > div,
+  .compare-detail button {
+    padding: 9px 4px;
+  }
+
+  .baseline-table {
+    font-size: 12px;
+  }
+  .baseline-table td,
+  .baseline-table th {
+    padding: 9px 3px;
+  }
+
   :root {
     --pad: 16px;
     --radius: 14px;
@@ -1466,6 +1576,9 @@ dialog::backdrop {
     margin: 2px 0 0 6px;
     gap: 0;
     padding: 2px 5px;
+  }
+  .delta:hover {
+    box-shadow: 0 0 0 2px currentColor;
   }
   .delta svg {
     width: 12px;
@@ -1707,89 +1820,5 @@ dialog::backdrop {
   *::after {
     animation: none !important;
     transition: none !important;
-  }
-}
-.terrain {
-  mask-image:
-    linear-gradient(90deg, transparent 14%, black 56%),
-    linear-gradient(0deg, transparent 2%, black 40%);
-}
-.insight {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  gap: 6px;
-  border-top: 1px solid var(--grid);
-  font-size: 12px;
-  padding: 15px var(--pad);
-  color: var(--sub);
-  width: 100%;
-  border-radius: 0 0 var(--radius) var(--radius);
-}
-.insight strong {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--blue);
-  font-weight: 540;
-}
-button.insight:hover {
-  background: var(--tint);
-}
-.breakdown .controls {
-  min-width: 0;
-}
-.breakdown .pick {
-  max-width: 170px;
-}
-.distribution {
-  display: flex;
-  flex-direction: column;
-}
-.histogram {
-  flex: 1;
-  margin-top: 22px;
-}
-.compare-detail {
-  font-size: 13px;
-  margin-top: 22px;
-}
-.compare-detail > div,
-.compare-detail button {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 16% 21% 20%;
-  align-items: center;
-  text-align: right;
-  width: 100%;
-  padding: 10px;
-}
-.compare-detail > div {
-  color: var(--sub);
-  font-size: 12px;
-}
-.compare-detail > div span:first-child,
-.compare-detail .identity {
-  text-align: left;
-}
-.compare-detail button[aria-pressed='true'] {
-  background: var(--tint);
-  border-radius: 9px;
-}
-.compare-detail button:hover {
-  color: var(--blue);
-}
-@media (max-width: 940px) {
-  .histogram {
-    flex: auto;
-  }
-}
-@media (max-width: 620px) {
-  .compare-detail {
-    font-size: 11px;
-  }
-  .compare-detail > div,
-  .compare-detail button {
-    padding: 9px 4px;
   }
 }
