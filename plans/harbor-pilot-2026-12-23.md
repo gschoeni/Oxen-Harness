@@ -121,14 +121,112 @@ used more than 340,000. A single candidate pass gives little evidence of
 repeatability. Several requests hit rate limits as contexts grew, so the next
 repository pilot should run with lower concurrency.
 
+## Follow-up on the six graded failures
+
+The original CSV stays fixed. These follow-ups use the original task inputs,
+model, effort and local Harbor verifiers in fresh containers. They are
+development runs on known failures and do not change the pilot score.
+
+| Trial | Evidence from the saved run |
+| --- | --- |
+| HTTPX `b2EcQCt` | A decode exception bypassed normal exhaustion. The response stayed open in both async runtimes and in a synchronous line-oriented case. |
+| HTTPX `ZXY2Tyr` | The response closed but the underlying raw iterator was left to be finalized by the runtime. Trio reported a resource warning. |
+| HTTPX `iQweasU` | The same Trio warning failed a single check despite full line coverage of the new module. |
+| HTTPX `XERtNCQ` | The response closed in a finally block but two nested generators still emitted warnings. |
+| Cancellation `MdxBZMt` | The demonstration printed during cleanup. A second cancellation could interrupt cleanup that awaited other work. |
+| TOML `btBMq2p` | The agent had made edits when six consecutive 429s ended the turn. No patch had been committed for the verifier. |
+
+Two additional checks ran outside the agent. The first consumed a valid
+record followed by malformed data and more unread bytes, checking immediate
+upstream closure with warnings promoted to errors. It reproduced the failure
+on all four archived HTTPX patches. The second delivered a real interrupt to
+two running jobs with a third waiting and yielded repeatedly during cleanup.
+The archived cancellation implementation finished zero of two cleanups.
+
+An isolated HTTP replay returned six 429 responses followed by success.
+The merged Linux CLI stopped after request six. The updated coding profile
+recovered on request seven and stopped with an error when all seven requests
+were rate limited. This isolates retry behavior from the quality of the
+generated changes. In a second replay, the model requested one file write
+before the 429s. All retries retained the same conversation and tool result.
+The write ran exactly once on both the recovery and exhaustion paths.
+
+| Follow-up | Change tested | Checks passed | Output tokens | Meter USD |
+| --- | --- | --- | ---: | ---: |
+| HTTPX `xGtvwSr` | Check cleanup after partial failure across backends | 108/108 new, 1,404/1,404 existing | 92,547 | 0.3338 |
+| Cancellation `UmBwfvK` | Also verify cleanup that awaits | 6/6 | 49,461 | 0.1200 |
+| TOML `aReL7KZ` | Add the unattended rate-limit attempt | 60/60 new, 964/964 existing | 140,065 | 0.4775 |
+| Cancellation `7AdNzhg` | Focus on the project's configured backends | 6/6 | 24,286 | 0.0457 |
+| HTTPX `CYNAs9r` | Same narrower guidance | 107/108 new, 1,404/1,404 existing | 41,101 | 0.1119 |
+| HTTPX `VVaZm7G` | Flag nested async iterators on edit | 106/108 new, 1,404/1,404 existing | 63,755 | 0.1679 |
+| HTTPX `eD7ap2B` | Also check parser behavior against a reference | 108/108 new, 1,404/1,404 existing | 63,870 | 0.1841 |
+
+Both cancellation reruns also finished both cleanups in the independent
+interrupt check. Only the first installed an optional event loop. The TOML
+rerun saw no 429s. The first HTTPX patch passed the independent check on
+both backends. The second passed on asyncio but leaked nested iterators on
+Trio. Its own tests covered success in both modes but only exercised a
+mid-stream decoding failure synchronously.
+
+We then added an advisory to the Python file tools. In an isolated CLI
+replay, applying the before and after source of each failed HTTPX patch
+raised the advisory in all five cases. It stayed quiet on the passing
+patch. The replay used synthetic model replies and no verifier input.
+
+The third fresh HTTPX trial received the advisory and passed the cleanup
+checks. It accepted a trailing comma in arrays with both buffered and
+streamed input. To check the parser independently, we made single-character
+insertions and deletions around six JSON examples and compared acceptance
+and decoded values with Python's `json.loads`. The 290 inputs were each
+tested in memory and one byte at a time. The third patch disagreed on 10
+of the 580 comparisons. The first two agreed on all 580.
+
+The fourth fresh trial used the coding profile at `bfc46a3`. It received
+the iterator advisory at step 13. At steps 64–66 it built its own comparison
+with `json.loads` and accounted for a leading byte-order mark when decoding.
+The resulting patch passed both independent cleanup checks and all 580
+comparisons in addition to the Harbor verifier. The external checks were
+withheld from all seven fresh runs. Their combined metered estimate was
+$1.44. Two of four fresh HTTPX attempts passed across different versions.
+There is only one observation on the latest version.
+
+### Repairing saved work
+
+For each failed HTTPX patch, a separate agent run started from the original
+HTTPX base with that patch applied. This time we supplied both independent
+checks, asked the agent to fix the implementation, and ran the unchanged
+Harbor verifier in a separate container. We also applied the resulting patch
+to another clean checkout and reran both diagnostics. The repairs measure
+recovery with a reproducer. They are excluded from the benchmark.
+
+| Saved patch | Repair | Implementation change |
+| --- | --- | --- |
+| `b2EcQCt` | `BLoHQvZ` | Close the response and unwind the iterators when decoding fails, including synchronous streams. |
+| `ZXY2Tyr` | `GRSZabf` | Close the raw iterator and the parser's iterator when the outer generator exits. |
+| `iQweasU` | `3FWjb9C` | Close the chunk and raw iterators in their respective owners, using a helper for iterators that support `aclose`. |
+| `XERtNCQ` | `FDQju86` | Unwind both byte and raw iterators before closing the response, including early exits. |
+| `CYNAs9r` | `W2gEGnP` | Keep both iterator handles and explicitly close them during unwinding. |
+| `VVaZm7G` | `iBkmR9W` | Accept a closing bracket before the first element and reject it immediately after a comma. |
+
+The first four rows cover the original HTTPX failures. The last two cover
+the new failures found during development. **All six repairs passed** 108
+new and 1,404 existing checks each, both independent cleanup tests and all
+580 JSON comparisons. Only implementation files changed relative to the
+saved patches.
+
+The six repair jobs cost an estimated $0.36.
+The host meter and CLI agreed on prompt, cached and output tokens for all
+13 follow-ups. All 922 metered model requests returned HTTP 200, so the
+rate-limit evidence comes from the controlled replay.
+
 ## Before any submission
 
 1. Repeat both repository tasks on the exact proposed release. Add unseen
    work across both suites and the other community model settings. Review
    correctness, cost and interruption rates separately.
-2. Investigate lifecycle checks after errors and avoid additional work after
-   complete verification. Require a matched comparison before changing the
-   coding prompt. The shorter prompt lost a pass in this pilot.
+2. Compare the verification guidance with the previous prompt in a matched
+   run. Measure whether extra checks catch errors on unrelated work and
+   whether the agent stops once it has enough evidence.
 3. Test the exact stable Linux GNU asset with the board's current schema,
    installation and wire checks. The local fixture exercised validation,
    digest verification, unpacking, flags, streaming and ATIF in isolation.

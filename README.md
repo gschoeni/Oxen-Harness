@@ -890,6 +890,8 @@ project instructions, read-before-edit checks and normal permissions. Use
 plain `-p` for web access, media, custom tools, skills or delegation. A
 headless run omits the interactive question tool. With shell access, the coding
 profile asks for checks of cleanup after partial failure and cancellation.
+For parser changes it also asks for comparisons against a reference on
+valid and mutated input.
 When a model request hits a rate limit, `--coding` allows seven attempts
 including the first request. Interactive sessions keep six. The coding
 selection applies to this invocation only.

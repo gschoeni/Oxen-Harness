@@ -8,10 +8,11 @@
 ## Benchmark isolation and comparability — 2026-12-23
 
 Keep task-specific examples and verifier diagnostics out of the coding prompt.
-Ask for evidence of cleanup on partial failure and cancellation when the
-agent has a shell. Preserve the cost of ordinary runs by keeping this within
-the existing turn. For unattended coding, allow one additional attempt on
-a rate limit. With no server hint the first five waits can total just 31s
+When the agent has a shell, ask for evidence of cleanup on partial failure
+and cancellation. For parsers, compare valid and mutated input against a
+reference across input modes. Keep verification within the existing turn.
+For unattended coding, allow one additional attempt on a rate limit.
+With no server hint the first five waits can total just 31s
 after jitter. The sixth brings the minimum to 61s. Keep the existing
 Retry-After cap, fallback models and limits on other transient errors.
 

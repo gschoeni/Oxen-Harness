@@ -19,6 +19,12 @@ both builds scored 75% with equal suite weights. Reference cost fell from
 $0.1316 to $0.0439 per trial. HTTPX cleanup still failed, and the candidate
 had just one attempt per repository task. No submission was made.
 
+The [six failure investigations](plans/harbor-pilot-2026-12-23.md#follow-up-on-the-six-graded-failures)
+led to a Python iterator lifetime advisory, focused verification guidance,
+and a longer rate-limit retry window for unattended coding. Fresh runs
+passed cancellation and TOML. HTTPX passed twice in four development runs,
+including the one on the latest build. The pilot score remains unchanged.
+
 [Oxen Bench](benchmarks/explorer/README.md) now compares the pilot with
 25 public harnesses on the same tasks. It includes the task catalog, 48
 local trace summaries, public trace links, cost and token distributions,
