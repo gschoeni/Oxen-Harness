@@ -18,7 +18,7 @@ use serde::Deserialize;
 
 use crate::fleet::{FleetLimits, FleetSink, SubagentTask, LANE_RESULT_CHARS};
 use crate::fleet_tool::{next_fleet_id, FleetSpawner};
-use crate::lane::{render_results, SubagentResult};
+use crate::lane::{render_results, SubagentResult, NO_REPORT};
 
 pub const SEND_TO_AGENT_TOOL: &str = "send_to_agent";
 pub const READ_AGENT_TOOL: &str = "read_agent";
@@ -151,6 +151,16 @@ impl TypedTool for ReadAgentTool {
             .last_assistant_text(id)
             .map_err(|e| ToolError::Execution(e.to_string()))?
             .unwrap_or_default();
+        if self
+            .spawner
+            .lane_record(id)
+            .is_some_and(|lane| lane.left_no_report())
+        {
+            return Ok(match text.trim() {
+                "" => NO_REPORT.into(),
+                last => format!("{NO_REPORT}\n\nThe last thing it wrote while working:\n{last}"),
+            });
+        }
         if text.trim().is_empty() {
             return Ok("(this agent has not replied yet)".into());
         }
