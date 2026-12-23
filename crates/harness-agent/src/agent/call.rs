@@ -211,9 +211,7 @@ impl Agent {
                             };
                             emit_stream_event(&mut buffered_events, event, on_event);
                         }
-                        StreamEvent::Reasoning(delta) => {
-                            ToolContinuation::append(&mut reasoning, delta)
-                        }
+                        StreamEvent::Reasoning(delta) => reasoning.append(delta),
                         StreamEvent::Done { .. } => {}
                     }
                 })
@@ -254,9 +252,8 @@ impl Agent {
             match result {
                 Ok(assembled) => {
                     if !rule_stop.is_cancelled() {
-                        if let (Some(call), Some(text)) = (assembled.tool_calls.first(), reasoning)
-                        {
-                            continuation.remember(&call.id, text);
+                        if let Some(call) = assembled.tool_calls.first() {
+                            continuation.remember(&call.id, reasoning);
                         }
                     }
                     let outcome = CallOutcome {

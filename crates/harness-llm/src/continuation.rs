@@ -12,7 +12,7 @@ const MAX_BYTES: usize = 512 * 1024;
 pub struct ToolContinuation {
     model: String,
     // Rebind positions after compression or compaction changes the prompt.
-    calls: HashMap<String, (usize, Arc<str>)>,
+    calls: HashMap<String, (Option<usize>, Arc<str>)>,
 }
 
 impl std::fmt::Debug for ToolContinuation {
@@ -37,24 +37,22 @@ impl ToolContinuation {
         }
     }
 
-    /// One buffer per attempt. Drop oversized blocks whole, never replay a prefix.
-    pub fn capture(&self, model: &str) -> Option<String> {
-        (!self.model.is_empty() && self.model == model).then(String::new)
+    pub fn capture(&self, model: &str) -> ContinuationCapture {
+        ContinuationCapture((!self.model.is_empty() && self.model == model).then(String::new))
     }
 
-    pub fn append(buffer: &mut Option<String>, delta: &str) {
-        if let Some(text) = buffer {
-            if text.len() + delta.len() <= MAX_BYTES {
-                text.push_str(delta);
-            } else {
-                *buffer = None;
-            }
+    pub fn remember(&mut self, id: &str, capture: ContinuationCapture) {
+        if id.is_empty() || self.model.is_empty() {
+            return;
         }
-    }
-
-    pub fn remember(&mut self, id: &str, text: String) {
-        if !id.is_empty() && !text.is_empty() {
-            self.calls.insert(id.to_owned(), (usize::MAX, text.into()));
+        match capture.0.filter(|text| !text.is_empty()) {
+            Some(text) => {
+                self.calls.insert(id.to_owned(), (None, text.into()));
+            }
+            None => {
+                // Some endpoints restart tool IDs on every request.
+                self.calls.remove(id);
+            }
         }
     }
 
@@ -78,7 +76,7 @@ impl ToolContinuation {
                     break;
                 }
                 bytes += text.len();
-                self.calls.insert(id, (index, text));
+                self.calls.insert(id, (Some(index), text));
             }
         }
         bytes
@@ -90,7 +88,23 @@ impl ToolContinuation {
         }
         let call = msg.tool_calls.as_ref()?.first()?;
         let (position, text) = self.calls.get(&call.id)?;
-        (*position == index).then_some(text)
+        (*position == Some(index)).then_some(text)
+    }
+}
+
+/// A fresh block per attempt. Discard oversized blocks whole. The caller can
+/// append or return this block but cannot print, serialize or inspect it.
+pub struct ContinuationCapture(Option<String>);
+
+impl ContinuationCapture {
+    pub fn append(&mut self, delta: &str) {
+        if let Some(text) = &mut self.0 {
+            if text.len() + delta.len() <= MAX_BYTES {
+                text.push_str(delta);
+            } else {
+                self.0 = None;
+            }
+        }
     }
 }
 
@@ -101,6 +115,10 @@ mod tests {
     use serde_json::json;
 
     const MODEL: &str = "deepseek-v4-1-flash";
+
+    fn block(text: &str) -> ContinuationCapture {
+        ContinuationCapture(Some(text.to_owned()))
+    }
 
     fn assistant(id: &str) -> ChatMessage {
         serde_json::from_value(json!({
@@ -115,16 +133,17 @@ mod tests {
         let mut state = ToolContinuation::for_model(MODEL);
         assert!(ToolContinuation::for_model("other")
             .capture("other")
+            .0
             .is_none());
-        assert!(state.capture("fallback").is_none());
+        assert!(state.capture("fallback").0.is_none());
         let messages = vec![
             assistant("a"),
             ChatMessage::user("next"),
             assistant("a"),
             assistant("b"),
         ];
-        state.remember("a", "first".into());
-        state.remember("b", "second".into());
+        state.remember("a", block("first"));
+        state.remember("b", block("second"));
         assert_eq!(state.fit(&messages, 100), 11);
         let mut request = ChatRequest::new(MODEL, messages);
         request.continuation = state;
@@ -139,11 +158,20 @@ mod tests {
     }
 
     #[test]
+    fn a_reused_id_never_attaches_an_old_block_to_a_new_call() {
+        let mut state = ToolContinuation::for_model(MODEL);
+        state.remember("a", block("old"));
+        state.remember("a", block(""));
+        let messages = vec![assistant("a"), assistant("a")];
+        assert_eq!(state.fit(&messages, 100), 0);
+    }
+
+    #[test]
     fn limited_space_drops_old_or_oversized_blocks_whole() {
         let mut state = ToolContinuation::for_model(MODEL);
         let messages = vec![assistant("a"), assistant("b")];
-        state.remember("a", "earlier".into());
-        state.remember("b", "later".into());
+        state.remember("a", block("earlier"));
+        state.remember("b", block("later"));
         assert_eq!(state.fit(&messages, 5), 5);
         assert_eq!(state.for_message(MODEL, 0, &messages[0]), None);
         assert_eq!(state.for_message(MODEL, 1, &messages[1]), Some("later"));
@@ -151,8 +179,8 @@ mod tests {
         assert_eq!(state.for_message(MODEL, 0, &messages[1]), Some("later"));
         assert_eq!(state.fit(&messages, 4), 0);
         let mut block = state.capture(MODEL);
-        ToolContinuation::append(&mut block, &"x".repeat(MAX_BYTES));
-        ToolContinuation::append(&mut block, "x");
-        assert!(block.is_none());
+        block.append(&"x".repeat(MAX_BYTES));
+        block.append("x");
+        assert!(block.0.is_none());
     }
 }
