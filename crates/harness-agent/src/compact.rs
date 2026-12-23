@@ -5,7 +5,8 @@
 //!
 //! 1. **Prune stale tool results** ([`prune_tool_results`]) — replace the
 //!    content of older `tool` messages (big shell dumps, file reads the model
-//!    has already acted on) with a short stub. Cheap, no model call, and
+//!    has already acted on) with a short stub, and drop the reasoning that led
+//!    to them ([`prune_earlier_reasoning`]). Cheap, no model call, and
 //!    structure-preserving: the `tool` role and `tool_call_id` stay intact, so
 //!    no assistant/tool pairing is broken.
 //!
@@ -72,6 +73,27 @@ pub fn prune_tool_results_to_free(
         msg.content = Some(MessageContent::Text(stub));
     }
     freed
+}
+
+/// Drop the reasoning behind every question already answered, returning the
+/// characters freed. A reply that called no tools is an answer. A user message
+/// marks nothing, since steering, a finished background command, and a tool's
+/// image all arrive as one in the middle of a turn.
+pub fn prune_answered_reasoning(messages: &mut [ChatMessage]) -> usize {
+    let answer = |m: &ChatMessage| m.role == "assistant" && m.tool_calls.is_none();
+    let answered = messages.iter().rposition(answer).map_or(0, |i| i + 1);
+    drop_reasoning(&mut messages[..answered])
+}
+
+/// Drop all reasoning but the latest reply's, returning the characters freed.
+pub fn prune_earlier_reasoning(messages: &mut [ChatMessage]) -> usize {
+    let latest = messages.iter().rposition(|m| m.role == "assistant");
+    drop_reasoning(&mut messages[..latest.unwrap_or(0)])
+}
+
+fn drop_reasoning(messages: &mut [ChatMessage]) -> usize {
+    let dropped = messages.iter_mut().filter_map(|m| m.reasoning.take());
+    dropped.map(|reasoning| reasoning.text.len()).sum()
 }
 
 /// Stub every `read_file` result that a later read of the same file

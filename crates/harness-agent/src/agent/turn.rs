@@ -603,7 +603,7 @@ impl Agent {
             }
         }
         let nudge = ChatMessage::user(prompt::final_report_nudge(reason));
-        let raw_prompt_tokens = budget::estimate_prompt_tokens(&self.messages, &[]);
+        let raw_prompt_tokens = self.raw_prompt_tokens(0);
         let prompt_tokens = self.calibrated(raw_prompt_tokens);
         let (outbound, report) = self.prepare_outbound();
         self.report_compression(&report, on_event);

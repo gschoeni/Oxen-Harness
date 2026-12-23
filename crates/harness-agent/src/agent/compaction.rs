@@ -61,7 +61,7 @@ impl Agent {
     {
         let resident_budget =
             budget::estimate_tokens_for_chars(self.config.max_resident_context_chars).min(budget);
-        let mut raw = budget::estimate_prompt_tokens(&self.messages, tool_defs);
+        let mut raw = self.raw_prompt_tokens(budget::tool_definition_chars(tool_defs));
         if self.calibrated(raw) > resident_budget && resident_budget < budget {
             // Best effort: a single recent turn may legitimately exceed the soft
             // resident target. The real provider window remains authoritative.
@@ -69,7 +69,7 @@ impl Agent {
                 .compact_to_fit(resident_budget, tool_defs, on_event)
                 .await?;
             // Only a compaction changes the transcript; re-estimate just then.
-            raw = budget::estimate_prompt_tokens(&self.messages, tool_defs);
+            raw = self.raw_prompt_tokens(budget::tool_definition_chars(tool_defs));
         }
         if self.calibrated(raw) <= budget {
             // Nearing the line: start preparing the summary in the background
@@ -84,7 +84,7 @@ impl Agent {
             return Ok(raw);
         }
         let fit = self.compact_to_fit(budget, tool_defs, on_event).await?;
-        let raw = budget::estimate_prompt_tokens(&self.messages, tool_defs);
+        let raw = self.raw_prompt_tokens(budget::tool_definition_chars(tool_defs));
         if !fit || self.calibrated(raw) > budget {
             return Err(AgentError::ContextWindowExceeded {
                 used: self.calibrated(raw),
@@ -115,17 +115,20 @@ impl Agent {
         // rewrite the cached prefix) again next round. If the estimate was
         // optimistic, the rest goes too before the (expensive) summary is
         // considered.
-        // Reads a later read already covers go first: pure duplication.
+        // Reads a later read already covers go first: pure duplication. Then
+        // the reasoning behind answers the user already has.
         let band = budget.saturating_mul(PRUNE_RECOVERY_PERCENT) / 100;
         let mut freed = compact::prune_superseded_reads(&mut self.messages);
+        freed += compact::prune_answered_reasoning(&mut self.messages);
         let target = self.chars_over_budget(band, tool_defs);
         freed += compact::prune_tool_results_to_free(&mut self.messages, KEEP_RECENT_TOOLS, target);
         if !self.fits_budget(budget, tool_defs) {
             freed += compact::prune_tool_results(&mut self.messages, KEEP_RECENT_TOOLS);
+            freed += compact::prune_earlier_reasoning(&mut self.messages);
         }
         if freed > 0 {
             on_event(&AgentEvent::Compacted {
-                detail: format!("pruned ~{freed} chars of older tool output"),
+                detail: format!("pruned ~{freed} chars of older tool output and reasoning"),
             });
         }
         if self.fits_budget(budget, tool_defs) {
@@ -171,7 +174,7 @@ impl Agent {
     /// (with a little slack, since the estimate is a heuristic), in the raw
     /// units the pruner counts.
     fn chars_over_budget(&self, budget: usize, tool_defs: &[serde_json::Value]) -> usize {
-        let raw = budget::estimate_prompt_tokens(&self.messages, tool_defs);
+        let raw = self.raw_prompt_tokens(budget::tool_definition_chars(tool_defs));
         let calibrated = self.calibrated(raw).max(1);
         let over = calibrated.saturating_sub(budget);
         // Undo the calibration so the target is in the pruner's raw units.
@@ -273,7 +276,7 @@ impl Agent {
         };
 
         let live_tokens =
-            self.calibrated(budget::estimate_prompt_tokens(&self.messages, tool_defs));
+            self.calibrated(self.raw_prompt_tokens(budget::tool_definition_chars(tool_defs)));
         // A size the provider already refused is over its real window.
         let window = self
             .refused_prompt_tokens
@@ -717,6 +720,89 @@ mod tests {
             (2..8).contains(&stubbed),
             "the band, not every prunable result: {stubbed} stubbed"
         );
+    }
+
+    /// Reasoning behind an answered question is the first thing to go, before
+    /// any tool output. The model's latest reasoning outlasts both, since its
+    /// next step carries on from it. A user message that lands mid turn, like a
+    /// tool's image, answers nothing. Another model is sent none of this
+    /// reasoning, which leaves its chat small enough to need no cuts.
+    #[tokio::test]
+    async fn settled_reasoning_goes_first_and_the_latest_goes_last() {
+        let store = Arc::new(HistoryStore::open_in_memory().unwrap());
+        let session = test_session(&store, "qwen3-8b");
+        let thinking = |text: &str, calls: &[&str]| {
+            let call = |id: &&str| harness_llm::ToolCall {
+                id: id.to_string(),
+                kind: "function".into(),
+                function: harness_llm::FunctionCall {
+                    name: "look".into(),
+                    arguments: "{}".into(),
+                },
+            };
+            ChatMessage {
+                reasoning: Some(harness_llm::types::Reasoning {
+                    author: "qwen3-8b".into(),
+                    field: harness_llm::types::ReasoningField::ReasoningContent,
+                    text: text.repeat(8000),
+                }),
+                ..ChatMessage::assistant_with_tools(
+                    "Looking.".into(),
+                    calls.iter().map(call).collect(),
+                )
+            }
+        };
+        let transcript = [
+            ChatMessage::user("first question"),
+            thinking("a", &[]),
+            ChatMessage::user("second question"),
+            thinking("b", &["t1"]),
+            ChatMessage::tool_result("t1", "x".repeat(8000)),
+            thinking("c", &["t2", "t3"]),
+            ChatMessage::tool_result("t2", "y".repeat(8000)),
+            ChatMessage::tool_result("t3", "z".repeat(8000)),
+            ChatMessage::user_parts(vec![harness_llm::ContentPart::image(
+                "data:image/png;base64,AA==",
+            )]),
+        ];
+        for message in &transcript {
+            store.append_message(&session, message).unwrap();
+        }
+        let client = OxenClient::new("http://127.0.0.1:1/api/ai", "key", "qwen3-8b");
+        let config = AgentConfig {
+            model: "qwen3-8b".into(),
+            system_prompt: None,
+            ..AgentConfig::default()
+        };
+        let mut agent =
+            Agent::resume_from_store(client, ToolRegistry::new(), store, session, config).unwrap();
+        let kept = |agent: &Agent| -> (Vec<usize>, usize) {
+            let messages = agent.messages.iter().enumerate();
+            let thoughtful = messages.filter(|(_, m)| m.reasoning.is_some());
+            let outputs = agent.messages.iter().filter_map(|m| m.content_text());
+            (
+                thoughtful.map(|(i, _)| i).collect(),
+                outputs.filter(|text| text.len() == 8000).count(),
+            )
+        };
+        let before = agent.raw_prompt_tokens(0);
+
+        agent.set_model("claude-haiku-4-5");
+        let mut events = Vec::new();
+        let record = &mut |event: &AgentEvent| events.push(event.clone());
+        let sent = agent.fit_context(before * 3 / 4, before, &[], record).await;
+        assert!(sent.unwrap() < before * 3 / 4);
+        assert_eq!((kept(&agent), events.len()), ((vec![1, 3, 5], 3), 0));
+        agent.set_model("qwen3-8b");
+
+        for (budget, reasoning, outputs) in [
+            (before * 95 / 100, vec![3, 5], 2),
+            (before * 60 / 100, vec![5], 2),
+        ] {
+            let fit = agent.compact_to_fit(budget, &[], &mut |_| {}).await;
+            assert!(fit.unwrap());
+            assert_eq!(kept(&agent), (reasoning, outputs), "at {budget}");
+        }
     }
 
     /// The window estimate can be optimistic. A provider's "prompt is too

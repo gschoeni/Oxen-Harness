@@ -703,10 +703,17 @@ impl Agent {
     /// i.e. how full the context window is right now, calibrated by the latest
     /// real usage so the meter and budget reflect actual consumption.
     pub fn context_tokens(&self) -> usize {
-        self.calibrated(budget::estimate_prompt_tokens_with_tool_chars(
-            &self.messages,
-            self.tool_def_chars(),
-        ))
+        self.calibrated(self.raw_prompt_tokens(self.tool_def_chars()))
+    }
+
+    /// The uncalibrated estimate of the next request: the transcript, the tool
+    /// definitions, and the reasoning that goes back to this model. Counting what
+    /// another model wrote, which isn't sent, would compact a chat that fits.
+    fn raw_prompt_tokens(&self, tool_chars: usize) -> usize {
+        let messages = self.messages.iter();
+        let carried = messages.filter_map(|m| m.reasoning_for(&self.config.model));
+        let reasoning_chars: usize = carried.map(|r| r.text.len()).sum();
+        budget::estimate_prompt_tokens_with_tool_chars(&self.messages, tool_chars + reasoning_chars)
     }
 
     /// The cached character weight of the current tool definitions, computed
@@ -731,7 +738,7 @@ impl Agent {
 
     /// Whether the current transcript (+ tools) is within `budget`, calibrated.
     fn fits_budget(&self, budget: usize, tool_defs: &[serde_json::Value]) -> bool {
-        self.calibrated(budget::estimate_prompt_tokens(&self.messages, tool_defs)) <= budget
+        self.calibrated(self.raw_prompt_tokens(budget::tool_definition_chars(tool_defs))) <= budget
     }
 
     /// How fast the last timed model call generated: its final speed
