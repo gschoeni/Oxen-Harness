@@ -31,7 +31,7 @@ oxen-harness/
     harness-tools/           — TypedTool trait, bounded process/HTTP capture, fs read/write/edit, glob/search, shell, git, web, questions, canvas, plans, skills, and custom HTTP tools.
                                  fs/ is one module per tool — read (windows, disjoint ranges, outlines), write, edit (batch hunks, CRLF/BOM), find (glob + grep) —
                                  over shared state.rs (what the model has read, per-path locks, path-scoped conventions), symbols.rs (definitions and identifier hits), outline.rs (tree-sitter
-                                 structural reads), and syntax.rs (did this edit break the file?); edit hunks may be line-addressed (line_start/line_end, insert_after_line).
+                                 structural reads), and syntax.rs (new syntax errors and Python async iterator lifetime hints). Edit hunks may be line-addressed (line_start/line_end, insert_after_line).
                                  shell/session.rs carries cwd + env between commands; shell/intercept.rs redirects bare grep/find/cat to the dedicated tools; every command runs
                                  under the non-interactive env (PAGER=cat, CI=true…). tasks.rs: background tasks with settled-task announcements + live output broadcast; steer.rs: the
                                  host's "user spoke mid-turn" signal a foreground wait races against.

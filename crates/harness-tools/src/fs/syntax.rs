@@ -15,6 +15,7 @@
 //! blamed on the edit that touched it — that would train the model to
 //! second-guess correct work.
 
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 use tree_sitter::{Node, Parser, Tree};
@@ -74,7 +75,8 @@ fn find_error<'t>(node: Node<'t>) -> Option<Node<'t>> {
 // A directly called iterator can remain suspended when its consumer fails.
 // Match real yield sites, stopping at scope boundaries. A named iterator may
 // be borrowed or already managed by an enclosing context manager.
-fn forwarding_loops<'a>(tree: &'a Tree, source: &'a str) -> impl Iterator<Item = (&'a str, usize)> {
+fn forwarding_loops<'a>(tree: &Tree, source: &'a str) -> BTreeMap<usize, &'a str> {
+    // Multiple yields in a single loop should cost one comparison of its body.
     source
         .match_indices("yield")
         .filter_map(move |(start, word)| {
@@ -92,30 +94,33 @@ fn forwarding_loops<'a>(tree: &'a Tree, source: &'a str) -> impl Iterator<Item =
                             && parent.child_by_field_name("right")?.kind() == "call"
                             && parent.child_by_field_name("body")? == node =>
                     {
-                        return Some((
-                            source.get(parent.byte_range())?,
-                            parent.start_position().row + 1,
-                        ));
+                        let line = parent.start_position().row + 1;
+                        return Some((line, source.get(parent.byte_range())?));
                     }
                     _ => node = parent,
                 }
             }
             None
         })
+        .collect()
 }
 
 fn lifetime_note(path: &Path, tree: &Tree, before: Option<&str>, after: &str) -> Option<String> {
     if !path.extension()?.to_str()?.eq_ignore_ascii_case("py") || !after.contains("async") {
         return None;
     }
-    let mut loops = forwarding_loops(tree, after).peekable();
-    loops.peek()?;
-    let mut existing = std::collections::HashSet::new();
-    if let Some(text) = before {
-        let old = parse(path, text)?;
-        existing.extend(forwarding_loops(&old, text).map(|(body, _)| body.to_owned()));
+    let loops = forwarding_loops(tree, after);
+    if loops.is_empty() {
+        return None;
     }
-    let (_, line) = loops.find(|(body, _)| !existing.contains(*body))?;
+    let mut existing = HashSet::new();
+    if let Some(text) = before.filter(|text| text.contains("yield")) {
+        let old = parse(path, text)?;
+        existing.extend(forwarding_loops(&old, text).into_values());
+    }
+    let (line, _) = loops
+        .into_iter()
+        .find(|(_, body)| !existing.contains(body))?;
     Some(format!(
         "Check async iteration at line {line}: if the source is an async generator, \
          closing the outer object may leave nested generators suspended. Test a failure \
@@ -175,6 +180,17 @@ mod tests {
         ] {
             assert_eq!(regression_note(Path::new("events.py"), None, source), None, "{source}");
         }
+    }
+
+    #[test]
+    fn multiple_yields_share_one_check_and_syntax_errors_take_priority() {
+        let path = Path::new("events.py");
+        let src =
+            "async def events():\n    async for x in source():\n        yield x\n        yield x\n";
+        let tree = parse(path, src).unwrap();
+        assert_eq!(forwarding_loops(&tree, src).len(), 1);
+        let note = regression_note(path, None, &format!("{src}def broken(")).unwrap();
+        assert!(note.contains("syntax error"), "{note}");
     }
 
     #[test]

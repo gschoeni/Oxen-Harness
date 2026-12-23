@@ -15,6 +15,13 @@ a rate limit. With no server hint the first five waits can total just 31s
 after jitter. The sixth brings the minimum to 61s. Keep the existing
 Retry-After cap, fallback models and limits on other transient errors.
 
+An async generator may own a second generator that stays suspended when
+the outer consumer stops. The Python edit check flags a new or changed
+`async for` over a call with a `yield` in its body. Ownership is uncertain,
+so report one advisory and keep the edit. Skip named iterators, which may
+be borrowed or already guarded. No runner, task or verifier data enters the
+tool result. Syntax errors take priority.
+
 Use the shipped coding profile and normal agent loop in a disposable task
 container. Keep the Oxen.ai credential with the host meter. Set the model's
 context, reply reserve and effort explicitly so an empty catalog cache cannot
