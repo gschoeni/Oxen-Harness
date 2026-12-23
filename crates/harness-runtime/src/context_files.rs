@@ -34,6 +34,12 @@ pub const MAX_FILE_CHARS: usize = 16_000;
 /// the lowest-priority files degrade to a one-line "this file exists" mention.
 pub const MAX_TOTAL_CHARS: usize = 32_000;
 
+/// The rules of a path-scoped file surface on their own once a file it
+/// covers is opened. Listing the files is only a hint, paid for on every call.
+/// A folder of checkouts can hold over a thousand of them, and listing them
+/// all took more of the prompt than everything else in it.
+const MAX_SCOPED_LISTED: usize = 40;
+
 /// How deep below the workspace root a nested `AGENTS.md` is still discovered.
 const MAX_NESTED_DEPTH: usize = 3;
 
@@ -194,8 +200,12 @@ impl ContextFiles {
                 section.push_str(&format!("- {}\n", file.display));
             }
         }
-        let scoped: Vec<&ContextFile> = self.scoped().collect();
+        let mut scoped: Vec<&ContextFile> = self.scoped().collect();
         if !scoped.is_empty() {
+            let depth = |file: &&ContextFile| file.display.matches('/').count();
+            scoped.sort_by_key(depth);
+            let unlisted = scoped.len().saturating_sub(MAX_SCOPED_LISTED);
+            scoped.truncate(MAX_SCOPED_LISTED);
             section.push_str(
                 "\n\nPath-scoped conventions (their rules are surfaced when you \
                  read or edit a matching file):\n",
@@ -212,6 +222,9 @@ impl ContextFiles {
                     file.globs.join(", "),
                     summary
                 ));
+            }
+            if unlisted > 0 {
+                section.push_str(&format!("- and {unlisted} more, deeper down\n"));
             }
         }
         section
@@ -663,6 +676,30 @@ mod tests {
 
         assert!(section.contains('文'), "the file should be in the prompt");
         assert!(!section.contains("too large to include"), "{section}");
+    }
+
+    #[test]
+    fn a_folder_of_checkouts_does_not_fill_the_prompt() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |path: String| {
+            let path = dir.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "Use tabs.").unwrap();
+        };
+        write("api/AGENTS.md".into());
+        for n in 0..500 {
+            write(format!("_worktrees/api/branch-{n}/AGENTS.md"));
+        }
+        let files = discover(dir.path());
+        let section = files.prompt_section();
+        assert!(
+            section.contains("- api/AGENTS.md"),
+            "the nearest come first"
+        );
+        assert!(section.contains("and 461 more"), "{section}");
+        assert!(section.len() < 6_000, "{} bytes", section.len());
+        let deep = Path::new("_worktrees/api/branch-499/lib/a.rs");
+        assert_eq!(files.rules_for(deep).len(), 1, "unlisted rules still apply");
     }
 
     #[test]

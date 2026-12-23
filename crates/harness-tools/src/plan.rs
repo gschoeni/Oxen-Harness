@@ -108,15 +108,18 @@ fn completed(items: &[PlanItem]) -> usize {
 
 /// A plain-text rendering of the plan, recorded as the tool result so the model
 /// sees the current state in the transcript.
+/// Every item reads as the model wrote it. `active_form` is for the screen,
+/// and a step echoed back in words the model didn't write reads to it as the
+/// tool rewriting its plan.
 fn render(items: &[PlanItem]) -> String {
     let mut out = format!("Plan ({}/{} done):\n", completed(items), items.len());
     for it in items {
-        let (mark, text) = match it.status {
-            PlanStatus::Completed => ('x', it.content.as_str()),
-            PlanStatus::InProgress => ('>', it.active_form.as_str()),
-            PlanStatus::Pending => (' ', it.content.as_str()),
+        let mark = match it.status {
+            PlanStatus::Completed => 'x',
+            PlanStatus::InProgress => '>',
+            PlanStatus::Pending => ' ',
         };
-        out.push_str(&format!("[{mark}] {text}\n"));
+        out.push_str(&format!("[{mark}] {}\n", it.content));
     }
     out.truncate(out.trim_end().len());
     out
@@ -251,7 +254,10 @@ mod tests {
             .unwrap();
         assert!(out.contains("1/2 done"), "out: {out}");
         assert!(out.contains("[x] Research"), "out: {out}");
-        assert!(out.contains("[>] Building"), "out: {out}");
+        assert!(
+            out.contains("[>] Build\n") || out.ends_with("[>] Build"),
+            "out: {out}"
+        );
     }
 
     #[test]

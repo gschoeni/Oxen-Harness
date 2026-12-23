@@ -108,15 +108,48 @@ fn validate_questions(questions: &[Question]) -> Result<(), String> {
 }
 
 /// Format collected answers as a compact, unambiguous block for the model.
-fn format_answers(answers: &[QuestionAnswer]) -> String {
+///
+/// The picker numbers its options on screen, and users refer to them that way
+/// ("#1 and #2"), but the model wrote them as a plain list.
+/// Each answer repeats the options with the numbers the user saw, and says
+/// whether the user picked one or typed their own words.
+/// Without that, "#2" could mean the second item of any numbered list in the
+/// conversation.
+fn format_answers(questions: &[Question], answers: &[QuestionAnswer]) -> String {
     let mut out = String::from("The user answered:\n");
-    for a in answers {
+    for (i, a) in answers.iter().enumerate() {
         let label = if a.header.trim().is_empty() {
             a.question.clone()
         } else {
             format!("{} — {}", a.header, a.question)
         };
-        out.push_str(&format!("- {label}\n  → {}\n", a.selected.join(", ")));
+        out.push_str(&format!("- {label}\n"));
+        let options = questions
+            .get(i)
+            .filter(|q| q.question == a.question)
+            .or_else(|| questions.iter().find(|q| q.question == a.question))
+            .map(|q| q.options.as_slice())
+            .unwrap_or_default();
+        if !options.is_empty() {
+            let shown: Vec<String> = options
+                .iter()
+                .enumerate()
+                .map(|(n, o)| format!("{}. {}", n + 1, o.label))
+                .collect();
+            out.push_str(&format!(
+                "  The options were shown numbered: {}\n",
+                shown.join(", ")
+            ));
+        }
+        let picked: Vec<String> = a
+            .selected
+            .iter()
+            .map(|s| match options.iter().position(|o| &o.label == s) {
+                Some(n) => format!("{}. {s}", n + 1),
+                None => format!("typed their own answer: {s}"),
+            })
+            .collect();
+        out.push_str(&format!("  → {}\n", picked.join(", ")));
     }
     out.push_str(
         "\nNow act on these decisions by making the appropriate tool call in this same turn \
@@ -153,7 +186,7 @@ impl TypedTool for AskUserTool {
         let questions = args.questions;
         validate_questions(&questions).map_err(ToolError::InvalidArguments)?;
         match self.asker.ask(&questions).await? {
-            Some(answers) => Ok(format_answers(&answers)),
+            Some(answers) => Ok(format_answers(&questions, &answers)),
             None => Ok("No interactive user is available to answer right now. \
                  Proceed with the most reasonable default and clearly state the \
                  assumptions you made."
@@ -245,7 +278,31 @@ mod tests {
         let tool = AskUserTool::new(Arc::new(FirstOptionAsker));
         let out = tool.invoke(sample_args()).await.unwrap();
         assert!(out.contains("Storage — Which storage backend"));
-        assert!(out.contains("→ SQLite"));
+        assert!(out.contains("→ 1. SQLite"), "{out}");
+    }
+
+    struct TypedAsker(&'static str);
+
+    #[async_trait]
+    impl QuestionAsker for TypedAsker {
+        async fn ask(
+            &self,
+            questions: &[Question],
+        ) -> Result<Option<Vec<QuestionAnswer>>, ToolError> {
+            Ok(Some(vec![QuestionAnswer {
+                header: questions[0].header.clone(),
+                question: questions[0].question.clone(),
+                selected: vec![self.0.to_string()],
+            }]))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_typed_answer_that_counts_the_options_can_be_read_against_their_numbers() {
+        let tool = AskUserTool::new(Arc::new(TypedAsker("go with #2")));
+        let out = tool.invoke(sample_args()).await.unwrap();
+        assert!(out.contains("1. SQLite, 2. Postgres"), "{out}");
+        assert!(out.contains("typed their own answer: go with #2"), "{out}");
     }
 
     #[tokio::test]

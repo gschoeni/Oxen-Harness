@@ -255,6 +255,10 @@ impl SubagentResult {
         }
     }
 
+    pub fn left_no_report(&self) -> bool {
+        self.status == LaneStatus::Partial && self.summary.trim().is_empty()
+    }
+
     /// This lane's block of the document the parent reads.
     pub fn render(&self) -> String {
         let mut out = format!(
@@ -265,6 +269,7 @@ impl SubagentResult {
         );
         match self.status {
             LaneStatus::Failed => out.push_str(&format!("(this agent failed: {})", self.summary)),
+            LaneStatus::Partial if self.left_no_report() => out.push_str(NO_REPORT),
             _ => out.push_str(&self.summary),
         }
         if let Some(hash) = &self.output {
@@ -296,6 +301,11 @@ impl SubagentResult {
         out
     }
 }
+
+/// With an empty block where a report should be, a model concludes the work
+/// was never done and starts it over.
+pub(crate) const NO_REPORT: &str = "(This agent was stopped before it wrote anything up. What it \
+     read and concluded is saved: send_to_agent with this agent id can ask it for that.)";
 
 /// The document a fleet hands the parent: every lane's block, in lane order.
 pub fn render_results(results: &[SubagentResult]) -> String {

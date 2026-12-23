@@ -383,6 +383,10 @@ impl CheckpointStore {
                 source,
             })?;
             self.git(&["init", "-q"]).await?;
+            // Written to the repository as well as passed on every call, so a
+            // git command run here by anything else leaves it alone too.
+            self.git(&["config", "gc.auto", "0"]).await?;
+            self.git(&["config", "maintenance.auto", "false"]).await?;
         }
         self.clear_stale_index_lock();
         // One unreadable file must not cost the workspace its checkpoints, so
@@ -508,7 +512,10 @@ impl CheckpointStore {
             .arg("--work-tree")
             .arg(&self.workspace)
             // The shadow repository answers to no one's configuration: no
-            // hooks, no signing prompts, and an identity of its own.
+            // hooks, no signing prompts, and an identity of its own. Nor does
+            // it keep itself: a checkpoint is a commit per turn, so git's
+            // auto-maintenance has nothing to win there and a full repack of
+            // a large workspace to lose.
             .args([
                 "-c",
                 "user.name=oxen-harness",
@@ -520,6 +527,10 @@ impl CheckpointStore {
                 "core.hooksPath=/dev/null",
                 "-c",
                 "core.quotepath=false",
+                "-c",
+                "gc.auto=0",
+                "-c",
+                "maintenance.auto=false",
             ])
             .args(args)
             .env_remove("GIT_DIR")
@@ -827,5 +838,36 @@ mod tests {
                 Err(CheckpointError::UnsafeWorkspace(_))
             ));
         }
+    }
+
+    #[tokio::test]
+    async fn the_shadow_repository_never_runs_its_own_maintenance() {
+        let fx = fixture();
+        fx.write("a.txt", "one");
+        fx.capture("s1", 1).await;
+
+        // The repository's own config carries both switches, so a git command
+        // run there by anything else leaves it alone too.
+        let shadow = fx.store.shadow.to_str().unwrap().to_string();
+        let config = |key: &str| {
+            let out = std::process::Command::new("git")
+                .args(["--git-dir", &shadow, "config", "--get", key])
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        assert_eq!(config("gc.auto"), "0");
+        assert_eq!(config("maintenance.auto"), "false");
+
+        // And every command the store runs passes both, so a shadow repository
+        // created before the config was written is left alone as well.
+        fx.store
+            .git(&["config", "--unset", "gc.auto"])
+            .await
+            .unwrap();
+        assert_eq!(
+            fx.store.git(&["config", "--get", "gc.auto"]).await.unwrap(),
+            "0"
+        );
     }
 }
