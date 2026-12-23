@@ -27,6 +27,53 @@ async function entries(dir) {
   }
 }
 
+// Build and preview share this boundary. Never copy a whole source object
+// into a static asset, even if a newer reporter adds debug fields.
+function portableReport({ id, at, kind, comparable, summary, rows, traces }) {
+  const { scored, passes, ungraded } = summary
+  const count = (n) => Number.isSafeInteger(n) && n >= 0
+  if (![scored, passes, ungraded].every(count) || passes > scored)
+    throw new Error('Invalid Harbor counts')
+  const activity = {}
+  const trials = rows.map(([key, task, score, input, cached, output]) => {
+    if (
+      typeof key !== 'string' ||
+      !/^[a-zA-Z0-9_-]+$/.test(key) ||
+      typeof task !== 'string' ||
+      ![0, 1].includes(score) ||
+      ![input, cached, output].every(count) ||
+      input < cached
+    )
+      throw new Error('Invalid Harbor trial')
+    const { steps, checks, rounds, interrupted } = traces[key]
+    if (
+      !count(rounds) ||
+      typeof interrupted !== 'boolean' ||
+      checks.length !== 4 ||
+      !checks.every((n) => n === null || count(n)) ||
+      !steps.every(
+        (s) =>
+          s.length === 5 &&
+          count(s[0]) &&
+          count(s[4]) &&
+          s.slice(1, 4).every((v) => typeof v === 'string'),
+      )
+    )
+      throw new Error('Invalid Harbor trace')
+    activity[key] = { steps, checks, rounds, interrupted }
+    return [key, task, score, input, cached, output]
+  })
+  return {
+    id,
+    at,
+    kind,
+    comparable: comparable === true,
+    summary: { scored, passes, ungraded },
+    rows: trials,
+    traces: activity,
+  }
+}
+
 async function reports(folder, kind) {
   const pattern = kind === 'eval' ? /^eval-\d+-\d+\.json$/ : /^harbor-[a-f0-9]{20}\.json$/
   const files = (await entries(folder)).filter((f) => f.isFile() && pattern.test(f.name))
@@ -35,7 +82,7 @@ async function reports(folder, kind) {
       const r = JSON.parse(await readFile(join(folder, f.name), 'utf8'))
       if (r.id + '.json' !== f.name || r.kind !== kind || !Number.isSafeInteger(r.at) || !r.summary)
         throw new Error('Invalid Oxen Bench report ' + f.name)
-      return r
+      return kind === 'harbor' ? portableReport(r) : r
     }),
   )
 }
@@ -64,9 +111,9 @@ async function recording(roots, key) {
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), ['OXEN_BENCH_', 'OXEN_HARNESS_DIR'])
-  const jobs = env.OXEN_BENCH_JOBS
-    ? [env.OXEN_BENCH_JOBS]
-    : [join(harbor, 'jobs'), join(harbor, '../../jobs')]
+  const jobs = [env.OXEN_BENCH_JOBS, join(harbor, 'jobs'), join(harbor, '../../jobs')].filter(
+    Boolean,
+  )
   const shared = env.OXEN_BENCH_DIR || join(harbor, 'runs')
   const local = join(env.OXEN_HARNESS_DIR || join(homedir(), '.oxen-harness'), 'bench')
   const portable = () => reports(shared, 'harbor')
@@ -89,7 +136,7 @@ export default defineConfig(({ mode }) => {
         })
         res.end(same ? undefined : text)
       } catch (error) {
-        console.error('Cannot read Oxen Bench reports', error.message)
+        console.error('Cannot read Oxen Bench reports', error.code ?? error.name)
         res.writeHead(500).end()
       }
     })

@@ -90,6 +90,11 @@ class ReportTests(unittest.TestCase):
                 [[trial.name, "terminal-bench-2.1/regex-log", 0, 99, 70, 8]],
             )
             self.assertEqual(data["traces"][trial.name]["steps"][0][2], "echo")
+            (job / "result.json").write_text(
+                '{"finished_at":"2026-12-24T12:00:00Z","n_total_trials":2}'
+            )
+            with self.assertRaises(subprocess.CalledProcessError):
+                run()
             (job / "result.json").write_text('{"finished_at":null}')
             with self.assertRaises(subprocess.CalledProcessError):
                 run()

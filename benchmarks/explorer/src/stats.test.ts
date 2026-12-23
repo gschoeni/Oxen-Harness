@@ -2,6 +2,7 @@ import { expect, test } from 'vitest'
 import {
   installReports,
   latestBuild,
+  name,
   previous,
   type HarborReport,
   standings,
@@ -42,13 +43,41 @@ test('new reports keep past rankings intact, group all attempts and ignore dupli
     expect(local).toHaveLength(68)
     installReports([{ ...report, comparable: false }])
     expect(latestBuild).toBe('repeat')
+    installReports([{ ...report, at: Date.UTC(2026, 11, 21) }])
+    expect(latestBuild).toBe('repeat')
+    const subset = {
+      ...report,
+      id: 'harbor-00000000000000000002',
+      at: report.at + 1,
+      rows: report.rows.slice(0, 2),
+      summary: { scored: 2, passes: 2, ungraded: 0 },
+    }
+    expect(installReports([subset, report])).toEqual([report])
+    expect(latestBuild).toBe(report.id)
+    expect(local).toHaveLength(84)
     installReports([report, report])
     expect(latestBuild).toBe(report.id)
     expect(previous[report.id]).toBe('repeat')
+    expect(name(report.id)).toBe('Oxen')
+    expect(name('repeat')).not.toBe('Oxen')
     expect(local).toHaveLength(84)
     expect(rank('all').find((r) => r.id === report.id)?.count).toBe(18)
     expect(rank('all').some((r) => r.id === 'repeat')).toBe(false)
     expect(summary('repeat', 'all').count).toBe(18)
+    const replay: HarborReport = {
+      ...report,
+      comparable: false,
+      rows: trials.map((r) => [
+        r.key,
+        r.suite + '/' + r.task,
+        r.score,
+        r.input,
+        r.cached,
+        r.output,
+      ]),
+    }
+    expect(installReports([replay])).toEqual([])
+    expect(installReports([{ ...replay, rows: [] }])).toHaveLength(1)
   } finally {
     installReports([])
   }

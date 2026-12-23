@@ -76,6 +76,7 @@ test('explore the built app without a network connection', async (t) => {
   assert.equal(await run.inputValue(), 'repeat')
   await button('Run history').click()
   await dialog.getByText('17/18 passed', { exact: true }).waitFor()
+  await dialog.getByRole('button', { name: /Latest run.*91.7%.*\$0.0526/ }).waitFor()
   await dialog.getByText('13/14 passed', { exact: true }).waitFor()
   await close()
   await page.locator('.delta').nth(1).click()
@@ -330,6 +331,14 @@ async function finishRun(jobs) {
     }),
   )
   const [file] = await readdir(process.env.OXEN_BENCH_DIR)
+  // Unknown fields from other tools or a newer reporter must stay out of the build.
+  const path = join(process.env.OXEN_BENCH_DIR, file)
+  const report = JSON.parse(await readFile(path, 'utf8'))
+  report.debug = 'Private fixture'
+  report.rows[0].push('Private fixture')
+  report.summary.message = 'Private fixture'
+  report.traces['regex-log__fresh'].recording = 'Private fixture'
+  await writeFile(path, JSON.stringify(report))
   return file.slice(0, -5)
 }
 

@@ -161,19 +161,36 @@ export const runDate = (at: number) =>
     minute: '2-digit',
   })
 
-// Rebuild from the immutable pilot on each publication. A suite-only report
-// may overlap a later full report. Prefer the newest complete set for ranking
-// and keep a single canonical trace for each trial.
+// Last trial in repeat.csv. Backfilled development runs can add traces
+// without displacing the bundled comparison.
+const pilotFinished = Date.parse('2026-12-23T23:03:09.765Z')
+function matched(r: HarborReport) {
+  return (
+    r.at > pilotFinished &&
+    !r.summary.ungraded &&
+    r.rows.length === r.summary.scored &&
+    new Set(r.rows.map((row) => row[1])).size === tasks.length
+  )
+}
+
+// Reserve trials for complete reports before merging overlapping subsets.
 export function installReports(reports: Report[]) {
   const matches = reports
     .filter((r): r is HarborReport => r.kind === 'harbor' && r.comparable)
-    .sort((a, b) => b.at - a.at || b.rows.length - a.rows.length)
+    .map((report) => ({ report, complete: matched(report) }))
+    .sort(
+      (a, b) =>
+        Number(b.complete) - Number(a.complete) ||
+        b.report.at - a.report.at ||
+        b.report.rows.length - a.report.rows.length,
+    )
   const traces = { ...initialTraces }
   const names: Record<string, string> = { ...pilotNames }
   const additions: Run[] = []
   const builds: string[] = []
   const seen = new Set(initialRuns.map((r) => r.key))
-  for (const { id, at, rows, traces: summaries, summary: totals } of matches) {
+  for (const { report, complete } of matches) {
+    const { id, at, rows, traces: summaries } = report
     if (names[id]) continue
     const group: Run[] = []
     for (const row of rows) {
@@ -191,16 +208,15 @@ export function installReports(reports: Report[]) {
     if (!group.length) continue
     names[id] = 'Oxen · ' + runDate(at)
     additions.push(...group)
-    if (
-      !totals.ungraded &&
-      group.length === totals.scored &&
-      new Set(group.map((r) => r.task)).size === tasks.length
-    )
-      builds.push(id)
+    if (complete && group.length === rows.length) builds.push(id)
   }
   builds.push('repeat', 'candidate')
   latestBuild = builds[0]
-  if (latestBuild !== 'repeat') names.repeat = 'Oxen · December pilot'
+  if (latestBuild !== 'repeat') {
+    names[latestBuild] = 'Oxen'
+    names.repeat = 'Oxen · December pilot'
+    names.candidate = 'Oxen · Original candidate'
+  }
   buildLabels = Object.fromEntries(
     builds.map((id, i) => [id, i === 0 ? 'Latest run' : i === 1 ? 'Previous run' : names[id]]),
   )
@@ -209,6 +225,17 @@ export function installReports(reports: Report[]) {
   snapshot.traces = traces
   runs = [...additions, ...initialRuns]
   local = runs.filter((r) => traces[r.key])
+  // A replay of the bundled pilot or a suite-only export of a complete
+  // batch adds no history. Keep reports with ungraded or unknown trials.
+  return reports.filter(
+    (r) =>
+      r.kind === 'eval' ||
+      names[r.id] ||
+      r.summary.ungraded ||
+      !r.rows.length ||
+      r.rows.length !== r.summary.scored ||
+      r.rows.some(([key]) => !traces[key]),
+  )
 }
 export function peerLink(r: Run) {
   const [run] = snapshot.links[r.key]

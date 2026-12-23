@@ -1,5 +1,5 @@
 import { ChevronRight } from 'lucide-react'
-import { buildLabels, installReports, runDate, summary, usd, type Report } from './stats'
+import { buildLabels, installReports, percent, runDate, summary, usd, type Report } from './stats'
 
 // The local server adds this machine's CLI summaries only for a same-origin
 // request. Static deployments return the portable reports from the build.
@@ -16,6 +16,7 @@ export function watchReports(render: (reports: Report[], error: boolean) => void
       const response = await fetch('./oxen-runs.json', {
         mode: 'same-origin',
         cache: 'no-store',
+        signal: AbortSignal.timeout(5000),
         headers: { 'X-Oxen-Bench': 'runs', ...(etag ? { 'If-None-Match': etag } : {}) },
       })
       if (response.status !== 304) {
@@ -24,10 +25,10 @@ export function watchReports(render: (reports: Report[], error: boolean) => void
         if (text !== last) {
           const next: Report[] = JSON.parse(text)
           next.sort((a, b) => b.at - a.at)
-          installReports(next)
-          reports = next
+          reports = installReports(next)
           last = text
           render(reports, false)
+          failed = false
         }
         etag = response.headers.get('ETag') ?? ''
       }
@@ -46,6 +47,33 @@ export function watchReports(render: (reports: Report[], error: boolean) => void
   window.setInterval(refresh, 15000)
 }
 
+function MatchedRun({
+  id,
+  date,
+  select,
+}: {
+  id: string
+  date: string
+  select: (id: string) => void
+}) {
+  const { score, cost, passes, count } = summary(id, 'all')
+  return (
+    <button className="report-row" onClick={() => select(id)}>
+      <span>
+        <strong>{buildLabels[id]}</strong>
+        <small>
+          {percent(score)} weighted · {usd(cost)} per trial
+        </small>
+        <small>Harbor · {date}</small>
+      </span>
+      <b>
+        {passes}/{count} passed
+      </b>
+      <ChevronRight size={16} />
+    </button>
+  )
+}
+
 export function ReportHistory({
   reports,
   select,
@@ -60,6 +88,8 @@ export function ReportHistory({
         update the leaderboard.
       </p>
       {reports.map((r) => {
+        if (buildLabels[r.id])
+          return <MatchedRun key={r.id} id={r.id} date={runDate(r.at)} select={select} />
         const native = r.kind === 'eval'
         const count = native ? r.summary.attempts : r.summary.scored
         const passed = native ? r.summary.passed : r.summary.passes
@@ -73,44 +103,23 @@ export function ReportHistory({
             ]
               .filter(Boolean)
               .join(' · ')
-          : (buildLabels[r.id] ??
-            (r.summary.ungraded ? r.summary.ungraded + ' ungraded' : 'Outside matched ranking'))
-        const body = (
-          <>
+          : r.summary.ungraded
+            ? r.summary.ungraded + ' ungraded'
+            : 'Outside matched ranking'
+        return (
+          <div key={r.id} className="report-row">
             <span>
               <strong>{title}</strong>
               <small>{info}</small>
               <small>{runDate(r.at)}</small>
             </span>
             <b>{count ? passed + '/' + count + ' passed' : 'Ungraded'}</b>
-          </>
-        )
-        return buildLabels[r.id] ? (
-          <button key={r.id} className="report-row" onClick={() => select(r.id)}>
-            {body}
-            <ChevronRight size={16} />
-          </button>
-        ) : (
-          <div key={r.id} className="report-row">
-            {body}
           </div>
         )
       })}
-      {['repeat', 'candidate'].map((id) => {
-        const { passes, count } = summary(id, 'all')
-        return (
-          <button key={id} className="report-row" onClick={() => select(id)}>
-            <span>
-              <strong>Harbor</strong>
-              <small>{buildLabels[id]} · December pilot</small>
-            </span>
-            <b>
-              {passes}/{count} passed
-            </b>
-            <ChevronRight size={16} />
-          </button>
-        )
-      })}
+      {['repeat', 'candidate'].map((id) => (
+        <MatchedRun key={id} id={id} date="December 2026 pilot" select={select} />
+      ))}
     </>
   )
 }

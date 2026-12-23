@@ -101,8 +101,11 @@ def read_csv(path):
 
 def update_bench(jobs):
     """One idempotent, portable report per set of trials, independent of input order."""
-    sys.path.insert(0, str(ROOT.parent / "explorer"))
-    from snapshot import trace_summary
+    sys.path.insert(0, str(ROOT.parent))
+    try:
+        from explorer.snapshot import trace_summary
+    finally:
+        sys.path.pop(0)
 
     known = {r.task for r in read_csv(ROOT / "pilot.csv")}
     rows, traces = [], {}
@@ -176,14 +179,15 @@ def main(argv=None):
         else:
             results = sorted(path.glob("*/result.json"))
             result_path = path / "result.json"
-            if (
-                not results
-                or not result_path.is_file()
-                or not json.loads(result_path.read_text()).get("finished_at")
-            ):
+            job = json.loads(result_path.read_text()) if result_path.is_file() else {}
+            if not results or not job.get("finished_at"):
                 parser.error(f"Expected a finished Harbor job directory at {path}")
+            if len(results) != job.get("n_total_trials", len(results)):
+                parser.error(f"Trial count does not match the Harbor job at {path}")
             for p in results:
                 result = json.loads(p.read_text())
+                if not result.get("finished_at"):
+                    parser.error(f"Expected a finished Harbor trial at {p}")
                 row = from_result(args.label, result)
                 rows.append(row)
                 if not args.suite or row.task.startswith(args.suite + "/"):
