@@ -7,7 +7,7 @@ use std::io::IsTerminal;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use harness_agent::AgentConfig;
+use harness_agent::{AgentConfig, RetryPolicy};
 use harness_llm::OxenClient;
 use harness_store::{HistoryStore, SessionMeta};
 use harness_tools::{ToolRegistry, Workspace};
@@ -300,11 +300,10 @@ pub(crate) fn coding_prompt(root: &std::path::Path, tools: &ToolRegistry) -> Str
     if tools.get(harness_tools::RUN_SHELL_TOOL).is_some() {
         text.push_str(
             "Reproduce the issue and run relevant checks. Inspect their actual output. \
-             For resource lifetimes, test failure after partial progress with real inputs. \
-             Assert immediate cleanup of nested resources, including suspended iterators, \
-             without relying on garbage collection. Exercise each supported backend with \
-             resource warnings treated as errors. For cancellation, interrupt under load \
-             with work pending and verify completion of cleanup that itself awaits. ",
+             For resource lifetimes, test failure after partial progress on the project's configured backends \
+             with warnings as errors. Check immediate cleanup of nested resources, including suspended \
+             iterators. For cancellation, include pending work and cleanup that itself awaits. \
+             Keep checks focused on the requested behavior. ",
         );
     }
     text.push_str(
@@ -530,6 +529,11 @@ pub(crate) fn agent_config(
         harness_runtime::project::prompt_section(workspace.root())
     );
     let limits = harness_runtime::limits::load();
+    let retry = if coding {
+        RetryPolicy::unattended()
+    } else {
+        RetryPolicy::default()
+    };
     AgentConfig {
         model: model.to_string(),
         context_window,
@@ -590,13 +594,9 @@ pub(crate) fn agent_config(
         },
         // A model that keeps failing hands the call to the next one rather
         // than ending the turn.
-        retry: harness_agent::RetryPolicy {
+        retry: RetryPolicy {
             fallback_models: limits.fallback_models,
-            ..if coding {
-                harness_agent::RetryPolicy::unattended()
-            } else {
-                Default::default()
-            }
+            ..retry
         },
         // Gate tool calls behind the permission layer, with approval prompts
         // rendered through the terminal picker. Fleet/review subagents get the
@@ -678,7 +678,7 @@ mod tests {
         assert!(prompt.contains("run relevant checks"));
         assert!(prompt.contains("after partial progress"));
         assert!(prompt.contains("nested resources"));
-        assert!(prompt.contains("each supported backend"));
+        assert!(prompt.contains("project's configured backends"));
         assert!(prompt.contains("cleanup that itself awaits"));
         assert!(prompt.contains("Read named paths directly"));
         assert!(tools.files().unwrap().requires_read());
@@ -695,7 +695,7 @@ mod tests {
         );
         let restricted = coding_prompt(workspace.root(), &tools);
         assert!(!restricted.contains("run relevant checks"));
-        assert!(!restricted.contains("each supported backend"));
+        assert!(!restricted.contains("project's configured backends"));
         for tool in [
             "run_shell",
             "edit_file",
