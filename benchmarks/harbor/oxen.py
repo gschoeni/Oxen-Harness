@@ -1,0 +1,111 @@
+"""Harbor 0.31 agent for a pinned Linux oxen-harness and a sandbox model proxy."""
+
+import os
+import shlex
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from urllib.parse import urlsplit
+
+from harbor.agents.base import BaseAgent
+from harbor.agents.capabilities import AgentCapabilities
+from harbor.environments.base import BaseEnvironment
+from harbor.models.agent.context import AgentContext
+from harbor.models.trajectories.trajectory import Trajectory
+
+BINARY = "/tmp/oxen-harness"
+TASK = "/tmp/oxen-task.txt"
+TRACE = "/tmp/oxen-trajectory.json"
+
+
+def sandbox_env():
+    url = os.environ.get("OXEN_HARBOR_URL", "")
+    key = os.environ.get("OXEN_HARBOR_KEY", "")
+    parts = urlsplit(url)
+    if (
+        parts.scheme not in {"http", "https"}
+        or not parts.hostname
+        or parts.hostname.rstrip(".") == "hub.oxen.ai"
+        or parts.username is not None
+        or not key
+        or key == os.environ.get("OXEN_API_KEY")
+    ):
+        raise ValueError(
+            "Use OXEN_HARBOR_URL and OXEN_HARBOR_KEY for a sandbox meter and a disposable key"
+        )
+    return {
+        "OXEN_BASE_URL": url,
+        "OXEN_API_KEY": key,
+        "OXEN_HARNESS_DIR": "/tmp/oxen-state",
+        "NO_COLOR": "1",
+    }
+
+
+class Oxen(BaseAgent):
+    capabilities = AgentCapabilities(atif=True)
+
+    @staticmethod
+    def name() -> str:
+        return "oxen-harness"
+
+    def version(self) -> str | None:
+        return getattr(self, "_version", None)
+
+    async def setup(self, environment: BaseEnvironment) -> None:
+        binary = Path(os.environ["OXEN_HARBOR_BINARY"]).resolve(strict=True)
+        await environment.upload_file(binary, BINARY)
+        result = await environment.exec(f"chmod 755 {BINARY} && {BINARY} --version")
+        if result.return_code:
+            raise RuntimeError(
+                f"Cannot run {binary} in the task environment (exit {result.return_code})"
+            )
+        self._version = result.stdout.strip().removeprefix("oxen-harness ")
+
+    async def run(
+        self, instruction: str, environment: BaseEnvironment, context: AgentContext
+    ) -> None:
+        if not self.model_name:
+            raise ValueError("Choose the model with -m")
+        env = sandbox_env()
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "instruction.txt"
+            path.write_text(instruction, encoding="utf-8")
+            await environment.upload_file(path, TASK)
+        args = [
+            BINARY,
+            "--model",
+            self.model_name,
+            "--coding",
+            "--yolo",
+            "--trajectory",
+            TRACE,
+        ]
+        for flag in ("context-window", "max-output-tokens", "reasoning-effort"):
+            value = os.environ.get("OXEN_HARBOR_" + flag.upper().replace("-", "_"))
+            if value:
+                args.extend(["--" + flag, value])
+        result = await environment.exec(
+            f"{shlex.join(args)} -p < {TASK} > /tmp/oxen-stdout.log 2> /tmp/oxen-stderr.log",
+            env=env,
+        )
+        failure = (
+            f"oxen-harness exited {result.return_code}. See {self.logs_dir}/stderr.log"
+        )
+        try:
+            await environment.download_file(
+                "/tmp/oxen-stderr.log", self.logs_dir / "stderr.log"
+            )
+            target = self.logs_dir / "trajectory.json"
+            await environment.download_file(TRACE, target)
+            trace = Trajectory.model_validate_json(target.read_bytes())
+        except Exception as error:
+            if result.return_code:
+                raise RuntimeError(
+                    f"{failure}. Could not collect complete logs"
+                ) from error
+            raise
+        if metrics := trace.final_metrics:
+            context.n_input_tokens = metrics.total_prompt_tokens
+            context.n_output_tokens = metrics.total_completion_tokens
+            context.n_cache_tokens = metrics.total_cached_tokens
+        if result.return_code:
+            raise RuntimeError(failure)

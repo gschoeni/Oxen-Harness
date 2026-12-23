@@ -1,9 +1,19 @@
 # Working Decisions & Rationale
 
 **Purpose:** Currently relevant decisions with enough "why" to be useful during implementation. For full deep-dive analysis, cite the source in each entry.
-**Updated:** 2026-12-22
+**Updated:** 2026-12-23
 
 ---
+
+## Benchmark isolation and comparability — 2026-12-23
+
+Use the shipped coding profile and normal agent loop in a disposable task
+container. Keep the Oxen.ai credential with the host meter. Set the model's
+context, reply reserve and effort explicitly so an empty catalog cache cannot
+change the run. Export ATIF from session history to retain compacted steps.
+Keep raw traces local. Count ungraded attempts separately, average scored
+attempts per task and weight suites equally. Use one rate card to compare
+token consumption and meter usage for actual spend estimates.
 
 ## Empty generations and retry cost — 2026-12-22
 

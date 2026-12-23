@@ -891,6 +891,13 @@ plain `-p` for web access, media, custom tools, skills or delegation. A
 headless run omits the interactive question tool. The coding selection
 applies to this invocation only.
 
+For a fresh `-p` run, `--context-window` and `--max-output-tokens` set the
+token limits for the endpoint. The reply limit also reserves room when
+compacting. `--reasoning-effort low` sets effort for the run and its
+summaries. `--trajectory FILE` saves a new ATIF v1.6 trace with prompts,
+tool inputs, results and token totals. Treat it as private. See
+[local Harbor checks](benchmarks/harbor/README.md) for isolated evaluation.
+
 ### Measure editing reliability
 
 Run `oxen-harness eval` to list 30 built-in tasks offline. Start with one

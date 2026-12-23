@@ -1,9 +1,18 @@
 # Project Status & Roadmap
 
 **Purpose:** Where we are, what's next, what's done. Pull this in for any working session.
-**Updated:** 2026-12-22
+**Updated:** 2026-12-23
 
 ---
+
+## Harness Leaderboard preparation — 2026-12-23
+
+The [local Harbor runner](benchmarks/harbor/README.md) uses the unattended
+coding profile, explicit endpoint limits and an opt-in ATIF trace. A local
+manifest fixture passed schema and launch checks. Public CLI 0.0.16 lacks
+the new flags. Submission is on hold pending benchmark review and a verified
+release. Repository trials also exposed writes sent with `content`, now
+normalized to `contents` before approval and display.
 
 ## Empty Gemini replies — 2026-12-22
 

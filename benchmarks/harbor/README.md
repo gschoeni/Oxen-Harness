@@ -1,0 +1,70 @@
+# Local Harness Leaderboard checks
+
+This directory supports two independent paths. Harbor runs a local Linux build
+against real task verifiers. The manifest generator stages files for a future
+[Harness Leaderboard](https://huggingface.co/spaces/harness-hub/harness-leaderboard)
+review. Neither path uploads results or opens a pull request.
+
+## Run a pilot
+
+Use Python 3.12, Docker and a disposable task environment. These tasks run
+shell commands without interactive approval. Keep the checkout, home directory,
+Docker socket and provider credentials outside the guest. Treat the entire
+job directory as private. ATIF includes prompts, paths, commands and tool output.
+
+```sh
+uv venv --python 3.12 /tmp/oxen-harbor
+source /tmp/oxen-harbor/bin/activate
+uv pip install harbor==0.31.0
+python -m unittest discover -s benchmarks/harbor
+export PYTHONPATH="$PWD/benchmarks/harbor"
+```
+
+Build the CLI from this checkout on Linux x86_64 with
+`cargo build --locked --release -p harness-cli`. A static musl build also
+works on minimal images. On an ARM host use a matching cross-build and
+amd64 emulation for x86_64 task images. Do not force the architecture of
+Harbor's egress sidecar.
+
+Set `OXEN_HARBOR_URL` to a Chat Completions meter reachable from the guest,
+including its API prefix. Set `OXEN_HARBOR_KEY` to a disposable, spending-limited
+credential for that meter. The meter must forward only the chosen model to
+Oxen.ai, preserve streaming usage and enforce the budget outside the sandbox.
+A task with no network requires a runner-provided in-guest meter on loopback.
+Leave task network settings intact. The adapter does not provision the meter.
+Model calls use credits.
+
+```sh
+export OXEN_HARBOR_BINARY="$PWD/target/release/oxen-harness"
+export OXEN_HARBOR_CONTEXT_WINDOW=1048576
+export OXEN_HARBOR_MAX_OUTPUT_TOKENS=262144
+export OXEN_HARBOR_REASONING_EFFORT=low
+harbor run -a oxen:Oxen -m deepseek-v4-1-flash -p "$TASK_DIR" \
+  --no-force-build --max-retries 0 -n 1 --jobs-dir jobs
+python benchmarks/harbor/report.py jobs/* --export trials.csv
+```
+
+`TASK_DIR` points to a task containing `task.toml`. Use a fresh jobs directory
+for each configuration. The report assumes DeepSeek V4.1 Flash at low effort
+and the pilot's fixed reference rates. Use `--label` to distinguish builds,
+`--suite terminal-bench-2.1` or `--suite deep-swe` to inspect a single suite.
+It accepts multiple CSVs and completed Harbor jobs together. A missing task
+blocks the combined score. A missing token count blocks the cost comparison.
+The cost covers scored attempts. Count all calls, including aborted trials,
+in the meter for budgeting.
+
+## Stage a release locally
+
+The published CLI 0.0.16 lacks the headless options. Once a newer stable
+release has been verified, run the following with its actual Linux GNU asset.
+
+```sh
+python benchmarks/harbor/manifest.py "$ARCHIVE" "$STAGING_DIR"
+```
+
+This pins the archive digest and writes only `manifest.json` and `logo.png` in
+a new `community/oxen-harness` directory. Check the digest against the release
+checksums and confirm the public download, extracted executable and version.
+Run the current board's schema, install and wire checks on the exact artifact.
+Keep the package local until the pilot is satisfactory and submission is
+explicitly approved. A staged folder has no standing on the leaderboard.

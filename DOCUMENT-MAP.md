@@ -101,6 +101,14 @@ oxen-harness/
                                cut-release.yml (one-button bump→commit→tag→build from the Actions UI).
 ```
 
+## Harness Leaderboard pilot
+
+- `crates/harness-cli/src/headless.rs` — per-run endpoint limits and private ATIF export.
+- `benchmarks/harbor/README.md` — local runner, meter requirements and release staging.
+- `benchmarks/harbor/oxen.py` and `test_oxen.py` — Harbor adapter, sandbox boundary and ATIF validation.
+- `benchmarks/harbor/manifest.py` and `test_manifest.py` — versioned Linux release manifest and digest.
+- `benchmarks/harbor/report.py` and `test_report.py` — per-task and per-suite scoring, comparable token costs and coverage.
+
 ## Loading Guide
 
 Context is finite. Load what's relevant, not everything.

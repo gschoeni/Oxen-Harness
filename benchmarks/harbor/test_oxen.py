@@ -1,0 +1,111 @@
+import json
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import AsyncMock, patch
+
+from harbor.models.agent.context import AgentContext
+from harbor.models.trajectories.trajectory import Trajectory
+from oxen import Oxen
+
+
+class AgentTests(unittest.IsolatedAsyncioTestCase):
+    async def test_prompt_is_data_and_token_totals_reach_harbor(self):
+        with (
+            TemporaryDirectory() as tmp,
+            patch.dict(
+                "os.environ",
+                {
+                    "OXEN_HARBOR_URL": "http://meter:8000/v1",
+                    "OXEN_HARBOR_KEY": "dummy-key",
+                    "OXEN_HARBOR_BINARY": str(Path(tmp) / "binary"),
+                },
+            ),
+        ):
+            root = Path(tmp)
+            (root / "binary").touch()
+            agent = Oxen(logs_dir=root, model_name="model", skip_model_parsing=True)
+            env = AsyncMock()
+            env.exec.return_value.return_code = 0
+            env.exec.return_value.stdout = "oxen-harness 0.0.16"
+            await agent.setup(env)
+            prompt = "Task; echo $TOKEN\n'quoted'"
+
+            def download(source_path, target_path):
+                Path(target_path).write_text(
+                    json.dumps(
+                        {
+                            "schema_version": "ATIF-v1.6",
+                            "session_id": "t",
+                            "agent": {
+                                "name": "oxen-harness",
+                                "version": "0.0.16",
+                                "model_name": "model",
+                            },
+                            "steps": [
+                                {"step_id": 1, "source": "user", "message": prompt}
+                            ],
+                            "final_metrics": {
+                                "total_prompt_tokens": 9,
+                                "total_completion_tokens": 3,
+                                "total_cached_tokens": 2,
+                            },
+                        }
+                    )
+                )
+
+            env.download_file.side_effect = download
+            context = AgentContext()
+            await agent.run(prompt, env, context)
+            command = env.exec.call_args.args[0]
+            self.assertNotIn(prompt, command)
+            self.assertNotIn("dummy-key", command)
+            self.assertIn("--coding", command)
+            self.assertEqual(
+                (
+                    context.n_input_tokens,
+                    context.n_output_tokens,
+                    context.n_cache_tokens,
+                ),
+                (9, 3, 2),
+            )
+            Trajectory.model_validate_json((root / "trajectory.json").read_bytes())
+
+    async def test_early_cli_failure_preserves_exit_code_without_a_trace(self):
+        with (
+            TemporaryDirectory() as tmp,
+            patch.dict(
+                "os.environ",
+                {
+                    "OXEN_HARBOR_URL": "http://meter:8000/v1",
+                    "OXEN_HARBOR_KEY": "dummy-key",
+                },
+            ),
+        ):
+            agent = Oxen(
+                logs_dir=Path(tmp), model_name="model", skip_model_parsing=True
+            )
+            env = AsyncMock()
+            env.exec.return_value.return_code = 2
+            env.download_file.side_effect = [None, FileNotFoundError("no trace")]
+            with self.assertRaisesRegex(RuntimeError, "exited 2.*stderr.log"):
+                await agent.run("task", env, AgentContext())
+
+    async def test_rejects_provider_credentials_at_the_sandbox_boundary(self):
+        with (
+            TemporaryDirectory() as tmp,
+            patch.dict(
+                "os.environ",
+                {
+                    "OXEN_HARBOR_URL": "https://hub.oxen.ai/api/ai",
+                    "OXEN_HARBOR_KEY": "dummy-key",
+                },
+            ),
+        ):
+            agent = Oxen(
+                logs_dir=Path(tmp), model_name="model", skip_model_parsing=True
+            )
+            env = AsyncMock()
+            with self.assertRaisesRegex(ValueError, "sandbox"):
+                await agent.run("task", env, AgentContext())
+            env.exec.assert_not_awaited()

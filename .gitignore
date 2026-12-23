@@ -39,3 +39,7 @@ node_modules/
 
 /examples/views/*/dist/
 __pycache__/
+
+# Harbor jobs contain task prompts, tool output and sandbox logs.
+/jobs/
+/benchmarks/harbor/jobs/
