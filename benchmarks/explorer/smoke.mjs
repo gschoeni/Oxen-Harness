@@ -1,9 +1,16 @@
 import { strict as assert } from 'node:assert'
 import test from 'node:test'
+import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { chromium } from 'playwright'
 import { preview } from 'vite'
 
 test('explore the built app without a network connection', async (t) => {
+  const jobs = await mkdtemp(join(tmpdir(), 'oxen-browser-'))
+  t.after(() => rm(jobs, { recursive: true, force: true }))
+  const { key, raw } = await fixture(jobs)
+  process.env.OXEN_BENCH_JOBS = jobs
   const server = await preview({ preview: { host: '127.0.0.1', port: 0 } })
   t.after(() => server.close())
   const browser = await chromium.launch()
@@ -19,6 +26,14 @@ test('explore the built app without a network connection', async (t) => {
   await page.route('**/*', (route) =>
     route.request().url().startsWith(url) ? route.continue() : route.abort(),
   )
+  const privateUrl = url + '__oxen/trace/' + key
+  assert.equal((await fetch(privateUrl)).status, 403)
+  const headers = { 'X-Oxen-Bench': 'trace', 'Sec-Fetch-Site': 'same-origin' }
+  const recording = await fetch(privateUrl, { headers })
+  assert.equal(recording.status, 200)
+  assert.equal(recording.headers.get('cache-control'), 'no-store')
+  assert.deepEqual(await recording.json(), raw)
+  assert.equal((await fetch(privateUrl + '-unknown', { headers })).status, 404)
   await page.goto(url)
   const button = (name) => page.getByRole('button', { name, exact: true })
   const navigate = (name) => page.getByRole('link', { name, exact: true }).click()
@@ -62,6 +77,8 @@ test('explore the built app without a network connection', async (t) => {
   await dialog.getByRole('heading', { name: 'Streaming JSON in HTTPX' }).waitFor()
   await dialog.locator('.run-list button').first().click()
   await dialog.getByText(/105\/108 new checks/).waitFor()
+  await dialog.getByText('Summary only', { exact: true }).waitFor()
+  await button('Tool calls').click()
   const firstCall = dialog.locator('.timeline button').first()
   await firstCall.focus()
   await page.keyboard.press('ArrowRight')
@@ -72,7 +89,7 @@ test('explore the built app without a network connection', async (t) => {
   await page.keyboard.press('Tab')
   assert.equal(await dialog.locator('button:focus').innerText(), 'All')
   await button('Issues').click()
-  await dialog.locator('summary').first().click()
+  await dialog.locator('.tool-explorer summary').first().click()
   await dialog.locator('details[open]').waitFor()
   await close()
   await choose('Horizontal axis', 'cost')
@@ -97,7 +114,26 @@ test('explore the built app without a network connection', async (t) => {
   await button('Light suite').click()
   assert.equal(await page.locator('.task-card').count(), 137)
   await navigate('Traces')
+  await page.getByRole('button', { name: /ZXY2Tyr/ }).click()
+  await dialog.getByText('Recorded task', { exact: true }).waitFor()
+  await dialog.getByText('Here is my answer.').waitFor()
+  await dialog.locator('.call-group > summary').first().click()
+  await dialog.locator('.calls summary').first().click()
+  await dialog.getByText('fixture result 1', { exact: true }).waitFor()
+  await dialog.getByRole('button', { name: 'Step JSON' }).first().click()
+  await dialog.getByText('Full trace', { exact: true }).click()
+  const download = page.waitForEvent('download')
+  await button('Download JSON').click()
+  assert.deepEqual(JSON.parse(await readFile(await (await download).path(), 'utf8')), raw)
+  await button('Tool calls').click()
+  await dialog.getByPlaceholder('Search calls').fill('fixture result 14 ')
+  assert((await dialog.locator('.tool-explorer .calls summary').count()) > 0)
+  await dialog.getByPlaceholder('Search calls').fill('fixture result 147')
+  assert.equal(await dialog.locator('.tool-explorer .calls summary').count(), 1)
+  assert(await dialog.evaluate((d) => d.scrollWidth <= d.clientWidth))
+  await button('Close').click()
   await page.getByRole('button', { name: /297 tool calls/ }).click()
+  await button('Tool calls').click()
   await dialog.locator('.timeline button').first().focus()
   await page.keyboard.press('End')
   assert.equal(
@@ -131,3 +167,46 @@ test('explore the built app without a network connection', async (t) => {
   }
   assert.deepEqual(errors, [])
 })
+
+// Synthetic content mirrors the public call index without reading anyone's recordings.
+async function fixture(jobs) {
+  const key = 'httpx-streaming-json-iteration__ZXY2Tyr'
+  const { traces } = JSON.parse(await readFile('src/snapshot.json', 'utf8'))
+  const dir = join(jobs, 'sample', key, 'agent')
+  await mkdir(dir, { recursive: true })
+  const steps = [
+    { step_id: 1, source: 'system', message: 'System prompt' },
+    { step_id: 2, source: 'user', message: 'Recorded task' },
+  ]
+  for (const [i, [step_id, function_name]] of traces[key].steps.entries()) {
+    if (steps.at(-1).step_id !== step_id)
+      steps.push({
+        source: 'agent',
+        message: '',
+        step_id,
+        tool_calls: [],
+        observation: { results: [] },
+      })
+    const id = 'tool-' + i
+    steps.at(-1).tool_calls.push({
+      tool_call_id: id,
+      function_name,
+      arguments: { value: 'fixture input ' + (i + 1) },
+    })
+    steps
+      .at(-1)
+      .observation.results.push({ source_call_id: id, content: 'fixture result ' + (i + 1) })
+  }
+  steps.push({ step_id: 177, source: 'agent', message: 'Here is my **answer**.' })
+  const raw = {
+    schema_version: 'ATIF-v1.6',
+    steps,
+    final_metrics: {
+      total_prompt_tokens: 14108364,
+      total_cached_tokens: 13971200,
+      total_completion_tokens: 234398,
+    },
+  }
+  await writeFile(join(dir, 'trajectory.json'), JSON.stringify(raw))
+  return { key, raw }
+}

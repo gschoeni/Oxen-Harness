@@ -3,14 +3,9 @@ import {
   ArrowDown,
   ArrowUp,
   ArrowUpRight,
-  Check,
   ChevronRight,
-  FilePenLine,
   Code2,
-  FileSearch,
-  Terminal,
   Search,
-  XCircle,
   FolderGit2,
   Database,
   Braces,
@@ -23,7 +18,6 @@ import { Identity, Pick, Status } from './ui'
 import {
   compact,
   descriptions,
-  failed,
   inSuite,
   local,
   localNames,
@@ -436,150 +430,6 @@ export function Traces({ suite, inspectRun }: { suite: Suite } & Pick<Selectors,
     </>
   )
 }
-const tools: Record<string, string> = {
-  run_shell: 'Run shell',
-  read_file: 'Read file',
-  write_file: 'Write file',
-  edit_file: 'Edit file',
-  find_files: 'Find files',
-  search_files: 'Search files',
-  task_output: 'Task output',
-  kill_task: 'Stop task',
-}
-export function Trace({ run }: { run: Run }) {
-  const trace = snapshot.traces[run.key]
-  const [query, search] = useState('')
-  const [filter, setFilter] = useState(0)
-  const [cursor, setCursor] = useState(0)
-  const [focal, focus] = useState<number>()
-  const steps = trace.steps
-    .map((step, index) => ({ step, index }))
-    .filter(
-      ({ step }) =>
-        (!filter ||
-          (filter === 1 ? failed(step) : ['write_file', 'edit_file'].includes(step[1]))) &&
-        [tools[step[1]], ...step].join(' ').toLowerCase().includes(query.toLowerCase()),
-    )
-  const checks = trace.checks
-  return (
-    <>
-      <div className="split">
-        <Status run={run} />
-        <small className="mono">{run.key.split('__').at(-1)}</small>
-      </div>
-      <h3>{title(run.task)}</h3>
-      <p className="muted">
-        {name(run.id)} · {suites[run.suite as Suite]} · {trace.rounds} agent steps
-      </p>
-      <div className="facts">
-        <span>
-          Cost<strong>{usd(run.cost)}</strong>
-        </span>
-        <span>
-          Input<strong>{compact(run.input)}</strong>
-        </span>
-        <span>
-          Cached<strong>{percent(run.cached / run.input)}</strong>
-        </span>
-        <span>
-          Output<strong>{compact(run.output)}</strong>
-        </span>
-      </div>
-      <div className="verdict">
-        <strong>Verifier</strong>
-        <p>
-          {checks[0] !== null
-            ? `${checks[0]}/${checks[1]} new checks and ${checks[2]}/${checks[3]} existing checks passed.`
-            : run.score
-              ? 'All required checks passed.'
-              : run.task === 'cancel-async-tasks'
-                ? 'The cancellation test missed cleanup when tasks were interrupted.'
-                : 'The verifier reported a failure.'}
-          {trace.interrupted
-            ? ' The run stopped after repeated rate limits.'
-            : run.task.startsWith('httpx') && !run.score
-              ? ' Invalid JSON left a response open during asynchronous iteration.'
-              : ''}
-        </p>
-      </div>
-      <h3 className="activity-title">
-        Tool activity <span className="badge">{trace.steps.length}</span>
-      </h3>
-      <div className="timeline" role="toolbar" aria-label="Tool activity overview">
-        {trace.steps.map((s, i) => (
-          <button
-            key={i}
-            className={
-              failed(s) ? 'error' : s[1].includes('edit') || s[1].includes('write') ? 'edit' : ''
-            }
-            title={`${i + 1}. ${tools[s[1]]} · ${s[3]}`}
-            aria-label={`Go to tool call ${i + 1}`}
-            tabIndex={i === cursor ? 0 : -1}
-            onFocus={() => setCursor(i)}
-            onKeyDown={(event) => {
-              const next: Record<string, number> = {
-                ArrowLeft: i - 1,
-                ArrowRight: i + 1,
-                Home: 0,
-                End: trace.steps.length - 1,
-              }
-              if (!(event.key in next)) return
-              event.preventDefault()
-              const target = event.currentTarget.parentElement?.children[next[event.key]]
-              if (target instanceof HTMLButtonElement) target.focus()
-            }}
-            onClick={() => {
-              search('')
-              setFilter(0)
-              focus(i)
-              requestAnimationFrame(() =>
-                document.getElementById('call-' + i)?.scrollIntoView({ block: 'center' }),
-              )
-            }}
-          />
-        ))}
-      </div>
-      <div className="toolbar">
-        <Segments labels={['All', 'Issues', 'Edits']} choice={filter} change={setFilter} />
-        <SearchBox value={query} change={search} placeholder="Find a step" />
-      </div>
-      <p className="caption">
-        Recorded calls in order. Commands and output are summarized for privacy. Nonzero exits can
-        be intentional.
-      </p>
-      <div className="calls">
-        {steps.map(({ step: s, index: i }) => {
-          const Icon =
-            s[1] === 'run_shell'
-              ? Terminal
-              : s[1] === 'edit_file' || s[1] === 'write_file'
-                ? FilePenLine
-                : FileSearch
-          return (
-            <details id={'call-' + i} key={i} className={focal === i ? 'focal' : ''}>
-              <summary onClick={() => focus(i)}>
-                <span>{i + 1}</span>
-                <Icon size={16} />
-                <span>
-                  {tools[s[1]] ?? 'Other tool'} <code>{s[2]}</code>
-                </span>
-                <small className={failed(s) ? 'negative' : ''}>
-                  {failed(s) ? <XCircle size={13} /> : <Check size={13} />}
-                  {s[3]}
-                </small>
-              </summary>
-              <p>
-                ATIF step {s[0]} · {s[1]} · {s[4].toLocaleString()} bytes returned
-              </p>
-            </details>
-          )
-        })}
-        {empty(steps.length)}
-      </div>
-    </>
-  )
-}
-
 export function TaskDetail({
   id,
   inspectRun,

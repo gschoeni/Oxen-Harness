@@ -27,6 +27,29 @@ network connection. The app has no credentials, telemetry or submission path.
   Export downloads the current board and suite as CSV. Columns contain ranks,
   names, fractional pass rates, dollars per trial and counts of graded trials.
 
+## Read a local trial
+
+Open a trial from the **Traces** tab, a task or a chart. **Conversation** groups
+tool-only steps between messages. Expand a group to inspect individual calls.
+**Tool calls** searches IDs, arguments and results and can isolate edits or
+nonzero exits. Choose **Step JSON** for the exact model step, including parallel
+calls, or **JSON** for the complete file. **Final reply** jumps to the end.
+On narrow screens the info button opens the verifier and run metrics.
+
+The checked-in snapshot includes a task brief, recorded tool activity and
+verifier results. For the actual messages and payloads, choose **Open recording**
+and select that trial's `agent/trajectory.json`. The browser checks the trial
+metrics and ordered tool calls. The selected file stays in memory for that
+dialog. Treat raw JSON downloads and clipboard contents as private.
+
+For automatic loading in local development or preview, set
+`OXEN_BENCH_JOBS=/absolute/private/path/to/jobs` in an ignored `.env.local`
+here and restart the server. The folder must contain
+`<job>/<trial>/agent/trajectory.json`. Keep it outside the checkout. The
+loopback server reads only the requested pilot recording, on demand. The
+production build never copies the jobs folder. Public archive entries still
+link to the external analyser.
+
 ## Interpretation
 
 Both views use DeepSeek V4.1 Flash at low effort. The matched view uses

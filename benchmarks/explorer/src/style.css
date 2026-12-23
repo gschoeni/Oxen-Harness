@@ -654,8 +654,7 @@ footer {
 .data-row:hover,
 .task-link:hover,
 .run-list > *:is(button, a):hover,
-.paired button:hover,
-.calls summary:hover {
+.paired button:hover {
   background: var(--hover);
 }
 .leader.highlight,
@@ -1213,78 +1212,6 @@ dialog::backdrop {
   letter-spacing: -0.03em;
   margin-top: 5px;
 }
-.verdict {
-  border-left: 2px solid var(--purple-200);
-  padding-left: 14px;
-}
-.verdict p {
-  font-size: 13px;
-  margin-top: 2px;
-}
-.timeline {
-  display: flex;
-  gap: 1px;
-  margin: 15px 0 24px;
-}
-.timeline button {
-  height: 26px;
-  flex: auto;
-  background: var(--purple-100);
-  border-radius: 2px;
-  max-width: 30px;
-}
-.timeline .error {
-  background: var(--brand-coral);
-}
-.timeline .edit {
-  background: var(--color-brand-purple);
-}
-.timeline button:hover,
-.timeline button:focus-visible {
-  z-index: 1;
-  background: var(--color-text-action-hover);
-}
-.calls details {
-  border-top: 1px solid var(--color-surface-default);
-  scroll-margin: 70px 0 0;
-}
-.calls .focal {
-  background: var(--color-brand-purple-alt);
-}
-.calls summary {
-  display: grid;
-  cursor: pointer;
-  align-items: center;
-  gap: 9px;
-  grid-template-columns: 26px 18px 1fr auto;
-  padding: 13px 5px;
-  color: var(--grey-700);
-  font-size: 13px;
-}
-.calls summary::-webkit-details-marker {
-  display: none;
-}
-.calls summary > span:first-child {
-  font-size: 12px;
-  color: var(--color-text-secondary);
-  text-align: center;
-}
-.calls small {
-  font-size: 12px;
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  text-align: right;
-}
-.calls code {
-  font-size: 11px;
-  color: var(--color-text-secondary);
-  margin-left: 3px;
-}
-.calls details p {
-  font-size: 12px;
-  margin: 0 8px 12px 68px;
-}
 @media (max-width: 1180px) {
   :root {
     --pad: 19px;
@@ -1726,19 +1653,6 @@ dialog::backdrop {
   .facts {
     grid-template-columns: repeat(2, 1fr);
     row-gap: 14px;
-  }
-  .calls summary {
-    font-size: 12px;
-    gap: 5px;
-    grid-template-columns: 20px 16px minmax(0, 1fr) minmax(55px, 26%);
-  }
-  .calls small {
-    font-size: 10px;
-    justify-content: end;
-  }
-  .calls code {
-    display: block;
-    margin: 3px 0 0;
   }
   .task-link {
     font-size: 13px;

@@ -19,6 +19,9 @@ The [benchmark explorer](benchmarks/explorer/README.md) runs locally from a
 dated snapshot so inspecting results needs no provider access. Package only
 reviewed categories and counts from private traces. Show public full-suite
 ranks with their statistical ties separately from six-task pilot comparisons.
+Load full ATIF only when the user selects a matching file or configures a
+private jobs folder on the local server. Keep recordings out of static assets.
+Use the recorded step and call ID to pair each result with its tool.
 
 [DeepSeek's tool protocol](https://api-docs.deepseek.com/guides/thinking_mode/)
 can resume computation across tool calls. Oxen.ai accepted this for V4.1 Flash.

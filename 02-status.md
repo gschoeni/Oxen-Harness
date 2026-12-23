@@ -22,7 +22,9 @@ had just one attempt per repository task. No submission was made.
 [Oxen Bench](benchmarks/explorer/README.md) now compares the pilot with
 25 public harnesses on the same tasks. It includes the task catalog, 48
 local trace summaries, public trace links, cost and token distributions,
-and a separate full-suite leaderboard snapshot.
+and a separate full-suite leaderboard snapshot. The trace viewer opens
+matching local ATIF recordings as conversations with tool inputs, results
+and searchable step or trial JSON.
 
 ## Empty Gemini replies — 2026-12-22
 

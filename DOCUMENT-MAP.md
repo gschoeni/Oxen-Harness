@@ -118,6 +118,9 @@ oxen-harness/
 - `benchmarks/explorer/src/{stats.ts,stats.test.ts}` — scoring, ranking, distributions and frontier checks.
 - `benchmarks/explorer/src/{main.tsx,ui.tsx,Terrain.tsx,style.css}` — navigation, controls and responsive presentation.
 - `benchmarks/explorer/src/{Charts.tsx,Explore.tsx}` — interactive comparisons, tasks, leaderboard and trace inspection.
+- `benchmarks/explorer/vite.config.mjs` — optional loopback access to known local pilot recordings.
+- `benchmarks/explorer/src/{trace.ts,trace.test.ts}` — match ATIF recordings and group messages with tool results.
+- `benchmarks/explorer/src/{TraceDialog.tsx,TraceTools.tsx,trace.css}` — conversation, tool inspection and JSON navigation.
 - `benchmarks/explorer/smoke.mjs` — offline Chromium checks of the production build.
 - `plans/harbor-pilot-2026-12-23.md` — pilot results, discarded experiments, limitations and release checks.
 

@@ -94,9 +94,11 @@ export function Dialog({
   children,
   close,
   wide = false,
+  heading,
 }: {
   title: string
-  children: ReactNode
+  children?: ReactNode
+  heading?: ReactNode
   close: () => void
   wide?: boolean
 }) {
@@ -121,7 +123,7 @@ export function Dialog({
     >
       <div className="dialog-body">
         <div className="dialog-head">
-          <h2>{title}</h2>
+          {heading ?? <h2>{title}</h2>}
           <button className="icon-btn" onClick={close} aria-label="Close">
             <X />
           </button>

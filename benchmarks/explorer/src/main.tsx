@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
   Activity,
@@ -19,7 +19,7 @@ import {
 } from 'lucide-react'
 import '@fontsource-variable/inter'
 import { Breakdown, Distribution, Leaders, Pareto } from './Charts'
-import { Board, Harness, RunList, TaskDetail, Tasks, Trace, Traces } from './Explore'
+import { Board, Harness, RunList, TaskDetail, Tasks, Traces } from './Explore'
 import { Terrain } from './Terrain'
 import { Delta, Dialog, Pick } from './ui'
 import {
@@ -40,6 +40,8 @@ import {
 } from './stats'
 import './brand.css'
 import './style.css'
+
+const TraceDialog = lazy(() => import('./TraceDialog'))
 
 const pages = [
   { key: 'overview', label: 'Overview', title: 'Benchmark overview', icon: LayoutGrid },
@@ -80,7 +82,8 @@ function Method() {
         The public board uses full-suite scores and costs from the published snapshot. The public
         board assigns shared ranks when the bootstrap interval for the score difference includes
         zero. Matched results use up to three graded attempts per task from the trajectory archive.
-        Local traces show tool names, selected targets and results with private content removed.
+        The snapshot contains redacted tool activity. Open an original recording locally to see the
+        full conversation, inputs and results.
       </p>
       <a
         className="link"
@@ -367,40 +370,49 @@ function App() {
           </button>
         </footer>
       </main>
-      {sheet && (
-        <Dialog title={sheet.kind} close={() => update([])} key={stack.length}>
-          <div className="pad">
-            {stack.length > 1 && (
-              <button className="link back" onClick={() => update((old) => old.slice(0, -1))}>
-                <ArrowLeft size={14} />
-                {stack.at(-2)?.kind}
-              </button>
-            )}
-            {sheet.kind === 'Oxen vs baseline' ? (
-              <Baseline suite={suite} />
-            ) : sheet.kind === 'Trial trace' ? (
-              <Trace run={sheet.run} />
-            ) : sheet.kind === 'Task details' ? (
-              <TaskDetail
-                id={sheet.id}
-                initial={sheet.initial}
-                peer={sheet.peer}
-                inspectRun={inspectRun}
-              />
-            ) : sheet.kind === 'Harness results' ? (
-              <Harness
-                id={sheet.id}
-                official={official}
-                suite={suite}
-                openTask={(id) => show({ kind: 'Task details', id, initial: sheet.id })}
-              />
-            ) : sheet.kind === 'Selected trials' ? (
-              <RunList items={sheet.items} inspectRun={inspectRun} />
-            ) : (
-              <Method />
-            )}
-          </div>
-        </Dialog>
+      {sheet?.kind === 'Trial trace' ? (
+        <Suspense fallback={<Dialog title="Loading trace…" close={() => update([])} />}>
+          <TraceDialog
+            key={sheet.run.key}
+            run={sheet.run}
+            close={() => update([])}
+            back={stack.length > 1 ? () => update((old) => old.slice(0, -1)) : undefined}
+          />
+        </Suspense>
+      ) : (
+        sheet && (
+          <Dialog title={sheet.kind} close={() => update([])} key={stack.length}>
+            <div className="pad">
+              {stack.length > 1 && (
+                <button className="link back" onClick={() => update((old) => old.slice(0, -1))}>
+                  <ArrowLeft size={14} />
+                  {stack.at(-2)?.kind}
+                </button>
+              )}
+              {sheet.kind === 'Oxen vs baseline' ? (
+                <Baseline suite={suite} />
+              ) : sheet.kind === 'Task details' ? (
+                <TaskDetail
+                  id={sheet.id}
+                  initial={sheet.initial}
+                  peer={sheet.peer}
+                  inspectRun={inspectRun}
+                />
+              ) : sheet.kind === 'Harness results' ? (
+                <Harness
+                  id={sheet.id}
+                  official={official}
+                  suite={suite}
+                  openTask={(id) => show({ kind: 'Task details', id, initial: sheet.id })}
+                />
+              ) : sheet.kind === 'Selected trials' ? (
+                <RunList items={sheet.items} inspectRun={inspectRun} />
+              ) : (
+                <Method />
+              )}
+            </div>
+          </Dialog>
+        )
       )}
     </>
   )

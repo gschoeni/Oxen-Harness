@@ -1,0 +1,188 @@
+import { failed, snapshot, type Run, type Step } from './stats'
+
+// The pilot uses the text-only Oxen ATIF exporter. Keep the parsed object
+// intact for JSON inspection, including fields the conversation doesn't need.
+interface Invocation {
+  function_name: string
+  tool_call_id: string
+  arguments: Record<string, unknown>
+}
+interface RecordedStep {
+  step_id: number
+  source: 'system' | 'user' | 'agent'
+  message: string
+  tool_calls?: Invocation[]
+  observation?: { results: { source_call_id: string; content: string }[] }
+}
+export interface Recording {
+  schema_version: string
+  steps: RecordedStep[]
+  final_metrics: {
+    total_prompt_tokens: number
+    total_cached_tokens: number
+    total_completion_tokens: number
+  }
+}
+export interface Call {
+  number: number
+  step: number
+  tool: string
+  target: string
+  result: string
+  bytes: number
+  issue: boolean
+  edit: boolean
+  id?: string
+  args?: Invocation['arguments']
+  output?: string
+}
+interface Message {
+  role: RecordedStep['source'] | 'background'
+  text: string
+  step: number
+  calls: Call[]
+}
+
+export function parseRecording(
+  text: string,
+  run: Run,
+  expected = snapshot.traces[run.key].steps,
+): Recording {
+  let value: Recording
+  try {
+    value = JSON.parse(text)
+  } catch {
+    throw new Error('Could not read this JSON file.')
+  }
+  const invalid = new Error('Expected an Oxen ATIF trajectory.json file.')
+  const mismatch = new Error('This recording does not match the selected trial.')
+  if (value?.schema_version !== 'ATIF-v1.6' || !Array.isArray(value.steps)) throw invalid
+  const metrics = value.final_metrics
+  if (
+    metrics?.total_prompt_tokens !== run.input ||
+    metrics.total_completion_tokens !== run.output ||
+    metrics.total_cached_tokens !== run.cached
+  )
+    throw mismatch
+  let index = 0
+  for (const step of value.steps) {
+    if (
+      !Number.isInteger(step?.step_id) ||
+      !['user', 'system', 'agent'].includes(step.source) ||
+      typeof step.message !== 'string' ||
+      !Array.isArray(step.tool_calls ?? [])
+    )
+      throw invalid
+    for (const call of step.tool_calls ?? []) {
+      const entry = expected[index++]
+      if (!entry || step.step_id !== entry[0] || call?.function_name !== entry[1]) throw mismatch
+      if (
+        typeof call.tool_call_id !== 'string' ||
+        !call.arguments ||
+        typeof call.arguments !== 'object'
+      )
+        throw invalid
+    }
+    if (
+      step.observation &&
+      (!Array.isArray(step.observation.results) ||
+        step.observation.results.some(
+          (r) => typeof r?.source_call_id !== 'string' || typeof r.content !== 'string',
+        ))
+    )
+      throw invalid
+  }
+  if (index !== expected.length) throw mismatch
+  return value
+}
+
+export function buildTrace(steps: Step[], recording?: Recording) {
+  const calls: Call[] = steps.map((s, i) => ({
+    number: i + 1,
+    step: s[0],
+    tool: s[1],
+    target: s[2],
+    result: s[3],
+    bytes: s[4],
+    issue: failed(s),
+    edit: ['write_file', 'edit_file'].includes(s[1]),
+  }))
+  const messages: Message[] = []
+  if (!recording) {
+    // Group the safe snapshot by ATIF step. No synthesized dialogue.
+    for (const call of calls) {
+      const previous = messages.at(-1)
+      if (previous?.step === call.step) previous.calls.push(call)
+      else messages.push({ role: 'agent', text: '', step: call.step, calls: [call] })
+    }
+    return { messages, calls }
+  }
+  let index = 0
+  for (const step of recording.steps) {
+    const role =
+      step.source === 'user' && step.message.startsWith('<background-task-result')
+        ? 'background'
+        : step.source
+    const previous = messages.at(-1)
+    const group: Message =
+      role === 'agent' && !step.message.trim() && previous?.role === 'agent'
+        ? previous
+        : { role, text: step.message, step: step.step_id, calls: [] }
+    if (group !== previous) messages.push(group)
+    // IDs are scoped to one model response, and parallel results can arrive out of order.
+    for (const raw of step.tool_calls ?? []) {
+      const call = calls[index++]
+      call.id = raw.tool_call_id
+      call.args = raw.arguments
+      call.output = step.observation?.results.find((r) => r.source_call_id === call.id)?.content
+      group.calls.push(call)
+    }
+  }
+  return { messages, calls }
+}
+
+export const toolNames: Record<string, string> = {
+  run_shell: 'Run shell',
+  read_file: 'Read file',
+  write_file: 'Write file',
+  edit_file: 'Edit file',
+  find_files: 'Find files',
+  search_files: 'Search files',
+  task_output: 'Task output',
+  kill_task: 'Stop task',
+}
+export function matches(call: Call, query: string) {
+  if (!query.trim()) return true
+  return [
+    call.number,
+    call.step,
+    call.id,
+    call.tool,
+    toolNames[call.tool],
+    call.target,
+    call.result,
+    call.output,
+    JSON.stringify(call.args),
+  ]
+    .join(' ')
+    .toLowerCase()
+    .includes(query.trim().toLowerCase())
+}
+export function activity(calls: Call[]) {
+  const counts = new Map<string, number>()
+  for (const call of calls) {
+    const category = call.edit
+      ? 'edit'
+      : call.tool === 'read_file'
+        ? 'file read'
+        : call.tool === 'run_shell'
+          ? 'command'
+          : call.tool.includes('files')
+            ? 'search'
+            : 'task action'
+    counts.set(category, (counts.get(category) ?? 0) + 1)
+  }
+  return [...counts]
+    .map(([k, n]) => n + ' ' + k + (n === 1 ? '' : k === 'search' ? 'es' : 's'))
+    .join(' · ')
+}
