@@ -9,6 +9,7 @@
 //! in [`crate::media`], but the text never leaves the process — there is no
 //! file to attach, so it round-trips through this registry instead.
 
+use std::collections::HashMap;
 use std::sync::Mutex;
 
 /// A paste bulky enough to collapse into a chip: more lines than this…
@@ -341,15 +342,16 @@ fn is_word_char(c: char) -> bool {
     c.is_alphanumeric()
 }
 
-/// Recallable input history: past submissions plus a scratch slot for the
-/// in-progress draft, so Up/Down walk into the past and back without losing what
-/// you were typing. `pos == entries.len()` means "the live draft" (not recalling).
+/// Recallable input history: past submissions plus the in-progress draft at
+/// `pos == entries.len()`. Whatever the box held is kept when Up or Down leaves
+/// it, so walking into the past and back never loses typing, whether that was
+/// the draft or an edit to an old prompt.
 #[derive(Default)]
 pub(super) struct History {
     entries: Vec<String>,
     pos: usize,
-    /// The live draft stashed when stepping back into history, restored on return.
-    draft: String,
+    /// What the box held at each place the arrows left, until the next send.
+    held: HashMap<usize, String>,
 }
 
 impl History {
@@ -360,7 +362,7 @@ impl History {
         Self {
             entries,
             pos,
-            draft: String::new(),
+            held: HashMap::new(),
         }
     }
 
@@ -376,36 +378,48 @@ impl History {
             self.entries.push(line.to_string());
         }
         self.pos = self.entries.len();
+        self.held.clear();
     }
 
-    /// Recall the previous entry, stashing the live `draft` the first time we
-    /// step off it. Returns the text to show, or `None` at the oldest entry.
-    pub(super) fn prev(&mut self, draft: &str) -> Option<String> {
-        if self.pos == 0 || self.entries.is_empty() {
+    /// The text to show one entry back, or `None` at the oldest.
+    pub(super) fn prev(&mut self, current: &str) -> Option<String> {
+        if self.pos == 0 {
             return None;
         }
-        if self.pos == self.entries.len() {
-            self.draft = draft.to_string();
-        }
+        self.leave(current);
         self.pos -= 1;
-        self.entries.get(self.pos).cloned()
+        Some(self.shown())
     }
 
-    /// Recall the next entry; stepping past the newest restores the stashed draft.
-    pub(super) fn next(&mut self) -> Option<String> {
+    /// The text to show one entry forward, the draft past the newest, or
+    /// `None` at the draft.
+    pub(super) fn next(&mut self, current: &str) -> Option<String> {
         if self.pos >= self.entries.len() {
             return None;
         }
+        self.leave(current);
         self.pos += 1;
-        if self.pos == self.entries.len() {
-            Some(std::mem::take(&mut self.draft))
+        Some(self.shown())
+    }
+
+    fn leave(&mut self, current: &str) {
+        if self
+            .entries
+            .get(self.pos)
+            .is_some_and(|entry| entry == current)
+        {
+            self.held.remove(&self.pos);
         } else {
-            self.entries.get(self.pos).cloned()
+            self.held.insert(self.pos, current.to_string());
         }
     }
 
-    pub(super) fn reset(&mut self) {
-        self.pos = self.entries.len();
+    fn shown(&self) -> String {
+        self.held
+            .get(&self.pos)
+            .or_else(|| self.entries.get(self.pos))
+            .cloned()
+            .unwrap_or_default()
     }
 }
 
@@ -512,11 +526,11 @@ mod tests {
     fn history_walks_back_and_restores_the_draft() {
         let mut h = History::with_entries(vec!["first".into(), "second".into()]);
         assert_eq!(h.prev("typing…").as_deref(), Some("second"));
-        assert_eq!(h.prev("typing…").as_deref(), Some("first"));
-        assert_eq!(h.prev("typing…"), None); // oldest
-        assert_eq!(h.next().as_deref(), Some("second"));
-        assert_eq!(h.next().as_deref(), Some("typing…")); // draft restored
-        assert_eq!(h.next(), None);
+        assert_eq!(h.prev("second").as_deref(), Some("first"));
+        assert_eq!(h.prev("first"), None); // oldest
+        assert_eq!(h.next("first").as_deref(), Some("second"));
+        assert_eq!(h.next("second").as_deref(), Some("typing…")); // draft restored
+        assert_eq!(h.next("typing…"), None);
         assert_eq!(h.pos, h.entries.len()); // back at the live draft
     }
 
@@ -528,9 +542,10 @@ mod tests {
         h.push("b");
         assert_eq!(h.entries, vec!["a".to_string(), "b".to_string()]);
         assert_eq!(h.pos, h.entries.len());
-        h.prev("");
-        h.reset();
+        h.prev("typing");
+        h.push("c");
         assert_eq!(h.pos, h.entries.len());
+        assert!(h.held.is_empty());
     }
 
     #[test]

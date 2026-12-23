@@ -836,14 +836,11 @@ impl Live {
                     }
                     None => {}
                 }
-                // Editing leaves history recall — keep the buffer as the draft.
-                self.history.reset();
                 self.refresh_completion();
                 KeyAction::Redraw
             }
             KeyIntent::ComposeNewline => {
                 self.composer.insert_newline();
-                self.history.reset();
                 self.refresh_completion();
                 KeyAction::Redraw
             }
@@ -888,7 +885,7 @@ impl Live {
                 // Move down a line if there is one; on the last line, recall the
                 // next history entry (eventually restoring the stashed draft).
                 if !self.composer.move_down() {
-                    if let Some(next) = self.history.next() {
+                    if let Some(next) = self.history.next(&self.composer.text()) {
                         self.composer.set_text(&next);
                     }
                 }
@@ -1433,6 +1430,26 @@ mod tests {
         l.handle_key(key(KeyCode::Down), 0);
         assert_eq!(l.composer.text(), "half");
     }
+
+    #[test]
+    fn typing_into_a_recalled_prompt_keeps_the_draft_and_the_edit() {
+        let mut l = live(80, 24);
+        l.history.push("older");
+        l.history.push("newer");
+        for ch in "half".chars() {
+            l.handle_key(key(KeyCode::Char(ch)), 0);
+        }
+        l.handle_key(key(KeyCode::Up), 0);
+        l.handle_key(key(KeyCode::Char('!')), 0);
+        assert_eq!(l.composer.text(), "newer!");
+        l.handle_key(key(KeyCode::Up), 0);
+        assert_eq!(l.composer.text(), "older");
+        l.handle_key(key(KeyCode::Down), 0);
+        assert_eq!(l.composer.text(), "newer!");
+        l.handle_key(key(KeyCode::Down), 0);
+        assert_eq!(l.composer.text(), "half");
+    }
+
     #[test]
     fn escape_returns_to_main_chat_before_it_cancels_the_turn() {
         use crate::fleet_ui::{FleetHub, FleetState};
