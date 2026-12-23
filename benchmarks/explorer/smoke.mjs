@@ -32,12 +32,12 @@ test('explore the built app without a network connection', async (t) => {
     await document.fonts.ready
     const mascot = document.querySelector('.brand img')
     const avatar = document.querySelector('.leader.highlight img')
-    const wordmark = document.querySelector('.brand img[alt=Oxen]')
-    await Promise.all([mascot.decode(), avatar.decode(), wordmark?.decode()])
+    const brandLink = document.querySelector('.brand')
+    await Promise.all([mascot.decode(), avatar.decode()])
     return {
       sameMark:
         mascot.src === avatar.src && mascot.src === document.querySelector('link[rel=icon]').href,
-      hasWordmark: !!wordmark,
+      mascotOnly: brandLink.childElementCount === 1 && !brandLink.textContent.trim(),
       heading:
         [...document.fonts].some(
           (face) => face.family.includes('BW Seido Raw') && face.status === 'loaded',
@@ -49,7 +49,7 @@ test('explore the built app without a network connection', async (t) => {
   })
   assert.deepEqual(brand, {
     sameMark: true,
-    hasWordmark: true,
+    mascotOnly: true,
     heading: true,
     highlightedName: 'rgb(113, 42, 204)',
     accent: 'rgb(141, 52, 255)',

@@ -65,8 +65,7 @@ p {
 }
 h1,
 h2,
-h3,
-.brand {
+h3 {
   font: 500 20px/1.2 var(--font-bwseido-raw);
   letter-spacing: -0.02em;
 }
@@ -144,12 +143,7 @@ footer button,
 }
 .topbar {
   height: 77px;
-  gap: clamp(35px, 5.1vw, 80px);
-}
-.brand {
-  font-size: 24px;
-  gap: 8px;
-  white-space: nowrap;
+  gap: 32px;
 }
 nav {
   height: 100%;
@@ -1408,14 +1402,9 @@ dialog::backdrop {
   }
   .brand {
     height: 61px;
-    font-size: 20px;
-    gap: 6px;
   }
   .brand img {
-    width: auto;
-    height: 20px;
-  }
-  .brand img:first-child {
+    width: 32px;
     height: 32px;
   }
   .actions {
