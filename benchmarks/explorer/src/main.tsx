@@ -49,7 +49,7 @@ const pages = [
   { key: 'traces', label: 'Traces', title: 'Trace explorer', icon: Activity },
   { key: 'leaderboard', label: 'Leaderboard', title: 'Leaderboard', icon: Trophy },
 ]
-const current = () => pages.find((p) => location.hash === '#' + p.key) ?? pages[0]
+const current = () => pages.find((p) => location.hash.split('/')[0] === '#' + p.key) ?? pages[0]
 type Detail =
   | { kind: 'Methodology' }
   | { kind: 'Oxen vs baseline' }
@@ -57,6 +57,11 @@ type Detail =
   | { kind: 'Task details'; id: string; initial?: string; peer?: string }
   | { kind: 'Trial trace'; run: Run }
   | { kind: 'Selected trials'; items: Run[] }
+
+function linkedTrial(): Detail[] {
+  const run = local.find((r) => location.hash === '#traces/' + r.key)
+  return run ? [{ kind: 'Trial trace', run }] : []
+}
 
 function Method() {
   return (
@@ -239,17 +244,24 @@ function App() {
   const [suite, setSuite] = useState<Suite>('all')
   const [publicBoard, setPublic] = useState(false)
   const official = page.key === 'leaderboard' && publicBoard
-  const [stack, update] = useState<Detail[]>([])
+  const [stack, update] = useState<Detail[]>(linkedTrial)
   const sheet = stack.at(-1)
   const show = (d: Detail) => update((old) => [...old, d])
   const inspect = (id: string) => show({ kind: 'Harness results', id })
-  const inspectRun = (run: Run) => show({ kind: 'Trial trace', run })
+  const inspectRun = (run: Run) => {
+    if (page.key === 'traces') history.replaceState(null, '', '#traces/' + run.key)
+    show({ kind: 'Trial trace', run })
+  }
+  const closeTrace = () => {
+    if (page.key === 'traces') history.replaceState(null, '', '#traces')
+    update([])
+  }
   const inspectTask = (id: string) => show({ kind: 'Task details', id })
   useEffect(() => {
     const change = () => {
       setPage(current())
       setPublic(false)
-      update([])
+      update(linkedTrial())
       window.scrollTo(0, 0)
     }
     window.addEventListener('hashchange', change)
@@ -371,11 +383,11 @@ function App() {
         </footer>
       </main>
       {sheet?.kind === 'Trial trace' ? (
-        <Suspense fallback={<Dialog title="Loading trace…" close={() => update([])} />}>
+        <Suspense fallback={<Dialog title="Loading trace…" close={closeTrace} />}>
           <TraceDialog
             key={sheet.run.key}
             run={sheet.run}
-            close={() => update([])}
+            close={closeTrace}
             back={stack.length > 1 ? () => update((old) => old.slice(0, -1)) : undefined}
           />
         </Suspense>

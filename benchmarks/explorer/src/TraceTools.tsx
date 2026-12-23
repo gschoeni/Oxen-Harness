@@ -77,7 +77,7 @@ function ToolRow({
   useLayoutEffect(() => {
     if (!selected || !item.current) return
     item.current.open = true
-    item.current.scrollIntoView({ block: 'nearest' })
+    item.current.scrollIntoView({ block: 'start' })
     item.current.querySelector('summary')?.focus({ preventScroll: true })
   }, [selected])
   const Icon = call.tool === 'run_shell' ? Terminal : call.edit ? FilePenLine : FileSearch
@@ -210,10 +210,12 @@ function Find({
 export function ToolExplorer({
   calls,
   inspect,
+  hidden,
   start,
 }: {
   calls: Call[]
   inspect: InspectStep
+  hidden: boolean
   start?: number | 'Issues' | 'Edits'
 }) {
   const [filter, setFilter] = useState(typeof start === 'string' ? start : 'All')
@@ -223,7 +225,7 @@ export function ToolExplorer({
     (c) => (filter === 'All' || (filter === 'Issues' ? c.issue : c.edit)) && matches(c, query),
   )
   return (
-    <div className="tool-explorer">
+    <div className="tool-explorer" hidden={hidden}>
       <div className="tool-filters">
         <Timeline
           calls={calls}

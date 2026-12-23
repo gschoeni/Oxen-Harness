@@ -78,6 +78,16 @@ test('explore the built app without a network connection', async (t) => {
   await dialog.locator('.run-list button').first().click()
   await dialog.getByText(/105\/108 new checks/).waitFor()
   await dialog.getByText('Summary only', { exact: true }).waitFor()
+  await dialog.locator('input[type=file]').setInputFiles({
+    name: 'trajectory.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify(raw)),
+  })
+  await dialog
+    .getByRole('alert')
+    .filter({ hasText: /does not match/ })
+    .waitFor()
+  assert.equal(await dialog.getByText('Recorded task').count(), 0)
   await button('Tool calls').click()
   const firstCall = dialog.locator('.timeline button').first()
   await firstCall.focus()
@@ -130,8 +140,19 @@ test('explore the built app without a network connection', async (t) => {
   assert((await dialog.locator('.tool-explorer .calls summary').count()) > 0)
   await dialog.getByPlaceholder('Search calls').fill('fixture result 147')
   assert.equal(await dialog.locator('.tool-explorer .calls summary').count(), 1)
+  await dialog.locator('.tool-explorer .calls summary').click()
+  await button('Step JSON').click()
+  await dialog.getByPlaceholder('Find in JSON').fill('fixture result 147')
+  assert.equal(await dialog.locator('.json-view mark').innerText(), 'fixture result 147')
+  await button('Tool calls').click()
+  assert.equal(await dialog.getByPlaceholder('Search calls').inputValue(), 'fixture result 147')
+  await dialog.locator('.tool-explorer details[open]').getByText('fixture result 147').waitFor()
   assert(await dialog.evaluate((d) => d.scrollWidth <= d.clientWidth))
+  assert.equal(page.url(), url + '#traces/' + key)
+  await page.reload()
+  await dialog.getByText('Recorded task', { exact: true }).waitFor()
   await button('Close').click()
+  assert.equal(page.url(), url + '#traces')
   await page.getByRole('button', { name: /297 tool calls/ }).click()
   await button('Tool calls').click()
   await dialog.locator('.timeline button').first().focus()

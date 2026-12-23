@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import {
@@ -174,7 +174,13 @@ function RunInfo({
 
 // Treat all messages as untrusted text. Even Markdown images must never
 // contact a remote host while the user is reviewing a private trace.
-function MessageText({ text, task = false }: { text: string; task?: boolean }) {
+const MessageText = memo(function MessageText({
+  text,
+  task = false,
+}: {
+  text: string
+  task?: boolean
+}) {
   const [expanded, set] = useState(false)
   const long = task && (text.length > 440 || text.split('\n').length > 5)
   return (
@@ -199,7 +205,7 @@ function MessageText({ text, task = false }: { text: string; task?: boolean }) {
       )}
     </div>
   )
-}
+})
 
 function CallGroup({ calls, inspect }: { calls: Call[]; inspect: InspectStep }) {
   const [expanded, toggle] = useState(false)
@@ -456,8 +462,13 @@ export default function TraceDialog({
                   inspect={inspect}
                 />
               </div>
-              {destination.tab === 'Tool calls' && (
-                <ToolExplorer calls={calls} inspect={inspect} start={destination.start} />
+              {destination.tab !== 'Conversation' && (
+                <ToolExplorer
+                  calls={calls}
+                  inspect={inspect}
+                  hidden={destination.tab === 'JSON'}
+                  start={destination.tab === 'Tool calls' ? destination.start : undefined}
+                />
               )}
               {destination.tab === 'JSON' && (
                 <JsonView

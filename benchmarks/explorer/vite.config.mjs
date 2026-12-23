@@ -20,7 +20,9 @@ async function indexRecordings(root, known) {
 
 export default defineConfig(({ mode }) => {
   const { OXEN_BENCH_JOBS: jobs } = loadEnv(mode, process.cwd(), 'OXEN_BENCH_')
-  function connect({ middlewares }) {
+  async function connect({ middlewares }) {
+    const snapshot = await readFile(new URL('./src/snapshot.json', import.meta.url), 'utf8')
+    const known = new Set(Object.keys(JSON.parse(snapshot).traces))
     let index
     middlewares.use('/__oxen/trace', async (req, res) => {
       const reply = (status, data = '') => {
@@ -41,12 +43,6 @@ export default defineConfig(({ mode }) => {
         return reply(403)
       try {
         const key = req.url.slice(1)
-        const known = new Set(
-          Object.keys(
-            JSON.parse(await readFile(new URL('./src/snapshot.json', import.meta.url), 'utf8'))
-              .traces,
-          ),
-        )
         if (!known.has(key)) return reply(404)
         if (!jobs) return reply(204)
         if (!index) {
