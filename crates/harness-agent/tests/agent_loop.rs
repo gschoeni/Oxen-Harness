@@ -285,6 +285,84 @@ async fn loop_calls_tool_then_returns_final_answer() {
     assert_eq!(store.meta_get_i64("total_tokens_used").unwrap(), Some(315));
 }
 
+/// A model remembers nothing between calls. Each step has to be handed the
+/// reasoning behind the last. It outlives a change of model, and a restart that
+/// finds the model at another address, as a local server's is each time. No
+/// other model is sent it.
+#[tokio::test]
+async fn each_step_is_handed_the_reasoning_behind_the_last() {
+    let thought = r#"{"choices":[{"index":0,"delta":{"reasoning_content":"Add them."}}]}"#;
+    let replies = [
+        format!("data: {thought}\n\n{TOOL_CALL_SSE}"),
+        FINAL_SSE.into(),
+        FINAL_SSE.into(),
+        FINAL_SSE.into(),
+    ];
+    let replies = std::sync::Mutex::new(replies.into_iter());
+    let sent = Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+    let seen = sent.clone();
+    let answer = Arc::new(move |request: &mockito::Request| -> Vec<u8> {
+        let body = serde_json::from_slice(request.body().unwrap()).unwrap();
+        seen.lock().unwrap().push(body);
+        replies.lock().unwrap().next().unwrap().into()
+    });
+    let mut server = mockito::Server::new_async().await;
+    let mut restarted = mockito::Server::new_async().await;
+    for server in [&mut server, &mut restarted] {
+        let answer = answer.clone();
+        server
+            .mock("POST", "/chat/completions")
+            .with_header("content-type", "text/event-stream")
+            .with_body_from_request(move |request| answer(request))
+            .expect_at_least(1)
+            .create_async()
+            .await;
+    }
+
+    let store = Arc::new(HistoryStore::open_in_memory().unwrap());
+    let session = store
+        .create_session(&harness_store::SessionMeta::default())
+        .unwrap();
+    let config = AgentConfig {
+        model: "deepseek-v4".into(),
+        system_prompt: None,
+        ..AgentConfig::default()
+    };
+    let client = |server: &mockito::Server, model: &str| OxenClient::new(server.url(), "k", model);
+    let tools = || ToolRegistry::new().with(Arc::new(AddTool));
+    let mut agent = Agent::new(
+        client(&server, "deepseek-v4"),
+        tools(),
+        store.clone(),
+        session.clone(),
+        config.clone(),
+    )
+    .unwrap();
+    agent.run_turn("add 2 and 3", |_| {}).await.unwrap();
+
+    agent.set_client(client(&server, "claude-opus-5-6"));
+    agent.set_model("claude-opus-5-6");
+    agent.run_turn("are you sure?", |_| {}).await.unwrap();
+
+    drop(agent);
+    let client = client(&restarted, "deepseek-v4");
+    let mut agent = Agent::resume_from_store(client, tools(), store, session, config).unwrap();
+    agent.run_turn("check it", |_| {}).await.unwrap();
+
+    let reasoning = |body: &serde_json::Value| -> Vec<String> {
+        let messages = body["messages"].as_array().unwrap().iter();
+        messages
+            .filter_map(|m| Some(m.get("reasoning_content")?.as_str()?.to_owned()))
+            .collect()
+    };
+    let sent = sent.lock().unwrap();
+    let handed_back: Vec<_> = sent.iter().map(reasoning).collect();
+    assert_eq!(
+        handed_back,
+        [vec![], vec!["Add them."], vec![], vec!["Add them."]]
+    );
+}
+
 #[tokio::test]
 async fn detached_agent_records_usage_in_parent_ledger() {
     let mut server = mockito::Server::new_async().await;

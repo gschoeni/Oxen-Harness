@@ -8,7 +8,9 @@
 
 use std::collections::BTreeMap;
 
-use crate::types::{ChatChunk, FunctionCall, ToolCall, Usage};
+use crate::types::{
+    ChatChunk, ChatMessage, FunctionCall, Reasoning, ReasoningField, ToolCall, Usage,
+};
 
 /// An event surfaced to a streaming consumer (e.g. the REPL) as it arrives.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,6 +48,8 @@ pub struct AssembledMessage {
     /// The model refused the request's `reasoning_effort`, so the reply came
     /// from a resend without one (see `OxenClient::stream_chat`).
     pub reasoning_effort_dropped: bool,
+    /// The reasoning behind the reply, for its author's later calls.
+    pub reasoning: Option<Reasoning>,
 }
 
 impl AssembledMessage {
@@ -56,6 +60,13 @@ impl AssembledMessage {
 
     pub fn wants_tools(&self) -> bool {
         !self.tool_calls.is_empty()
+    }
+
+    pub fn to_message(&self) -> ChatMessage {
+        ChatMessage {
+            reasoning: self.reasoning.clone(),
+            ..ChatMessage::assistant_with_tools(self.content.clone(), self.tool_calls.clone())
+        }
     }
 }
 
@@ -103,6 +114,10 @@ pub struct StreamAssembler {
     service_tier: Option<String>,
     done: bool,
     failure: Option<StreamFailure>,
+    /// The model writing the reply. Without one, its reasoning can't be handed
+    /// back.
+    author: Option<String>,
+    reasoning: Option<(ReasoningField, String)>,
 }
 
 /// A failure the server reported inside the stream — an `{"error": …}` frame,
@@ -152,6 +167,13 @@ struct MergedDelta {
 impl StreamAssembler {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn by(author: String) -> Self {
+        Self {
+            author: Some(author),
+            ..Self::default()
+        }
     }
 
     pub fn is_done(&self) -> bool {
@@ -214,8 +236,13 @@ impl StreamAssembler {
             if let Some(reason) = choice.finish_reason {
                 self.finish_reason = Some(reason);
             }
-            let reasoning = choice.delta.reasoning_content.or(choice.delta.reasoning);
-            if let Some(text) = reasoning.filter(|t| !t.is_empty()) {
+            let reasoning = match choice.delta.reasoning_content {
+                Some(text) => Some((ReasoningField::ReasoningContent, text)),
+                None => (choice.delta.reasoning).map(|text| (ReasoningField::Reasoning, text)),
+            };
+            if let Some((field, text)) = reasoning.filter(|(_, text)| !text.is_empty()) {
+                let (_, whole) = self.reasoning.get_or_insert((field, String::new()));
+                whole.push_str(&text);
                 events.push(StreamEvent::Reasoning(text));
             }
             if let Some(text) = choice.delta.content {
@@ -299,6 +326,14 @@ impl StreamAssembler {
                 },
             })
             .collect();
+        let reasoning = self
+            .author
+            .zip(self.reasoning)
+            .map(|(author, (field, text))| Reasoning {
+                author,
+                field,
+                text,
+            });
         AssembledMessage {
             content: self.content,
             tool_calls,
@@ -306,6 +341,7 @@ impl StreamAssembler {
             usage: self.usage,
             service_tier: self.service_tier,
             reasoning_effort_dropped: false,
+            reasoning,
         }
     }
 }
@@ -482,6 +518,32 @@ mod tests {
         assert_eq!(a, vec![StreamEvent::Reasoning("let me think".into())]);
         assert_eq!(b, vec![StreamEvent::Reasoning(" more".into())]);
         assert_eq!(asm.finish().content, "hi");
+    }
+
+    #[test]
+    fn a_reply_keeps_its_reasoning_under_the_name_the_server_gave_it() {
+        for (name, field) in [
+            ("reasoning_content", ReasoningField::ReasoningContent),
+            ("reasoning", ReasoningField::Reasoning),
+        ] {
+            let mut asm = StreamAssembler::by("deepseek-v4".into());
+            for piece in ["let me", " think"] {
+                let chunk = serde_json::json!({"choices": [{"index": 0, "delta": {name: piece}}]});
+                asm.accept(&chunk.to_string());
+            }
+            asm.accept(r#"{"choices":[{"index":0,"delta":{"content":"hi"}}]}"#);
+
+            let message = asm.finish().to_message();
+            assert_eq!(message.content_text().as_deref(), Some("hi"));
+            assert_eq!(
+                message.reasoning,
+                Some(Reasoning {
+                    author: "deepseek-v4".into(),
+                    field,
+                    text: "let me think".into(),
+                })
+            );
+        }
     }
 
     #[test]

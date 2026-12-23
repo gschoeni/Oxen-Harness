@@ -456,10 +456,7 @@ impl Agent {
                 continue;
             }
 
-            self.push(ChatMessage::assistant_with_tools(
-                assembled.content.clone(),
-                assembled.tool_calls.clone(),
-            ))?;
+            self.push(assembled.to_message())?;
 
             // The exact cumulative + context now that the reply is in the
             // transcript; the UI snaps its live estimate to this.
