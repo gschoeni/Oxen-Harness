@@ -104,6 +104,7 @@ oxen-harness/
 ## Harness Leaderboard pilot
 
 - `crates/harness-cli/src/headless.rs` — per-run endpoint limits and private ATIF export.
+- `crates/harness-llm/src/continuation.rs` — bounded, turn-local DeepSeek tool continuation on the wire.
 - `benchmarks/harbor/README.md` — local runner, meter requirements and release staging.
 - `benchmarks/harbor/oxen.py` and `test_oxen.py` — Harbor adapter, sandbox boundary and ATIF validation.
 - `benchmarks/harbor/manifest.py` and `test_manifest.py` — versioned Linux release manifest and digest.

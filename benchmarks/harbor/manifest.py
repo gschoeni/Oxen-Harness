@@ -46,7 +46,7 @@ def build(archive: Path) -> dict:
             "system_packages": ["curl", "coreutils", "tar"],
         },
         "version_command": f"{BINARY} --version",
-        "wire_api": "openai-chat",
+        "wire_api": "openai-chat-reasoning-content",
         "key_env": "OXEN_API_KEY",
         "env": {"OXEN_HARNESS_DIR": "/tmp/oxen-state", "NO_COLOR": "1"},
         "run": (
@@ -58,7 +58,7 @@ def build(archive: Path) -> dict:
         "trajectory": "atif",
         "board": {
             "command": "oxen-harness --coding --yolo --model <model> --reasoning-effort <effort> --print <task>",
-            "wire_api": "OpenAI Chat Completions with streaming tool calls",
+            "wire_api": "Streaming Chat Completions. DeepSeek V4.1 Flash receives its reasoning_content back on tool follow-ups within the current turn if it fits.",
             "deviations": "Fresh state, built-in unattended coding profile, prompt on stdin. The meter supplies the endpoint, key, effort, window and reply room. Native ATIF. No extra prompt or verifier.",
         },
         "settings": {

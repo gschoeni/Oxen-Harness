@@ -10,7 +10,7 @@
 
 use harness_llm::stream::{AssembledMessage, StreamEvent};
 use harness_llm::types::ChatMessage;
-use harness_llm::ChatRequest;
+use harness_llm::{ChatRequest, ToolContinuation};
 use std::time::Instant;
 use tokio_util::sync::CancellationToken;
 
@@ -126,6 +126,7 @@ impl Agent {
         &self,
         outbound: Vec<ChatMessage>,
         tool_defs: &[serde_json::Value],
+        continuation: &mut ToolContinuation,
         cancel: &CancellationToken,
         on_event: &mut F,
     ) -> Result<(AssembledMessage, CallOutcome, Vec<crate::rules::RuleHit>), AgentError>
@@ -148,6 +149,7 @@ impl Agent {
             .with_service_tier(self.config.service_tier.clone())
             .with_reasoning_effort(self.config.reasoning_effort.clone())
             .with_cache_anchors(anchors);
+        request.continuation = continuation.clone();
 
         let retry = self.config.retry.clone();
         let started = std::time::Instant::now();
@@ -175,6 +177,7 @@ impl Agent {
                 &request.model,
             );
             let mut meter = ThroughputMeter::start(&request.model, chars_per_token, Instant::now());
+            let mut reasoning = continuation.capture(&request.model);
             let result = self
                 .client
                 .stream_chat(&request, &rule_stop, |event| {
@@ -208,7 +211,10 @@ impl Agent {
                             };
                             emit_stream_event(&mut buffered_events, event, on_event);
                         }
-                        StreamEvent::Reasoning(_) | StreamEvent::Done { .. } => {}
+                        StreamEvent::Reasoning(delta) => {
+                            ToolContinuation::append(&mut reasoning, delta)
+                        }
+                        StreamEvent::Done { .. } => {}
                     }
                 })
                 .await;
@@ -247,6 +253,12 @@ impl Agent {
 
             match result {
                 Ok(assembled) => {
+                    if !rule_stop.is_cancelled() {
+                        if let (Some(call), Some(text)) = (assembled.tool_calls.first(), reasoning)
+                        {
+                            continuation.remember(&call.id, text);
+                        }
+                    }
                     let outcome = CallOutcome {
                         model: Some(request.model.clone()),
                         service_tier: harness_core::billed_tier(

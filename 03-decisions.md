@@ -15,6 +15,13 @@ Keep raw traces local. Count ungraded attempts separately, average scored
 attempts per task and weight suites equally. Use one rate card to compare
 token consumption and meter usage for actual spend estimates.
 
+[DeepSeek's tool protocol](https://api-docs.deepseek.com/guides/thinking_mode/)
+can resume computation across tool calls. Oxen.ai accepted this for V4.1 Flash.
+For this model, return complete blocks only inside the active turn, bound to
+the originating tool call and model. Use spare context up to 512 KiB. Drop
+older blocks before squeezing the task, and disable replay after an overflow.
+Keep them out of messages, saved history, debug output, logs and ATIF.
+
 ## Empty generations and retry cost — 2026-12-22
 
 Gemini Neon returned ten empty stops across two turns, reporting 68,218

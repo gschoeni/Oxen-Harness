@@ -9,7 +9,7 @@
 
 use harness_llm::stream::AssembledMessage;
 use harness_llm::types::ChatMessage;
-use harness_llm::{Attachment, LlmError};
+use harness_llm::{Attachment, LlmError, ToolContinuation};
 use harness_tools::Concurrency;
 use tokio_util::sync::CancellationToken;
 
@@ -238,6 +238,7 @@ impl Agent {
             .map(|_| self.tool_block().fingerprint());
         let window = self.context_window();
         let budget = budget::prompt_budget(window, self.config.effective_response_reserve());
+        let mut continuation = ToolContinuation::for_model(&self.config.model);
 
         let mut turn = TurnState {
             turn_seq: self.current_turn_seq(),
@@ -353,8 +354,10 @@ impl Agent {
             }
             let nudge = turn.nudge.take();
             outbound.extend(nudge.clone());
-            let raw_prompt_tokens =
+            let base =
                 budget::estimate_prompt_tokens_with_tool_chars(&outbound, self.tool_block().chars);
+            let extra = continuation.fit(&outbound, budget.saturating_sub(self.calibrated(base)));
+            let raw_prompt_tokens = base + budget::estimate_tokens_for_chars(extra);
             let prompt_tokens = self.calibrated(raw_prompt_tokens);
             on_event(&AgentEvent::Usage {
                 tokens_used: self.tokens_used + prompt_tokens,
@@ -392,6 +395,7 @@ impl Agent {
                 .stream_reply(
                     outbound,
                     &self.tool_block().definitions,
+                    &mut continuation,
                     &cancel,
                     &mut on_event,
                 )
@@ -407,6 +411,7 @@ impl Agent {
                         && e.llm().is_some_and(LlmError::is_context_overflow) =>
                 {
                     turn.overflow_recovered = true;
+                    continuation = ToolContinuation::default();
                     turn.nudge = nudge;
                     // The refused request isn't a round the model worked.
                     turn.rounds = turn.rounds.saturating_sub(1);
@@ -629,7 +634,15 @@ impl Agent {
             report.results_compressed,
             true,
         );
-        let (assembled, outcome, _) = self.stream_reply(outbound, &[], cancel, on_event).await?;
+        let (assembled, outcome, _) = self
+            .stream_reply(
+                outbound,
+                &[],
+                &mut ToolContinuation::default(),
+                cancel,
+                on_event,
+            )
+            .await?;
         self.last_model_call = Some(std::time::Instant::now());
         self.rule_history.next_round();
         if cancel.is_cancelled() {
@@ -2776,6 +2789,54 @@ mod tests {
             assert!(agent.messages().iter().all(|m| m.role != "assistant"));
             mock.assert_async().await;
         }
+    }
+
+    #[tokio::test]
+    async fn deepseek_tool_continuation_is_wire_only_and_dies_with_the_turn() {
+        let mut server = mockito::Server::new_async().await;
+        let first = server.mock("POST", "/chat/completions")
+            .match_body(mockito::Matcher::Regex("start".into()))
+            .with_body(format!("data: {{\"choices\":[{{\"delta\":{{\"reasoning_content\":\"private-marker\"}}}}]}}\n\n{}",
+                crate::test_support::sse_tool_call("call-1","snap",serde_json::json!({}))))
+            .expect(1).create_async().await;
+        let second = server
+            .mock("POST", "/chat/completions")
+            .match_body(mockito::Matcher::Regex(
+                r#""reasoning_content":"private-marker""#.into(),
+            ))
+            .with_body(sse_prose("finished"))
+            .expect(1)
+            .create_async()
+            .await;
+        let last = server
+            .mock("POST", "/chat/completions")
+            .match_request(|request| {
+                let body = request.utf8_lossy_body().unwrap();
+                body.contains("followup") && !body.contains("private-marker")
+            })
+            .with_body(sse_prose("done"))
+            .expect(1)
+            .create_async()
+            .await;
+        let mut agent = retry_test_agent(server.url(), fast_retry(1));
+        agent.config.model = "deepseek-v4-1-flash".into();
+        let log = tempfile::NamedTempFile::new().unwrap();
+        agent.config.request_log = Some(log.path().to_path_buf());
+        assert_eq!(agent.run_turn("start", |_| {}).await.unwrap(), "finished");
+        assert_eq!(agent.run_turn("followup", |_| {}).await.unwrap(), "done");
+        for mock in [first, second, last] {
+            mock.assert_async().await;
+        }
+        let history = agent
+            .usage_store()
+            .messages_typed_after::<ChatMessage>(agent.session_id(), -1)
+            .unwrap();
+        assert!(!serde_json::to_string(&history)
+            .unwrap()
+            .contains("private-marker"));
+        assert!(!std::fs::read_to_string(log.path())
+            .unwrap()
+            .contains("private-marker"));
     }
 
     #[tokio::test]

@@ -314,6 +314,9 @@ pub struct ChatRequest {
     /// structs stay provider-neutral. Empty means no markers.
     #[serde(skip)]
     pub cache_anchors: Vec<usize>,
+    /// Only the wire serializer can see a tool round's continuation.
+    #[serde(skip)]
+    pub continuation: crate::ToolContinuation,
 }
 
 impl ChatRequest {
@@ -331,6 +334,7 @@ impl ChatRequest {
             service_tier: None,
             reasoning_effort: None,
             cache_anchors: Vec::new(),
+            continuation: crate::ToolContinuation::default(),
         }
     }
 
@@ -483,6 +487,8 @@ impl Serialize for WireRequest<'_> {
             &WireMessages {
                 messages: &req.messages,
                 anchors: &req.cache_anchors,
+                model: &req.model,
+                continuation: &req.continuation,
             },
         )?;
         if !req.tools.is_empty() {
@@ -519,6 +525,8 @@ impl Serialize for WireRequest<'_> {
 struct WireMessages<'a> {
     messages: &'a [ChatMessage],
     anchors: &'a [usize],
+    model: &'a str,
+    continuation: &'a crate::ToolContinuation,
 }
 
 impl Serialize for WireMessages<'_> {
@@ -529,6 +537,7 @@ impl Serialize for WireMessages<'_> {
             seq.serialize_element(&WireMessage {
                 msg,
                 anchored: self.anchors.contains(&i),
+                reasoning: self.continuation.for_message(self.model, i, msg),
             })?;
         }
         seq.end()
@@ -548,6 +557,7 @@ impl Serialize for WireMessages<'_> {
 struct WireMessage<'a> {
     msg: &'a ChatMessage,
     anchored: bool,
+    reasoning: Option<&'a str>,
 }
 
 impl Serialize for WireMessage<'_> {
@@ -555,6 +565,7 @@ impl Serialize for WireMessage<'_> {
         use serde::ser::SerializeStruct;
         let msg = self.msg;
         let len = 1
+            + usize::from(self.reasoning.is_some())
             + usize::from(msg.content.is_some())
             + usize::from(msg.tool_calls.is_some())
             + usize::from(msg.tool_call_id.is_some())
@@ -567,6 +578,9 @@ impl Serialize for WireMessage<'_> {
             } else {
                 s.serialize_field("content", content)?;
             }
+        }
+        if let Some(reasoning) = self.reasoning {
+            s.serialize_field("reasoning_content", reasoning)?;
         }
         if let Some(tool_calls) = &msg.tool_calls {
             s.serialize_field("tool_calls", tool_calls)?;

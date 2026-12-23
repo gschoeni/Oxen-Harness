@@ -9,6 +9,7 @@ pub mod attachment;
 pub mod attachment_store;
 pub mod auth;
 pub mod client;
+mod continuation;
 pub mod stream;
 pub mod types;
 
@@ -22,6 +23,7 @@ pub use attachment_store::{
 };
 pub use auth::{base_url_from_host, host_from_base_url, is_loopback_base_url, resolve_base_url};
 pub use client::OxenClient;
+pub use continuation::ToolContinuation;
 /// The retry schedule lives in its own leaf crate so tools can share it
 /// without linking the client; it keeps its old path here.
 pub use harness_http as retry;

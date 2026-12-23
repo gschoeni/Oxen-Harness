@@ -33,6 +33,7 @@ class ManifestTests(unittest.TestCase):
             self.assertIn("<task_file>", m["run"])
             self.assertNotIn("<key_env>", m["run"])
             self.assertEqual(m["key_env"], "OXEN_API_KEY")
+            self.assertEqual(m["wire_api"], "openai-chat-reasoning-content")
 
     def test_incorrectly_packaged_archive_is_rejected(self):
         with (

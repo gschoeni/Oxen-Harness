@@ -13,6 +13,8 @@ manifest fixture passed schema and launch checks. Public CLI 0.0.16 lacks
 the new flags. Submission is on hold pending benchmark review and a verified
 release. Repository trials also exposed writes sent with `content`, now
 normalized to `contents` before approval and display.
+DeepSeek V4.1 Flash tool rounds now carry transient continuation data within
+the same turn. The pilot compares this build separately from the baseline.
 
 ## Empty Gemini replies — 2026-12-22
 
