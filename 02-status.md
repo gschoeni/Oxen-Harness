@@ -14,7 +14,10 @@ the new flags. Submission is on hold pending benchmark review and a verified
 release. Repository trials also exposed writes sent with `content`, now
 normalized to `contents` before approval and display.
 DeepSeek V4.1 Flash tool rounds now carry transient continuation data within
-the same turn. The pilot compares this build separately from the baseline.
+the same turn. In the [six-task pilot](plans/harbor-pilot-2026-12-23.md),
+both builds scored 75% with equal suite weights. Reference cost fell from
+$0.1316 to $0.0439 per trial. HTTPX cleanup still failed, and the candidate
+had just one attempt per repository task. No submission was made.
 
 ## Empty Gemini replies — 2026-12-22
 

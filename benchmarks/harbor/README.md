@@ -5,6 +5,10 @@ against real task verifiers. The manifest generator stages files for a future
 [Harness Leaderboard](https://huggingface.co/spaces/harness-hub/harness-leaderboard)
 review. Neither path uploads results or opens a pull request.
 
+See the [six-task pilot](../../plans/harbor-pilot-2026-12-23.md) for the
+matched comparison and its limitations. Recompute it offline from the
+repository root with `python3 benchmarks/harbor/report.py benchmarks/harbor/pilot.csv`.
+
 ## Run a pilot
 
 Use Python 3.12, Docker and a disposable task environment. These tasks run

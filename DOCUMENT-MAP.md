@@ -109,6 +109,8 @@ oxen-harness/
 - `benchmarks/harbor/oxen.py` and `test_oxen.py` — Harbor adapter, sandbox boundary and ATIF validation.
 - `benchmarks/harbor/manifest.py` and `test_manifest.py` — versioned Linux release manifest and digest.
 - `benchmarks/harbor/report.py` and `test_report.py` — per-task and per-suite scoring, comparable token costs and coverage.
+- `benchmarks/harbor/pilot.csv` — trial IDs, rewards and token counts for the six-task comparison.
+- `plans/harbor-pilot-2026-12-23.md` — pilot results, discarded experiments, limitations and release checks.
 
 ## Loading Guide
 
