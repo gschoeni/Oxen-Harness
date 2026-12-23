@@ -93,8 +93,7 @@ function useRecording(run: Run) {
 }
 
 function Verdict({ run }: { run: Run }) {
-  const { checks } = snapshot.traces[run.key]
-  const note = failureNotes[run.key]
+  const [added, addedTotal, existing, existingTotal] = snapshot.traces[run.key].checks
   const Icon = run.score ? CircleCheck : CircleAlert
   return (
     <section className="verdict">
@@ -102,21 +101,13 @@ function Verdict({ run }: { run: Run }) {
         <Icon size={16} className={run.score ? 'positive' : 'negative'} />
         Verifier
       </strong>
-      <p>
-        {checks[0] !== null
-          ? checks[0] +
-            '/' +
-            checks[1] +
-            ' new checks and ' +
-            checks[2] +
-            '/' +
-            checks[3] +
-            ' existing checks passed.'
-          : run.score
-            ? 'All required checks passed.'
-            : (note ?? 'The verifier reported a failure.')}
-      </p>
-      {checks[0] !== null && note && <p>{note}</p>}
+      {added !== null && (
+        <p>
+          {added}/{addedTotal} new checks and {existing}/{existingTotal} existing checks passed.
+        </p>
+      )}
+      {added === null && !!run.score && <p>All required checks passed.</p>}
+      {!run.score && <p>{failureNotes[run.key] ?? 'The verifier reported a failure.'}</p>}
     </section>
   )
 }
