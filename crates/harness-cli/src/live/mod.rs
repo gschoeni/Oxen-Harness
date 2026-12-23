@@ -868,14 +868,14 @@ impl Live {
                 }
                 // Move up a line if there is one; on the first line, either focus
                 // the queue (empty box) or recall the previous history entry.
-                if self.composer.move_up() {
-                    self.history.reset();
-                } else if self.composer.is_empty() && queue_len > 0 {
-                    self.focus = self.focus.up(queue_len);
-                } else {
-                    let draft = self.composer.text();
-                    if let Some(prev) = self.history.prev(&draft) {
-                        self.composer.set_text(&prev);
+                if !self.composer.move_up() {
+                    if self.composer.is_empty() && queue_len > 0 {
+                        self.focus = self.focus.up(queue_len);
+                    } else {
+                        let draft = self.composer.text();
+                        if let Some(prev) = self.history.prev(&draft) {
+                            self.composer.set_text(&prev);
+                        }
                     }
                 }
                 self.refresh_completion();
@@ -887,10 +887,10 @@ impl Live {
                 }
                 // Move down a line if there is one; on the last line, recall the
                 // next history entry (eventually restoring the stashed draft).
-                if self.composer.move_down() {
-                    self.history.reset();
-                } else if let Some(next) = self.history.next() {
-                    self.composer.set_text(&next);
+                if !self.composer.move_down() {
+                    if let Some(next) = self.history.next() {
+                        self.composer.set_text(&next);
+                    }
                 }
                 self.refresh_completion();
                 KeyAction::Redraw
@@ -1414,6 +1414,25 @@ mod tests {
     /// the main chat (keeping the draft for that agent); from the main chat
     /// it cancels the turn as always. An inline queue edit keeps Esc for
     /// itself.
+
+    #[test]
+    fn down_returns_to_the_draft_after_moving_through_a_recalled_prompt() {
+        let mut l = live(80, 24);
+        l.history.push("older");
+        l.history.push("first line\nsecond line");
+        for ch in "half".chars() {
+            l.handle_key(key(KeyCode::Char(ch)), 0);
+        }
+        l.handle_key(key(KeyCode::Up), 0);
+        assert_eq!(l.composer.text(), "first line\nsecond line");
+        l.handle_key(key(KeyCode::Up), 0);
+        l.handle_key(key(KeyCode::Up), 0);
+        assert_eq!(l.composer.text(), "older");
+        l.handle_key(key(KeyCode::Down), 0);
+        assert_eq!(l.composer.text(), "first line\nsecond line");
+        l.handle_key(key(KeyCode::Down), 0);
+        assert_eq!(l.composer.text(), "half");
+    }
     #[test]
     fn escape_returns_to_main_chat_before_it_cancels_the_turn() {
         use crate::fleet_ui::{FleetHub, FleetState};
