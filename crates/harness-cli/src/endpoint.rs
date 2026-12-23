@@ -670,6 +670,26 @@ mod tests {
     }
 
     #[test]
+    fn coding_verification_guidance_requires_a_shell() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = Workspace::new(dir.path()).unwrap();
+        for shell in [true, false] {
+            let prompt = coding_prompt(workspace.root(), &editing_tools(&workspace, shell));
+            for guidance in [
+                "run relevant checks",
+                "after partial progress",
+                "nested resources",
+                "project's configured backends",
+                "cleanup that itself awaits",
+                "reference implementation",
+                "single-token mutations",
+            ] {
+                assert_eq!(prompt.contains(guidance), shell, "{guidance}");
+            }
+        }
+    }
+
+    #[test]
     fn coding_turns_honor_tool_preferences_and_keep_a_small_prefix() {
         let dir = tempfile::tempdir().unwrap();
         let workspace = Workspace::new(dir.path()).unwrap();
@@ -677,13 +697,6 @@ mod tests {
         let tools = coding_tools(&workspace, &prefs);
         assert_eq!(tools.definitions().len(), 9);
         let prompt = coding_prompt(workspace.root(), &tools);
-        assert!(prompt.contains("run relevant checks"));
-        assert!(prompt.contains("after partial progress"));
-        assert!(prompt.contains("nested resources"));
-        assert!(prompt.contains("project's configured backends"));
-        assert!(prompt.contains("cleanup that itself awaits"));
-        assert!(prompt.contains("reference implementation"));
-        assert!(prompt.contains("single-token mutations"));
         assert!(prompt.contains("Read named paths directly"));
         assert!(tools.files().unwrap().requires_read());
         let bytes =
@@ -697,9 +710,6 @@ mod tests {
             tools.description_override("read_file"),
             Some("project reader")
         );
-        let restricted = coding_prompt(workspace.root(), &tools);
-        assert!(!restricted.contains("run relevant checks"));
-        assert!(!restricted.contains("project's configured backends"));
         for tool in [
             "run_shell",
             "edit_file",
