@@ -127,6 +127,7 @@ oxen-harness/
 - `benchmarks/explorer/src/{TraceDialog.tsx,TraceTools.tsx,trace.css}` — conversation, tool inspection and JSON navigation.
 - `benchmarks/explorer/smoke.mjs` — offline Chromium checks of the production build.
 - `plans/harbor-pilot-2026-12-23.md` — pilot results, discarded experiments, limitations and release checks.
+- `plans/harness2-lessons-2026-12-23.md` — Harness² findings, HTTPX and TOML evidence, and new evaluation proposals.
 
 ## Loading Guide
 
