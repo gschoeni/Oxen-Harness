@@ -9,7 +9,7 @@ export function Avatar({ id, size = 23 }: { id: string; size?: number }) {
       alt=""
       width={size}
       height={size}
-      className={'avatar ' + (id === 'oxen' ? 'baseline' : '')}
+      className="avatar"
       src={mark ? `./marks/${mark}` : './oxen.svg'}
     />
   )

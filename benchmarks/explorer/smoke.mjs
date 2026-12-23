@@ -42,6 +42,8 @@ test('explore the built app without a network connection', async (t) => {
         [...document.fonts].some(
           (face) => face.family.includes('BW Seido Raw') && face.status === 'loaded',
         ) && getComputedStyle(document.querySelector('h1')).fontFamily.includes('BW Seido Raw'),
+      highlightedName: getComputedStyle(document.querySelector('.leader.highlight .identity'))
+        .color,
       accent: getComputedStyle(document.querySelector('nav [aria-current]')).color,
     }
   })
@@ -49,6 +51,7 @@ test('explore the built app without a network connection', async (t) => {
     sameMark: true,
     hasWordmark: true,
     heading: true,
+    highlightedName: 'rgb(113, 42, 204)',
     accent: 'rgb(141, 52, 255)',
   })
   await page.locator('.delta').nth(1).click()

@@ -39,7 +39,7 @@
   );
 
   /* Additional shades from the Hub primitives for data visualization. */
-  --grey-300: #b3b3b3;
+  --grey-500: #808080;
   --grey-400: #999999;
   --grey-700: #4d4d4d;
   --purple-100: #e8d6ff;

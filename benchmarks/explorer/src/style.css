@@ -1,8 +1,7 @@
 :root {
   --pad: 24px;
   --hover: color-mix(in srgb, var(--color-surface-default) 50%, var(--color-surface-page));
-  --other: var(--grey-400);
-  --peer: var(--grey-300);
+  --comparison: var(--grey-500);
   font: 14px/1.45 var(--font-family-inter);
   color: var(--color-text-default);
   background: var(--color-surface-page);
@@ -169,7 +168,6 @@ nav a {
   position: relative;
 }
 nav a[aria-current],
-nav a:hover,
 .method:hover,
 .link,
 .icon-btn:hover,
@@ -178,8 +176,7 @@ footer button:hover {
   color: var(--color-brand-purple);
 }
 .link:hover,
-nav a:hover,
-.highlight.highlight:hover {
+nav a:hover {
   color: var(--color-text-action-hover);
 }
 nav a[aria-current]:after {
@@ -431,7 +428,7 @@ nav svg,
   background: var(--color-brand-purple);
 }
 .task-meter button:hover {
-  background: var(--color-brand-purple);
+  background: var(--color-text-action-hover);
 }
 .dashboard {
   display: grid;
@@ -528,7 +525,7 @@ footer {
   border-radius: 50%;
   width: 11px;
   height: 11px;
-  background: var(--other);
+  background: var(--comparison);
   border: 1px solid var(--color-surface-page);
 }
 .point.front {
@@ -590,7 +587,7 @@ footer {
   color: var(--color-brand-purple);
 }
 .legend .neutral {
-  color: var(--other);
+  color: var(--comparison);
 }
 .legend .dash {
   background: none;
@@ -600,7 +597,7 @@ footer {
   border-radius: 0;
 }
 .legend .peer {
-  color: var(--peer);
+  color: var(--comparison);
 }
 .legend .loss {
   color: var(--brand-coral);
@@ -651,9 +648,6 @@ footer {
   flex: none;
   object-fit: contain;
 }
-.avatar.baseline {
-  filter: grayscale(1);
-}
 .leader > span:first-child,
 .data-row > span:first-child {
   color: var(--color-text-secondary);
@@ -670,15 +664,18 @@ footer {
 .calls summary:hover {
   background: var(--hover);
 }
-.highlight.highlight {
+.leader.highlight,
+.data-row.highlight {
   background: var(--color-brand-purple-alt);
-  color: var(--color-brand-purple);
+  color: var(--color-text-action-hover);
   font-weight: 600;
 }
-.highlight.highlight:hover {
+.leader.highlight:hover,
+.data-row.highlight:hover {
   background: var(--purple-100);
 }
-.highlight.highlight span,
+.leader.highlight span,
+.data-row.highlight span,
 .highlight b {
   color: inherit;
 }
@@ -769,7 +766,7 @@ button.insight:hover {
   flex: none;
 }
 .bars div + div i {
-  background: var(--peer);
+  background: var(--comparison);
 }
 .bars small {
   font-size: 11px;
@@ -876,7 +873,7 @@ footer button {
   font-weight: 500;
 }
 .segments button:hover {
-  color: var(--color-brand-purple);
+  color: var(--color-text-action-hover);
 }
 .segments [aria-pressed='true'] {
   background: var(--color-surface-page);
@@ -999,7 +996,7 @@ footer button {
 }
 .score b {
   display: block;
-  background: var(--peer);
+  background: var(--comparison);
   height: 6px;
 }
 .highlight .score b {
@@ -1014,6 +1011,7 @@ footer button {
   margin-left: auto;
 }
 .badge {
+  font-family: var(--font-family-inter);
   padding: 2px 8px;
   vertical-align: middle;
 }
@@ -1175,7 +1173,7 @@ dialog::backdrop {
   border-radius: var(--radius-sm);
 }
 .compare-detail button:hover {
-  color: var(--color-brand-purple);
+  color: var(--color-text-action-hover);
 }
 
 .baseline-table {
@@ -1250,7 +1248,7 @@ dialog::backdrop {
 .timeline button:hover,
 .timeline button:focus-visible {
   z-index: 1;
-  background: var(--color-brand-purple);
+  background: var(--color-text-action-hover);
 }
 .calls details {
   border-top: 1px solid var(--color-surface-default);
@@ -1577,9 +1575,6 @@ dialog::backdrop {
     margin: 2px 0 0 6px;
     gap: 0;
     padding: 2px 5px;
-  }
-  .delta:hover {
-    box-shadow: 0 0 0 2px currentColor;
   }
   .delta svg {
     width: 12px;
