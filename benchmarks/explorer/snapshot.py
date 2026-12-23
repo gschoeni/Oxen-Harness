@@ -1,0 +1,272 @@
+"""Rebuild the offline benchmark snapshot from local Harbor jobs and pinned public inputs."""
+
+import argparse
+import csv
+import json
+import re
+from collections import Counter
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+MODEL = "deepseek-ai/DeepSeek-V4.1-Flash"
+SUITES = ("deep-swe", "terminal-bench-2.1")
+TOOLS = {
+    "run_shell",
+    "read_file",
+    "edit_file",
+    "write_file",
+    "find_files",
+    "search_files",
+    "kill_task",
+    "task_output",
+}
+# Only these reviewed pilot filenames can cross from a private trace to the web app.
+FILES = {
+    "CHANGELOG.md",
+    "docs/api.md",
+    "docs/api.rst",
+    "docs/async.md",
+    "docs/quickstart.md",
+    "docs/quickstart.rst",
+    "httpx/__init__.py",
+    "httpx/_decoders.py",
+    "httpx/_exceptions.py",
+    "httpx/_json_stream.py",
+    "httpx/_jsonstream.py",
+    "httpx/_models.py",
+    "pyproject.toml",
+    "regex.txt",
+    "run.py",
+    "summary.csv",
+    "test_run.py",
+    "merge_users.py",
+    "tests/models/test_json_stream.py",
+    "tests/models/test_json_streaming.py",
+    "tests/models/test_responses.py",
+    "tests/test_api.py",
+    "tests/test_convert.py",
+    "tomlkit/__init__.py",
+    "tomlkit/_types.py",
+    "tomlkit/api.py",
+    "tomlkit/container.py",
+    "tomlkit/convert.py",
+    "tomlkit/exceptions.py",
+    "tomlkit/items.py",
+    "tomlkit/toml_document.py",
+}
+COMMANDS = {
+    "python",
+    "python3",
+    "git",
+    "cat",
+    "ls",
+    "grep",
+    "sed",
+    "awk",
+    "ruff",
+    "find",
+    "head",
+    "tail",
+    "wc",
+    "pip",
+    "timeout",
+    "which",
+    "pwd",
+    "rm",
+    "echo",
+    "perl",
+    "diff",
+}
+
+
+def target(tool, args):
+    if tool == "run_shell":
+        command = str(args.get("command", ""))
+        if re.search(r"\bpytest\b", command.splitlines()[0] if command else ""):
+            return "pytest"
+        match = re.match(r"(?:cd /app\s*&&\s*)?([\w-]+)(?:\s+([\w-]+))?", command)
+        if match and match[1] in COMMANDS:
+            if match[1] == "git" and match[2] in {
+                "status",
+                "diff",
+                "add",
+                "log",
+                "commit",
+                "checkout",
+                "branch",
+            }:
+                return f"git {match[2]}"
+            return match[1]
+        return "Shell command"
+    path = str(args.get("path", "")).removeprefix("/app/")
+    return path if path in FILES else ""
+
+
+def result_label(text):
+    if text is None:
+        return "No result"
+    if text.startswith("tool error"):
+        for key, reason in [
+            ("missing field `contents`", "Missing contents"),
+            ("before editing", "Read required"),
+            ("matches", "Ambiguous edit"),
+            ("changed on disk", "File changed"),
+            ("invalid arguments", "Invalid arguments"),
+        ]:
+            if key in text:
+                return reason
+        return "Tool error"
+    code = re.match(r"exit_code: (-?\d+)", text)
+    return f"Exit {int(code[1])}" if code else "Returned"
+
+
+def activity(steps):
+    rows = []
+    for step in steps:
+        outputs = {
+            o["source_call_id"]: o.get("content")
+            for o in (step.get("observation") or {}).get("results", [])
+        }
+        for call in step.get("tool_calls", []):
+            name = call["function_name"]
+            name = name if name in TOOLS else "other"
+            text = outputs.get(call["tool_call_id"])
+            rows.append(
+                [
+                    int(step["step_id"]),
+                    name,
+                    target(name, call["arguments"]),
+                    result_label(text),
+                    len((text or "").encode()),
+                ]
+            )
+    return rows
+
+
+def read(path):
+    return json.loads(path.read_text())
+
+
+def traces(jobs, ids):
+    out = {}
+    for result in sorted(jobs.glob("*/*/result.json")):
+        details = read(result)
+        key = details["trial_name"]
+        if key not in ids:
+            continue
+        raw = read(result.parent / "agent/trajectory.json")
+        rewards = details["verifier_result"]["rewards"]
+        out[key] = {
+            "steps": activity(raw["steps"]),
+            "rounds": sum(s["source"] == "agent" for s in raw["steps"]),
+            "checks": [
+                rewards.get(k)
+                for k in ("f2p_passed", "f2p_total", "p2p_passed", "p2p_total")
+            ],
+            "interrupted": bool(details.get("exception_info")),
+        }
+    if out.keys() != ids:
+        raise ValueError("Incomplete pilot traces")
+    return out
+
+
+def build(folder):
+    board = read(folder / "board.json")
+    metadata = folder / "board/hlb/data"
+    benches = read(metadata / "benchmarks.json")["benchmarks"]
+    light = read(metadata / "community_light.json")["tasks"]
+    catalog = [
+        {
+            "task": t,
+            "suite": b,
+            "tag": benches[b]["task_strata"][t],
+            "light": t in light[b],
+        }
+        for b in SUITES
+        for t in benches[b]["subsets"]["full"]
+    ]
+    with (ROOT.parent / "harbor/pilot.csv").open() as file:
+        pilot = [r for r in csv.DictReader(file) if r["reward"]]
+    local = {"oxen", "candidate", "wire-probe", "short-prompt"}
+    ids = {r["trial"] for r in pilot if r["harness"] in local}
+    peers = {r["trial"] for r in pilot if r["harness"] not in local}
+    tasks = {r["task"] for r in pilot}
+    names = {r["harness"] for r in pilot}
+    official = board["leaderboard"][MODEL]["stages"]["full"]["efforts"]["low"][
+        "harnesses"
+    ]
+    info = {}
+    for h in board["config"]["ranked_harnesses"]:
+        config = board["config"]["harnesses"][h]
+        row = official[h]
+        info[h] = {
+            "name": "Goose" if h == "goose" else config["display"],
+            "logo": config["logo"],
+            "version": row["versions"][0],
+            "score": row["macro"],
+            "cost": row["cost_per_trial"],
+            "count": row["n_scored"],
+            "passes": row["n_pass"],
+            "calls": row["calls_per_trial"],
+            "tokens": row["tokens_per_trial"],
+            "rank": row["rank"],
+        }
+    # Preserve the original peer selection. For additional harnesses use up to
+    # three most recent scored attempts per task, breaking ties by trial ID.
+    counts = Counter()
+    extra = []
+    links = {}
+    for r in sorted(
+        read(folder / "more.json"),
+        key=lambda r: (r["trial_run"], r["trial"]),
+        reverse=True,
+    ):
+        h = r["board_harness"]
+        task = r["benchmark"] + "/" + r["task"]
+        key = r["trial"]
+        if (
+            h not in info
+            or task not in tasks
+            or r["model"] != MODEL
+            or r["stage"] != "full"
+            or r["outcome"] not in {"pass", "fail"}
+        ):
+            continue
+        if h in names and key not in peers:
+            continue
+        if h not in names:
+            if counts[h, task] >= 3:
+                continue
+            counts[h, task] += 1
+            extra.append(
+                [
+                    h,
+                    key,
+                    task,
+                    int(r["outcome"] == "pass"),
+                    r["tok_input"],
+                    r["tok_cached"],
+                    r["tok_output"],
+                ]
+            )
+        links[key] = [r["trial_run"], r["n_calls"], r["harness_version"]]
+    if not peers.issubset(links):
+        raise ValueError("Missing public pilot trials")
+    return {
+        "date": board["generated_at"][:10],
+        "version": board["version"],
+        "info": info,
+        "catalog": catalog,
+        "extra": extra,
+        "links": links,
+        "traces": traces(folder / "jobs", ids),
+    }
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("folder", type=Path)
+    snapshot = build(parser.parse_args().folder)
+    (ROOT / "src/snapshot.json").write_text(
+        json.dumps(snapshot, separators=(",", ":")) + "\n"
+    )

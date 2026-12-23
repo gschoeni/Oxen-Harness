@@ -15,6 +15,11 @@ Keep raw traces local. Count ungraded attempts separately, average scored
 attempts per task and weight suites equally. Use one rate card to compare
 token consumption and meter usage for actual spend estimates.
 
+The [benchmark explorer](benchmarks/explorer/README.md) runs locally from a
+dated snapshot so inspecting results needs no provider access. Package only
+reviewed categories and counts from private traces. Show public full-suite
+ranks with their statistical ties separately from six-task pilot comparisons.
+
 [DeepSeek's tool protocol](https://api-docs.deepseek.com/guides/thinking_mode/)
 can resume computation across tool calls. Oxen.ai accepted this for V4.1 Flash.
 For this model, return complete blocks only inside the active turn, bound to

@@ -110,6 +110,14 @@ oxen-harness/
 - `benchmarks/harbor/manifest.py` and `test_manifest.py` — versioned Linux release manifest and digest.
 - `benchmarks/harbor/report.py` and `test_report.py` — per-task and per-suite scoring, comparable token costs and coverage.
 - `benchmarks/harbor/pilot.csv` — trial IDs, rewards and token counts for the six-task comparison.
+- `benchmarks/explorer/README.md` — Oxen Bench setup, interpretation and snapshot provenance.
+- `benchmarks/explorer/{index.html,package.json,package-lock.json,tsconfig.json,.gitignore}` — standalone Vite app and toolchain.
+- `benchmarks/explorer/public/{oxen.svg,marks/}` — local icon and harness marks with license.
+- `benchmarks/explorer/{snapshot.py,test_snapshot.py,src/snapshot.json}` — structured trace extraction, privacy checks and offline data.
+- `benchmarks/explorer/src/{stats.ts,stats.test.ts}` — scoring, ranking, distributions and frontier checks.
+- `benchmarks/explorer/src/{main.tsx,ui.tsx,Terrain.tsx,style.css}` — navigation, controls and responsive presentation.
+- `benchmarks/explorer/src/{Charts.tsx,Explore.tsx}` — interactive comparisons, tasks, leaderboard and trace inspection.
+- `benchmarks/explorer/smoke.mjs` — offline Chromium checks of the production build.
 - `plans/harbor-pilot-2026-12-23.md` — pilot results, discarded experiments, limitations and release checks.
 
 ## Loading Guide

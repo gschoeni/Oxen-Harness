@@ -897,6 +897,9 @@ compacting. `--reasoning-effort low` sets effort for the run and its
 summaries. `--trajectory FILE` saves a new ATIF v1.6 trace with prompts,
 tool inputs, results and token totals. Treat it as private. See
 [local Harbor checks](benchmarks/harbor/README.md) for isolated evaluation.
+Explore the pilot, compare harnesses and inspect redacted traces in
+[Oxen Bench](benchmarks/explorer/README.md). From `benchmarks/explorer`,
+run `npm ci && npm run dev` and open the local URL.
 
 ### Measure editing reliability
 

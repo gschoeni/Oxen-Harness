@@ -1,0 +1,121 @@
+import { useEffect, useRef, type ReactNode } from 'react'
+import { ChevronDown, X, ArrowUpRight, ArrowDownRight, Minus } from 'lucide-react'
+import { type Run, snapshot, name } from './stats'
+
+export function Avatar({ id, size = 23 }: { id: string; size?: number }) {
+  const mark = snapshot.info[id]?.logo
+  return (
+    <img
+      alt=""
+      width={size}
+      height={size}
+      className={'avatar ' + (id === 'oxen' ? 'baseline' : '')}
+      src={mark ? `./marks/${mark}` : './oxen.svg'}
+    />
+  )
+}
+export function Identity({ id }: { id: string }) {
+  return (
+    <span className="identity">
+      <Avatar id={id} />
+      {name(id)}
+    </span>
+  )
+}
+
+export function Pick<T extends string>({
+  value,
+  options,
+  onChange,
+  label,
+  icon,
+}: {
+  value: T
+  options: Record<T, string>
+  onChange: (s: T) => void
+  label: string
+  icon?: ReactNode
+}) {
+  return (
+    <label className="pick">
+      {icon}
+      <span>{options[value]}</span>
+      <ChevronDown size={14} />
+      <select aria-label={label} value={value} onChange={(e) => onChange(e.target.value as T)}>
+        {Object.entries<string>(options).map(([id, text]) => (
+          <option value={id} key={id}>
+            {text}
+          </option>
+        ))}
+      </select>
+    </label>
+  )
+}
+export function Delta({
+  value,
+  positive = false,
+  suffix = '%',
+}: {
+  value: number
+  positive?: boolean
+  suffix?: string
+}) {
+  const Icon = value === 0 ? Minus : value > 0 ? ArrowUpRight : ArrowDownRight
+  return (
+    <span className={'delta ' + (!value ? 'equal' : value > 0 === positive ? 'better' : 'worse')}>
+      <Icon size={14} />
+      {Math.abs(value).toFixed(1)}
+      {suffix}
+    </span>
+  )
+}
+export function Status({ run }: { run: Run }) {
+  return (
+    <span className={'status ' + (run.score ? 'pass' : 'fail')}>
+      <i />
+      {run.score ? 'Passed' : 'Failed'}
+    </span>
+  )
+}
+export function Dialog({
+  title,
+  children,
+  close,
+  wide = false,
+}: {
+  title: string
+  children: ReactNode
+  close: () => void
+  wide?: boolean
+}) {
+  const ref = useRef<HTMLDialogElement>(null)
+  useEffect(() => {
+    const el = ref.current!
+    el.showModal()
+    return () => el.close()
+  }, [])
+  return (
+    <dialog
+      ref={ref}
+      aria-label={title}
+      className={wide ? 'wide' : ''}
+      onCancel={(e) => {
+        e.preventDefault()
+        close()
+      }}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) close()
+      }}
+    >
+      <div className="dialog-body">
+        <div className="dialog-head">
+          <h2>{title}</h2>
+          <button className="icon-btn" onClick={close} aria-label="Close">
+            <X />
+          </button>
+        </div>
+        {children}
+      </div>
+    </dialog>
+  )
+}

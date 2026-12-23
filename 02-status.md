@@ -19,6 +19,11 @@ both builds scored 75% with equal suite weights. Reference cost fell from
 $0.1316 to $0.0439 per trial. HTTPX cleanup still failed, and the candidate
 had just one attempt per repository task. No submission was made.
 
+[Oxen Bench](benchmarks/explorer/README.md) now compares the pilot with
+25 public harnesses on the same tasks. It includes the task catalog, 48
+local trace summaries, public trace links, cost and token distributions,
+and a separate full-suite leaderboard snapshot.
+
 ## Empty Gemini replies — 2026-12-22
 
 An empty answer or a recoverable Gemini generation failure now gets one
