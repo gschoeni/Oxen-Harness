@@ -1407,11 +1407,6 @@ mod tests {
         assert!(!l.handle_fleet_key(&key(KeyCode::Down)));
     }
 
-    /// Esc is staged like Claude Code's: watching an agent, it steps back to
-    /// the main chat (keeping the draft for that agent); from the main chat
-    /// it cancels the turn as always. An inline queue edit keeps Esc for
-    /// itself.
-
     #[test]
     fn down_returns_to_the_draft_after_moving_through_a_recalled_prompt() {
         let mut l = live(80, 24);
@@ -1478,6 +1473,10 @@ mod tests {
         assert_eq!(l.composer.line_col(), (1, 2));
     }
 
+    /// Esc is staged like Claude Code's: watching an agent, it steps back to
+    /// the main chat (keeping the draft for that agent); from the main chat
+    /// it cancels the turn as always. An inline queue edit keeps Esc for
+    /// itself.
     #[test]
     fn escape_returns_to_main_chat_before_it_cancels_the_turn() {
         use crate::fleet_ui::{FleetHub, FleetState};
