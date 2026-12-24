@@ -7,6 +7,13 @@
 
 ## Harness Leaderboard preparation — 2026-12-23
 
+The [Oxen Bench runbook](benchmarks/README.md) covers the local CLI,
+pinned inputs, metered runner and static results build. A three-attempt
+evaluation started across 78 Terminal-Bench and 108 DeepSWE tasks
+(558 planned trials). Results tracks grades and compares the same tasks
+against 25 public peers. Nine exclusions remain visible. No public entry
+or final score is implied.
+
 The [local Harbor runner](benchmarks/harbor/README.md) uses the unattended
 coding profile, explicit endpoint limits and an opt-in ATIF trace. A local
 manifest fixture passed schema and launch checks. Public CLI 0.0.16 lacks
@@ -27,8 +34,9 @@ including the one on the latest build. These diagnostics are excluded from
 the matched comparison.
 
 [The fresh run](plans/harbor-pilot-2026-12-23.md#fresh-run-after-the-fixes)
-passed 17/18 trials, including 2/3 on HTTPX. Oxen moved from 19th to 7th of
-26 on the matched tasks. The suite mean rose to 91.7% and reference cost
+passed 17/18 trials, including 2/3 on HTTPX. The historical peer CSV put Oxen 7th.
+With the complete 450 public trials Oxen moved from 19th to 8th of 26
+on the matched tasks. The suite mean rose to 91.7% and reference cost
 rose to $0.0526 per trial. No submission was made.
 
 [Oxen Bench](benchmarks/explorer/README.md) compares either run with

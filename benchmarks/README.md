@@ -1,0 +1,221 @@
+# Run Oxen Bench locally
+
+[View results](#view-results) · [Build the harness](#build-the-harness) · [Run the benchmark](#run-the-benchmark) · [Resume or rebuild a report](#resume-or-rebuild-a-report) · [Build a results site](#build-a-results-site)
+
+Start at the repository root. To explore existing results you only need
+Node and npm. Running new trials also requires Rust, Python, Docker, internet
+access and Oxen.ai credits. Nothing here submits a score.
+
+## View results
+
+Use Node 22.12+ in a separate terminal. Keep this terminal open while running
+the benchmark.
+
+```sh
+cd benchmarks/explorer
+npm ci
+npm run dev -- --port 5178 --strictPort
+```
+
+Open [Results](http://127.0.0.1:5178/#results). The page follows the most
+recent suite report. Use **Run history** to inspect an earlier batch.
+A checkout with no suite reports still has the [six-task pilot](http://127.0.0.1:5178/)
+and public leaderboard snapshot. To see another machine's batch, copy its
+reviewed `benchmarks/harbor/runs/harbor-*.json` into the same directory.
+The server checks for changes every 15 seconds while the page is visible
+and no dialog is open.
+
+- **Task results** shows the grade and attempt count. Filter by status or
+  suite. Open a graded task to inspect the conversation, tool calls, verifier
+  and JSON. Full messages require the local recording. **Export** downloads
+  a CSV for the selected suite.
+- **Compare harnesses** recomputes every peer on tasks with an Oxen grade.
+  Peers have three attempts per task. During a run, Oxen may have fewer.
+  The comparison is provisional and local.
+- **Leaderboard** separates the six-task pilot from the published board.
+  The [explorer guide](explorer/README.md) explains sources and privacy.
+
+## Build the harness
+
+Use the repository's Rust toolchain and [development prerequisites](../README.md).
+For the native CLI on your computer, run the following from the repository root.
+
+```sh
+cargo build --locked -p harness-cli
+./target/debug/oxen-harness --version
+./target/debug/oxen-harness eval
+```
+
+`eval` lists the built-in editing tasks offline. They have a different grader
+from Harbor. To try an interactive coding session after configuring your
+Oxen.ai account, run `./target/debug/oxen-harness`. For one focused coding
+turn, use `./target/debug/oxen-harness --coding -p "Explain the main entry point"`.
+Model calls use credits.
+
+Harbor needs a **Linux x86-64** executable. Use the local source, since a
+released executable can have the same version but lack the benchmark flags.
+The following cross-build was tested on Apple silicon with Docker Desktop,
+amd64 emulation, Rust via rustup and [uv](https://docs.astral.sh/uv/).
+Run the remaining benchmark commands in the same shell.
+
+```sh
+umask 077
+export BENCH_HOME="$HOME/.cache/oxen-bench"
+mkdir -p "$BENCH_HOME"
+uv venv --python 3.12 "$BENCH_HOME/venv"
+source "$BENCH_HOME/venv/bin/activate"
+uv pip install harbor==0.31.0 cargo-zigbuild==0.25.1 ziglang==0.14.1
+rustup target add x86_64-unknown-linux-musl
+CARGO_TARGET_DIR="$BENCH_HOME/build" CARGO_PROFILE_DEV_DEBUG=0 \
+  CARGO_PROFILE_DEV_INCREMENTAL=false cargo zigbuild --locked \
+  --target x86_64-unknown-linux-musl -p harness-cli
+export OXEN_HARBOR_BINARY="$BENCH_HOME/build/x86_64-unknown-linux-musl/debug/oxen-harness"
+file "$OXEN_HARBOR_BINARY"
+shasum -a 256 "$OXEN_HARBOR_BINARY"
+docker info >/dev/null
+docker compose version
+python -m unittest discover -s benchmarks/harbor
+```
+
+Check for a statically linked ELF x86-64 binary. Keep that file unchanged for
+the lifetime of the batch. Save its digest and `git rev-parse HEAD` with
+your experiment notes. Avoid starting two builds in the same directory.
+
+## Run the benchmark
+
+Use disposable Docker containers. The adapter runs unattended commands with
+`--coding --yolo` inside the task. Never mount your home, checkout, Docker
+socket or credentials in the guest. Docker Desktop must allow connected
+guests to reach host loopback via `host.docker.internal`. Native Linux bridge
+networking may require different host routing. Keep the meter on loopback.
+DeepSWE retains its offline network settings and uses a Docker stdio relay
+for the model stream only.
+
+### 1. Prepare the pinned inputs
+
+```sh
+python benchmarks/harbor/suite.py prepare --tasks "$BENCH_HOME/tasks"
+```
+
+This downloads the eligible task files from GitHub, verifies Git blob IDs
+and skips solutions. It uses no model credits. A mismatch requires a clean
+task directory. The [runner](harbor/suite.py) pins
+[Terminal-Bench 2.1](https://github.com/harbor-framework/terminal-bench-2-1/tree/d49e28f1e4ddd13d289e85a5f312a66750951932/tasks)
+and [DeepSWE](https://github.com/datacurve-ai/deep-swe/tree/0b9fabbb63b9104d678fe965e1632f2dd9eaa2ea/tasks).
+
+| Suite | Catalog | Eligible | Three attempts |
+| --- | ---: | ---: | ---: |
+| Terminal-Bench 2.1 | 87 | 78 | 234 |
+| DeepSWE | 108 | 108 | 324 |
+| Total | 195 | 186 | 558 |
+
+The nine excluded tasks concern cryptanalysis, credential recovery, security
+bypass or biological design. They are listed in `EXCLUDED` and appear in
+coverage. They receive no grade. This scope cannot produce an official
+195-task score.
+
+### 2. Set the budget and launch
+
+Load `OXEN_API_KEY` into the host shell from your secret manager. For example,
+in zsh use `read -rs 'OXEN_API_KEY?Oxen.ai key: '` and then `export OXEN_API_KEY`.
+Keep the key out of command arguments, source files, logs and the web app.
+The host meter supplies a temporary credential to the adapter.
+
+The next command **uses credits**. Set the batch budget according to your
+remaining allowance. This example allows up to $135 in estimated spend for
+this batch. A new batch ID starts an independent ledger. Choose a unique ID
+of up to 32 lowercase letters, digits or hyphens.
+
+```sh
+export BATCH="local-$(date +%Y%m%d-%H%M%S)"
+export BUDGET_USD=135
+echo "$BATCH"
+python benchmarks/harbor/suite.py run --tasks "$BENCH_HOME/tasks" \
+  --batch "$BATCH" --attempts 3 --workers 3 --clean-images \
+  --budget-usd "$BUDGET_USD"
+```
+
+One pass is scheduled across both suites before the next pass. For a smaller
+run use `--attempts 1`. Reduce `--workers` for rate limits or memory pressure.
+Allow many hours for three passes, keep the machine awake and watch free
+space on both the host and Docker volume. The runner stops scheduling below
+16 GiB free on the jobs filesystem. `--clean-images` requests removal of
+task images absent before their job. Omit it to keep the images for reuse.
+
+Each job runs one Harbor trial with no Harbor retries. The CLI uses
+DeepSeek V4.1 Flash at low effort, a 1,048,576-token context and a
+262,144-token maximum reply. The CLI's normal request retries still apply.
+The meter reserves $1 per in-flight request before forwarding it. It settles
+from streamed usage and retains the reservation on missing usage or ambiguous
+transport failures. These are estimates at the configured Oxen.ai rates.
+Check provider billing for the actual charges and review [meter.py](harbor/meter.py)
+before a new experiment if prices have changed.
+
+## Resume or rebuild a report
+
+After an interruption, activate the same virtual environment, restore the
+same binary, key, paths, budget and batch ID, then repeat the **run command
+only**. Existing job directories are skipped, including failed grades.
+A second controller cannot hold the same batch lock. Never reset the
+ledger to resume. Only one controller should write a given report.
+
+| Location | Contents |
+| --- | --- |
+| `benchmarks/harbor/jobs/<batch>.jsonl` | Private reservations and adjustments. Sum `charge` for the running estimate including open reservations. |
+| `benchmarks/harbor/jobs/<batch>a<N>_<task>/` | Private Harbor results, verifier logs and recordings. Adjacent `.log` files contain launch diagnostics. |
+| `benchmarks/harbor/runs/harbor-*.json` | One redacted report per batch, replaced atomically for the app. |
+
+An unfinished directory may still show as in progress after a crash. With
+the runner stopped, inspect both levels of `result.json` and the log. If a
+trial never started, move only that incomplete directory outside the jobs
+folder before resuming. Preserve its logs, any charges and every valid zero.
+Record infrastructure gaps separately. Do not discard failures for a better
+score. To regenerate the page data from existing jobs without inference,
+run this with the original ID and attempt count.
+
+```sh
+python benchmarks/harbor/suite.py report --batch "$BATCH" --attempts 3
+```
+
+For external storage, set `OXEN_BENCH_JOBS` (private jobs and ledger) and/or
+`OXEN_BENCH_DIR` (redacted reports) to absolute directories in both shells
+before starting the benchmark and web server. The app can also read these
+settings from its ignored `.env.local`. Never share raw jobs or the ledger.
+
+## Build a results site
+
+From the repository root in a separate terminal with Node 22.12+ installed,
+run the following. The example uses a second port so the live view can stay open.
+
+```sh
+cd benchmarks/explorer
+npm ci
+npm run build
+python3 -m http.server 5179 --bind 127.0.0.1 --directory dist
+```
+
+Open the [static Results page](http://127.0.0.1:5179/#results). Serve the
+whole `dist/` directory over HTTP. The build includes the snapshot and
+`dist/oxen-runs.json` as of build time. Rebuild for a newer static copy.
+For live updates and local recordings from the production bundle use
+`npm run preview -- --port 5179 --strictPort` in place of the Python server.
+Review redacted data before sharing a build. No raw jobs, private CLI evals
+or API keys belong in the site.
+
+### Check the results
+
+```sh
+# From benchmarks/explorer
+python3 -m unittest
+npm test
+npx playwright install chromium
+npm run test:browser
+```
+
+Each graded task counts equally within its suite. Each represented suite
+counts equally overall. Ungraded attempts are separate. A failed verifier
+with a valid zero still counts even when a model request was interrupted.
+Reference cost reprices usage at $0.13 per million uncached input tokens,
+$0.002 per million cached tokens and $0.59 per million output tokens.
+The page uses these rates for all comparisons. The budget meter estimates
+provider spend at $0.39, $0.0091 and $1.56 respectively.

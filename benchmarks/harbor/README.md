@@ -1,12 +1,20 @@
 # Local Harness Leaderboard checks
 
+**Start with the [Oxen Bench runbook](../README.md)** to build the Linux CLI,
+prepare the eligible tasks, run a metered suite with `suite.py` and view live
+results. The suite runner provides its own host meter and offline relay.
+The instructions below cover individual pilot jobs with a custom meter and
+the historical CSV comparison.
+
 This directory supports two independent paths. Harbor runs a local Linux build
 against real task verifiers. The manifest generator stages files for a future
 [Harness Leaderboard](https://huggingface.co/spaces/harness-hub/harness-leaderboard)
 review. Neither path uploads results or opens a pull request.
 
 See the [six-task pilot](../../plans/harbor-pilot-2026-12-23.md) for the
-matched comparison and its limitations. Recompute it offline from the
+matched comparison and its limitations. The historical CSV uses 437 public
+trials. The explorer uses all 450 scored public attempts on the pilot from
+the official release. Recompute the historical table offline from the
 repository root with
 `python3 benchmarks/harbor/report.py benchmarks/harbor/{pilot,repeat}.csv`.
 The `candidate` rows are the previous run. The `repeat` rows are three

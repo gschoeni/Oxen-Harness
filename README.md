@@ -902,12 +902,18 @@ compacting. `--reasoning-effort low` sets effort for the run and its
 summaries. `--trajectory FILE` saves a new ATIF v1.6 trace with prompts,
 tool inputs, results and token totals. Treat it as private. See
 [local Harbor checks](benchmarks/harbor/README.md) for isolated evaluation.
-Explore the pilot, compare harnesses and inspect redacted traces in
-[Oxen Bench](benchmarks/explorer/README.md). From `benchmarks/explorer`,
-run `npm ci && npm run dev` and open the local URL.
-**Run history** refreshes automatically as local evaluations finish or
-new Harbor reports arrive in your checkout. The [pilot runner](benchmarks/harbor/README.md)
-generates portable, redacted reports. Raw recordings stay private.
+
+### Run the Harness Leaderboard tasks locally
+
+Follow the [Oxen Bench runbook](benchmarks/README.md) to build the CLI,
+prepare the pinned tasks, launch a budgeted evaluation and resume it.
+To explore existing results without model calls, run
+`cd benchmarks/explorer && npm ci && npm run dev -- --port 5178`
+and open [Results](http://127.0.0.1:5178/#results). Select a task to see
+traces or **Compare harnesses** to see scores on the same graded tasks.
+The page refreshes as grades arrive. You can also
+[build a static copy](benchmarks/README.md#build-a-results-site)
+with redacted reports and keep raw recordings private.
 
 ### Measure editing reliability
 

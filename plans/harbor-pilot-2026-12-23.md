@@ -1,5 +1,11 @@
 # Oxen Harness pilot · December 23, 2026
 
+**Source correction.** The original table below uses the 437 peer trials
+visible in the trajectory search. The [updated explorer](../benchmarks/explorer/README.md#snapshot-provenance)
+uses the release's 450 scored attempts, including reused trials. With that
+complete peer set the repeat places **8th of 26** on six tasks. Oxen's 17/18
+and 91.7% are unchanged. The following ranks document the historical CSV.
+
 ## Fresh run after the fixes
 
 **Oxen passed 17 of 18 trials and placed 7th of 26 locally.** The score

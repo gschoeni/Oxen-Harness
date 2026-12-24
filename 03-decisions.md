@@ -7,6 +7,14 @@
 
 ## Benchmark isolation and comparability — 2026-12-23
 
+Use the [release trials](benchmarks/explorer/README.md#snapshot-provenance)
+for public comparisons. The trajectory index missed 13 of 450 pilot attempts.
+Validate coverage and totals before publishing a snapshot. Compare suite
+batches only on the intersection of graded tasks and keep the public board
+separate. Use a stable ID for each evolving suite report. The host ledger
+reserves the worst-case request cost before forwarding, so simultaneous
+workers and process restarts share one budget. Keep raw jobs off the site.
+
 Keep the offline pilot as a fallback. Use one redacted report per group
 of Harbor trial IDs so rerunning the reporter or combining checkouts
 doesn't duplicate scores. Reports can travel with the experiment in Git.
