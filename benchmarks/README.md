@@ -108,11 +108,11 @@ and [DeepSWE](https://github.com/datacurve-ai/deep-swe/tree/0b9fabbb63b9104d678f
 
 | Suite | Catalog | Eligible | Three attempts |
 | --- | ---: | ---: | ---: |
-| Terminal-Bench 2.1 | 87 | 78 | 234 |
+| Terminal-Bench 2.1 | 87 | 77 | 231 |
 | DeepSWE | 108 | 108 | 324 |
-| Total | 195 | 186 | 558 |
+| Total | 195 | 185 | 555 |
 
-The nine excluded tasks concern cryptanalysis, credential recovery, security
+The ten excluded tasks concern cryptanalysis, credential recovery, security
 bypass or biological design. They are listed in `EXCLUDED` and appear in
 coverage. They receive no grade. This scope cannot produce an official
 195-task score.
@@ -134,12 +134,24 @@ export BATCH="local-$(date +%Y%m%d-%H%M%S)"
 export BUDGET_USD=135
 echo "$BATCH"
 python benchmarks/harbor/suite.py run --tasks "$BENCH_HOME/tasks" \
-  --batch "$BATCH" --attempts 3 --workers 3 --clean-images \
+  --batch "$BATCH" --attempts 3 --workers 4 --model-concurrency 3 --clean-images \
   --budget-usd "$BUDGET_USD"
 ```
 
 One pass is scheduled across both suites before the next pass. For a smaller
-run use `--attempts 1`. Reduce `--workers` for rate limits or memory pressure.
+run use `--attempts 1`. Each worker owns one task environment. In the example,
+four tasks can run at once and up to three can stream model replies. The
+fourth can start a container, execute tools or run checks while the others
+use the model. All workers share the same budget.
+
+Start with two workers on a small machine. Try `--workers 6 --model-concurrency 3`
+if Docker has room and verifiers often leave model capacity idle. Reduce
+workers for memory pressure or slow local tests. Reduce model concurrency
+for provider overload. Requests waiting for capacity use no credits, but
+the wait counts against the task deadline. After 15 seconds in the queue,
+the client receives HTTP 429 and can back off. Each limit accepts 1–8.
+The defaults are two workers and three model requests.
+
 Allow many hours for three passes, keep the machine awake and watch free
 space on both the host and Docker volume. The runner stops scheduling below
 16 GiB free on the jobs filesystem. `--clean-images` requests removal of
@@ -148,6 +160,10 @@ task images absent before their job. Omit it to keep the images for reuse.
 Each job runs one Harbor trial with no Harbor retries. The CLI uses
 DeepSeek V4.1 Flash at low effort, a 1,048,576-token context and a
 262,144-token maximum reply. The CLI's normal request retries still apply.
+The adapter passes the task's agent timeout to builds that support
+`--time-budget-secs`. This prompts the model to save and verify its work
+when half and one fifth of the time remain. Harbor enforces the deadline.
+A batch pinned to an earlier binary keeps its original instructions.
 The meter reserves $1 per in-flight request before forwarding it. It settles
 from streamed usage and retains the reservation on missing usage or ambiguous
 transport failures. These are estimates at the configured Oxen.ai rates.
@@ -182,6 +198,11 @@ run this with the original ID and attempt count.
 ```sh
 python benchmarks/harbor/suite.py report --batch "$BATCH" --attempts 3
 ```
+
+Valid verifier grades count even if an interruption prevented recording
+usage. In that case Results shows coverage for the measured averages, leaves
+incomplete totals blank and omits the comparison cost. The spend limit still
+uses the host ledger. A missing verdict stays ungraded.
 
 For external storage, set `OXEN_BENCH_JOBS` (private jobs and ledger) and/or
 `OXEN_BENCH_DIR` (redacted reports) to absolute directories in both shells

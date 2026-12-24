@@ -1,8 +1,12 @@
+import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
-from meter import Ledger, estimate, valid_request
+import httpx
+from meter import MODEL, Ledger, estimate, serve, valid_request
 
 
 class MeterTests(unittest.TestCase):
@@ -75,4 +79,54 @@ class MeterTests(unittest.TestCase):
                 ledger.finish("a", code, 0)
                 self.assertIn(str(code), ledger.stop_reason)
                 self.assertFalse(ledger.reserve("b"))
+                self.assertEqual(ledger.spent, 0)
+
+    def test_parallel_streams_share_a_limit_before_reserving_money(self):
+        ready = threading.Barrier(3, timeout=5)
+        release = threading.Event()
+
+        def respond(request):
+            if not release.is_set():
+                ready.wait()
+                if not release.wait(timeout=5):
+                    raise AssertionError("streams did not finish")
+            return httpx.Response(529)
+
+        with (
+            TemporaryDirectory() as tmp,
+            httpx.Client(trust_env=False, timeout=5) as guest,
+            patch.dict("os.environ", {"OXEN_API_KEY": "fake"}),
+            patch(
+                "meter.httpx.Client",
+                return_value=httpx.Client(transport=httpx.MockTransport(respond)),
+            ),
+        ):
+            ledger = Ledger(Path(tmp) / "ledger.jsonl", 3)
+            with (
+                serve(ledger, model_concurrency=2, queue_timeout=0) as (port, token),
+                ThreadPoolExecutor(max_workers=2) as pool,
+            ):
+
+                def request():
+                    return guest.post(
+                        f"http://127.0.0.1:{port}/job/v1/chat/completions",
+                        json={
+                            "model": MODEL,
+                            "stream": True,
+                            "reasoning_effort": "low",
+                            "max_tokens": 10,
+                        },
+                        headers={"Authorization": "Bearer " + token},
+                    ).status_code
+
+                first = [pool.submit(request) for _ in range(2)]
+                try:
+                    ready.wait()
+                    self.assertEqual(request(), 429)
+                    self.assertEqual(ledger.spent, 2)
+                    self.assertEqual(len(ledger.path.read_text().splitlines()), 2)
+                finally:
+                    release.set()
+                self.assertEqual([job.result() for job in first], [529, 529])
+                self.assertEqual(request(), 529)
                 self.assertEqual(ledger.spent, 0)

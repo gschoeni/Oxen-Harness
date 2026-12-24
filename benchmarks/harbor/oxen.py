@@ -53,12 +53,19 @@ class Oxen(BaseAgent):
     async def setup(self, environment: BaseEnvironment) -> None:
         binary = Path(os.environ["OXEN_HARBOR_BINARY"]).resolve(strict=True)
         await environment.upload_file(binary, BINARY)
-        result = await environment.exec(f"chmod 755 {BINARY} && {BINARY} --version")
+        # Resuming a pinned build must still work with an older CLI.
+        probe = f"chmod 755 {BINARY} && {BINARY} --version"
+        budget = os.environ.get("OXEN_HARBOR_TIME_BUDGET_SECS")
+        if budget:
+            probe += f" && {BINARY} --help"
+        result = await environment.exec(probe)
         if result.return_code:
             raise RuntimeError(
                 f"Cannot run {binary} in the task environment (exit {result.return_code})"
             )
-        self._version = result.stdout.strip().removeprefix("oxen-harness ")
+        version, _, help_text = result.stdout.partition("\n")
+        self._version = version.strip().removeprefix("oxen-harness ")
+        self._time_budget = budget if "--time-budget-secs" in help_text else None
 
     async def run(
         self,
@@ -91,6 +98,8 @@ class Oxen(BaseAgent):
             "--trajectory",
             TRACE,
         ]
+        if budget := getattr(self, "_time_budget", None):
+            args.extend(["--time-budget-secs", budget])
         for flag in ("context-window", "max-output-tokens", "reasoning-effort"):
             value = os.environ.get("OXEN_HARBOR_" + flag.upper().replace("-", "_"))
             if value:

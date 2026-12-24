@@ -262,9 +262,8 @@ def run_one(args, attempt, task, port, token):
     name = job_name(args.batch, attempt, task)
     offline = catalog()[task] == "deep-swe"
     folder = (args.tasks / task).resolve()
-    image = tomllib.loads((folder / "task.toml").read_text())["environment"][
-        "docker_image"
-    ]
+    config = tomllib.loads((folder / "task.toml").read_text())
+    image = config["environment"]["docker_image"]
     cleanup = (
         args.clean_images
         and subprocess.run(
@@ -275,6 +274,10 @@ def run_one(args, attempt, task, port, token):
     env = os.environ.copy()
     env.pop("OXEN_API_KEY", None)
     env.pop("DOCKER_DEFAULT_PLATFORM", None)
+    env.pop("OXEN_HARBOR_TIME_BUDGET_SECS", None)
+    timeout = int(config.get("agent", {}).get("timeout_sec", 0))
+    if timeout > 0:
+        env["OXEN_HARBOR_TIME_BUDGET_SECS"] = str(timeout)
     if not offline:
         env["DOCKER_DEFAULT_PLATFORM"] = "linux/amd64"
     host = "127.0.0.1" if offline else "host.docker.internal"
@@ -382,7 +385,7 @@ def execute(args):
                 raise ValueError(f"Prepare the task directory first. Missing {task}")
         ledger = Ledger(jobs / (args.batch + ".jsonl"), args.budget_usd)
         with (
-            serve(ledger) as (port, token),
+            serve(ledger, model_concurrency=args.model_concurrency) as (port, token),
             futures.ThreadPoolExecutor(max_workers=args.workers) as pool,
         ):
             pending = set()
@@ -437,7 +440,20 @@ def main():
         required=True,
         help="Total estimated spend for this batch including earlier calls",
     )
-    run_parser.add_argument("--workers", type=int, choices=range(1, 9), default=2)
+    run_parser.add_argument(
+        "--workers",
+        type=int,
+        choices=range(1, 9),
+        default=2,
+        help="Number of concurrent task environments (default 2)",
+    )
+    run_parser.add_argument(
+        "--model-concurrency",
+        type=int,
+        choices=range(1, 9),
+        default=3,
+        help="Maximum simultaneous Oxen.ai requests across all workers (default 3)",
+    )
     run_parser.add_argument(
         "--clean-images",
         action="store_true",

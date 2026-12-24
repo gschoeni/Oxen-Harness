@@ -20,6 +20,7 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
                     "OXEN_HARBOR_KEY": "dummy-key",
                     "OXEN_HARBOR_BINARY": str(Path(tmp) / "binary"),
                     "OXEN_HARBOR_REASONING_EFFORT": "low",
+                    "OXEN_HARBOR_TIME_BUDGET_SECS": "900",
                 },
             ),
         ):
@@ -63,6 +64,15 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn(prompt, command)
             self.assertNotIn("dummy-key", command)
             self.assertIn("--coding", command)
+            self.assertNotIn("--time-budget-secs", command)
+            env.exec.return_value.stdout = (
+                "oxen-harness 0.0.16\n  --time-budget-secs <SECONDS>"
+            )
+            await agent.setup(env)
+            self.assertIn("--help", env.exec.call_args.args[0])
+            self.assertEqual(agent.version(), "0.0.16")
+            await agent.run(prompt, env, context)
+            self.assertIn("--time-budget-secs 900", env.exec.call_args.args[0])
             self.assertEqual(
                 (
                     context.n_input_tokens,

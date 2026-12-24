@@ -123,3 +123,37 @@ The binary SHA-256 is
 The first eight jobs used a temporary local launcher with the same settings.
 Concurrency fell from four to three after rate limiting. The batch ledger
 includes these early calls. Use the current report for later coverage.
+
+### Failure review at 74 grades
+
+The first 37 eligible attempts in each suite produced 31 Terminal-Bench
+passes and 29 DeepSWE passes. These 60/74 results are provisional. In
+Oxen Bench, open **Results → Failed** and select an attempt for its
+reviewed verifier note. Each note belongs to one recording. Private logs
+and verifier output stay on the running machine.
+
+| Evidence | Next check |
+| --- | --- |
+| Five DeepSWE runs missed one new check each despite passing all existing checks. Two others missed several. | Exercise the public API from a fresh caller. Check initialization order, defaults, errors and exact serialization after the final edit. |
+| Eleven piped test commands across five of those runs reported exit 0 alongside failure output. | Check the runner's exit code independently. A filter can hide that status. The conflicting signals alone do not establish why the final grade failed. |
+| Four consecutive HTTP 529 responses stopped TOML conversion work. | Replay overload with the longer capacity retry window. |
+| Two timeouts left no requested file. | Save a usable result early. Verify the final path and contents before the external deadline. |
+| The other four misses concerned deployment, a learned graph, extracted addresses and a script requirement. | Check the final deployment from a separate client and compare artifacts against independent examples and the requested format. |
+
+The pinned binary predates these changes. A fresh matched batch is needed
+to measure recovery. The original failures and all metered charges remain.
+
+### Estimating parallel throughput
+
+Those 74 attempts took 14.35 combined hours, including 12.14 in the agent
+and 1.75 in verification. A scheduling replay used each trial's actual
+start order and durations before, during and after agent execution. Each
+free worker started the next task and held one of three model slots for
+the entire agent phase. Estimated elapsed time was 4.89 hours with three
+workers, 4.31 with four and 4.20 with six. Four workers are a reasonable
+first experiment on a host with enough memory.
+
+This replay assumes fixed durations. Real slots are released during tool
+calls, and CPU contention, image pulls and provider limits can change the
+result. Compare actual completed trials per hour, timeout rate and cost
+on the same tasks before increasing parallelism further.

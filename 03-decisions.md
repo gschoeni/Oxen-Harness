@@ -15,6 +15,14 @@ separate. Use a stable ID for each evolving suite report. The host ledger
 reserves the worst-case request cost before forwarding, so simultaneous
 workers and process restarts share one budget. Keep raw jobs off the site.
 
+Keep valid verifier grades even if a timeout prevented token capture.
+Missing usage cannot establish a zero cost. Preserve the full task ID
+when matching Harbor's shortened directory names. For parallel runs, limit
+model streams separately so a busy verifier need not hold a model slot.
+Reserve funds only after admission and settle a rejected request before
+its caller retries. Keep the same binary across attempts and use a new
+batch to measure follow-up fixes.
+
 Keep the offline pilot as a fallback. Use one redacted report per group
 of Harbor trial IDs so rerunning the reporter or combining checkouts
 doesn't duplicate scores. Reports can travel with the experiment in Git.

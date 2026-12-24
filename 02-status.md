@@ -9,10 +9,17 @@
 
 The [Oxen Bench runbook](benchmarks/README.md) covers the local CLI,
 pinned inputs, metered runner and static results build. A three-attempt
-evaluation started across 78 Terminal-Bench and 108 DeepSWE tasks
-(558 planned trials). Results tracks grades and compares the same tasks
-against 25 public peers. Nine exclusions remain visible. No public entry
+evaluation covers 77 Terminal-Bench and 108 DeepSWE tasks
+(555 planned trials). Results tracks grades and compares the same tasks
+against 25 public peers. Ten exclusions remain visible. No public entry
 or final score is implied.
+
+At the [74-grade checkpoint](benchmarks/harbor/README.md#december-23-suite-checkpoint),
+14 failed traces led to longer model overload retries, deadline reminders
+and closer checks of test pipelines and caller-visible behavior. These
+changes apply to future builds. The running comparison keeps the original
+binary and verifiers. Docker worker count and model concurrency can now be
+tuned independently.
 
 The [local Harbor runner](benchmarks/harbor/README.md) uses the unattended
 coding profile, explicit endpoint limits and an opt-in ATIF trace. A local

@@ -94,7 +94,10 @@ class Ledger:
 
 
 @contextmanager
-def serve(ledger: Ledger):
+def serve(ledger: Ledger, *, model_concurrency: int = 3, queue_timeout: float = 15):
+    if model_concurrency < 1:
+        raise ValueError("At least one model request must be allowed")
+    slots = threading.BoundedSemaphore(model_concurrency)
     token = secrets.token_hex(32)
     key = os.environ["OXEN_API_KEY"]
 
@@ -125,9 +128,23 @@ def serve(ledger: Ledger):
             except ValueError:
                 self.send_error(400)
                 return
-            if not ledger.reserve(label):
-                self.send_error(402)
+            # Hold a slot through the final stream event. Waiting for one
+            # must never create a charge or exhaust the shared budget.
+            if not slots.acquire(timeout=queue_timeout):
+                self.send_error(429)
                 return
+            try:
+                error = self.forward(label, data)
+            finally:
+                slots.release()
+            # The caller can retry as soon as it sees a rejection. Settle
+            # the previous reservation before making that retry possible.
+            if error is not None:
+                self.send_error(error)
+
+        def forward(self, label, data) -> int | None:
+            if not ledger.reserve(label):
+                return 402
             status = 502
             usage = None
             sent = False
@@ -140,8 +157,7 @@ def serve(ledger: Ledger):
                 ) as response:
                     status = response.status_code
                     if status != 200:
-                        self.send_error(status)
-                        return
+                        return status
                     self.send_response(200)
                     self.send_header("Content-Type", "text/event-stream")
                     self.end_headers()
@@ -157,15 +173,18 @@ def serve(ledger: Ledger):
                         self.wfile.write((line + "\n").encode())
             except (OSError, httpx.HTTPError):
                 if not sent:
-                    self.send_error(502)
+                    return 502
             finally:
                 ledger.finish(label, status, charge(status, usage))
+            return None
 
     with (
         httpx.Client(timeout=185) as client,
         ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server,
     ):
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread = threading.Thread(
+            target=server.serve_forever, args=(0.05,), daemon=True
+        )
         thread.start()
         try:
             yield server.server_port, token

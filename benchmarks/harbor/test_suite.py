@@ -1,8 +1,11 @@
 import json
 import os
+import threading
 import unittest
+from contextlib import nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import suite
@@ -120,7 +123,6 @@ class SuiteTests(unittest.TestCase):
             suite.planned(self.jobs, "../sample", 1)
 
     def test_launch_isolates_credentials_and_only_uses_relay_for_offline_tasks(self):
-        from types import SimpleNamespace
 
         args = SimpleNamespace(
             tasks=self.jobs / "tasks",
@@ -141,7 +143,9 @@ class SuiteTests(unittest.TestCase):
         ]:
             task = args.tasks / slug
             task.mkdir(parents=True)
-            (task / "task.toml").write_text('[environment]\ndocker_image="test"')
+            (task / "task.toml").write_text(
+                '[environment]\ndocker_image="test"\n[agent]\ntimeout_sec=900.0'
+            )
             name = suite.job_name(args.batch, 1, slug)
             (self.jobs / name).mkdir()
             (self.jobs / name / "result.json").write_text("{}")
@@ -155,6 +159,7 @@ class SuiteTests(unittest.TestCase):
             env = launch.call_args.kwargs["env"]
             self.assertNotIn("OXEN_API_KEY", env)
             self.assertEqual(env["OXEN_HARBOR_KEY"], "temporary")
+            self.assertEqual(env.get("OXEN_HARBOR_TIME_BUDGET_SECS"), "900")
             self.assertEqual(env["OXEN_HARBOR_URL"], f"http://{host}:9191/{name}/v1")
             self.assertEqual(
                 env.get("DOCKER_DEFAULT_PLATFORM"),
@@ -221,3 +226,43 @@ class SuiteTests(unittest.TestCase):
         self.assertEqual(record["rows"][0][2:], [0, None, None, None])
         self.assertTrue(record["traces"][trial["trial_name"]]["interrupted"])
         self.assertNotIn("private", json.dumps(record))
+
+    def test_workers_overlap_even_when_only_one_model_stream_is_allowed(self):
+        tasks = {"alpha": "deep-swe", "beta": "terminal-bench-2.1"}
+        for task in tasks:
+            (self.jobs / task).mkdir()
+            (self.jobs / task / "task.toml").touch()
+        binary = self.jobs / "binary"
+        binary.touch()
+        args = SimpleNamespace(
+            jobs=self.jobs,
+            tasks=self.jobs,
+            batch="sample",
+            attempts=1,
+            workers=2,
+            model_concurrency=1,
+            budget_usd=2,
+        )
+        overlap = threading.Barrier(2, timeout=5)
+
+        def run_one(*_):
+            overlap.wait()
+            return True
+
+        with (
+            patch.dict(
+                os.environ, {"OXEN_API_KEY": "fake", "OXEN_HARBOR_BINARY": str(binary)}
+            ),
+            patch("suite.eligible", return_value=tasks),
+            patch(
+                "suite.shutil.disk_usage",
+                return_value=SimpleNamespace(free=64 * 1024**3),
+            ),
+            patch(
+                "meter.serve", return_value=nullcontext((1234, "temporary"))
+            ) as serve,
+            patch("suite.run_one", side_effect=run_one) as run,
+        ):
+            suite.execute(args)
+        self.assertEqual(serve.call_args.kwargs["model_concurrency"], 1)
+        self.assertCountEqual([c.args[2] for c in run.call_args_list], list(tasks))
