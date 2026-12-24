@@ -68,6 +68,11 @@ impl Live {
 
     /// Flush any open Markdown and stop the spinner at the end of a turn.
     pub(super) fn finish(&mut self) {
+        self.end_attempt();
+        self.keep_unstored();
+    }
+
+    fn end_attempt(&mut self) {
         self.stop_spinner();
         self.flush_thinking();
         self.end_markdown();
@@ -78,7 +83,6 @@ impl Live {
             self.write_region(&format!("{}\n", lines.join("\n")));
             self.request_paint();
         }
-        self.keep_unstored();
     }
 
     pub(super) fn begin_thinking(&mut self) {
@@ -125,6 +129,9 @@ impl Live {
                 | AgentEvent::ToolProgress { .. }
         ) {
             self.sync_screen();
+        }
+        if let (AgentEvent::Retrying { .. }, Some(screen)) = (event, &self.screen) {
+            screen.borrow_mut().writing.start_over();
         }
         let cue = cue_for(&self.ui, event);
         // Tokens arrive at streaming rate and change nothing in the pinned
@@ -258,7 +265,7 @@ impl Live {
             }
             // The next attempt writes the call again from the start, which ends
             // this one as surely as an interrupt would.
-            AgentEvent::Retrying { .. } => return self.finish(),
+            AgentEvent::Retrying { .. } => return self.end_attempt(),
             AgentEvent::Throughput(_) | AgentEvent::Usage { .. } => return,
             _ => {
                 if self.writing.take().is_none() {

@@ -23,6 +23,12 @@ impl Writing {
         *self = Self::default();
     }
 
+    /// The reply was cut off, and the model is about to write it again.
+    pub(crate) fn start_over(&mut self) {
+        self.thinking.clear();
+        self.reply = None;
+    }
+
     pub(crate) fn think(&mut self, text: &str) {
         self.thinking.push_str(text);
     }

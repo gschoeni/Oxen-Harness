@@ -1163,3 +1163,37 @@ fn scrolling_up_says_at_once_how_much_is_below() {
     let rows = rows_text(&screen(&handle, 60, 20, ""));
     assert!(rows.iter().any(|r| r.contains("more")), "{rows:?}");
 }
+
+#[test]
+fn a_retried_reply_starts_over_under_the_question() {
+    let store = std::sync::Arc::new(harness_store::HistoryStore::open_in_memory().unwrap());
+    let session = store.create_session(&Default::default()).unwrap();
+    let (mut live, handle) = capture_live(60, 20);
+    let window = crate::screen::Screen::new(live.ui.clone(), store, &session, "");
+    live.use_screen(std::rc::Rc::new(std::cell::RefCell::new(window)));
+    let paused = Arc::new(AtomicBool::new(false));
+    live.show_asked("what is six times seven");
+    live.begin_turn(&[]);
+    live.on_event(&AgentEvent::Reasoning("a first guess".into()), &paused);
+    live.on_event(&token("The answer is forty"), &paused);
+    let retrying = AgentEvent::Retrying {
+        attempt: 1,
+        max_attempts: 3,
+        delay_ms: 1,
+        error: "cut off".into(),
+        switching_to: None,
+        model: "m".into(),
+        endpoint: "e".into(),
+        status: None,
+        detail: None,
+    };
+    live.on_event(&retrying, &paused);
+    live.on_event(&token("The answer is forty two."), &paused);
+    live.render();
+    let rows = rows_text(&screen(&handle, 60, 20, ""));
+    let shown = |text: &str| rows.iter().filter(|r| r.contains(text)).count();
+    assert_eq!(shown("The answer is forty"), 1, "{rows:?}");
+    assert_eq!(shown("    The answer is forty two."), 1, "{rows:?}");
+    assert_eq!(shown("a first guess"), 0, "{rows:?}");
+    assert_eq!(shown("what is six times seven"), 1, "{rows:?}");
+}
