@@ -137,6 +137,41 @@ fn family_of(command: &str) -> Option<Family> {
     }
 }
 
+/// A filter can exit successfully even when the test process failed.
+/// Keep the real status and point out only explicit test failure markers.
+pub(super) fn piped_test_failure(command: &str, stdout: &str, stderr: &str) -> bool {
+    let Some((producer, rest)) = command.split_once('|') else {
+        return false;
+    };
+    if rest.starts_with('|') {
+        return false;
+    }
+    let runner = producer.rsplit("&&").next().unwrap_or(producer).trim();
+    if !matches!(
+        family_of(runner),
+        Some(Family::CargoTest | Family::Nextest | Family::Pytest | Family::JsTest | Family::Make)
+    ) && !runner.starts_with("go test ")
+        && !runner.starts_with("deno test ")
+    {
+        return false;
+    }
+    stdout.lines().chain(stderr.lines()).any(|raw| {
+        let line = strip_ansi(raw);
+        let line = line.trim();
+        line.starts_with("FAIL ")
+            || line.starts_with("FAIL\t")
+            || line.starts_with("FAILED ")
+            || line.starts_with("--- FAIL:")
+            || line.starts_with("test result: FAILED")
+            || line.split_once(" failed").is_some_and(|(before, _)| {
+                before
+                    .split_whitespace()
+                    .next_back()
+                    .is_some_and(|count| count.parse::<u64>().is_ok_and(|n| n > 0))
+            })
+    })
+}
+
 /// Whether `command` pipes one command into another (`||` is not a pipe).
 fn has_pipe(command: &str) -> bool {
     let bytes = command.as_bytes();

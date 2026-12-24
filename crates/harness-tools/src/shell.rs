@@ -492,7 +492,11 @@ fn finished_output(
     store: Option<&harness_compress::CcrStore>,
 ) -> String {
     let Some(condensed) = minimize::condense(command, stdout, stderr) else {
-        return format_streams(code, stdout, stderr);
+        let mut out = format_streams(code, stdout, stderr);
+        if code == Some(0) && minimize::piped_test_failure(command, stdout, stderr) {
+            out.push_str("\n[Test output indicates failures. The pipeline may report only the last command’s status. Check the test runner’s exit code directly.]");
+        }
+        return out;
     };
     // Without a store the dropped lines aren't kept. Re-running to see them
     // isn't suggested: a push or an install isn't safe to repeat.
@@ -717,6 +721,40 @@ mod tests {
             .await
             .unwrap();
         assert!(out.contains("hi"), "{out}");
+    }
+
+    #[test]
+    fn piped_test_failure_warns_without_changing_the_shell_status() {
+        let hint = "pipeline";
+        for (cmd, out, err) in [
+            (
+                "pytest -q 2>&1 | tail",
+                "===== 1 failed, 12 passed =====",
+                "",
+            ),
+            ("go test ./... | tail", "", "--- FAIL: TestScope (0.1s)"),
+            ("cd src && npm test | tee log", "FAIL test/foo.ts", ""),
+        ] {
+            let result = finished_output(cmd, Some(0), out, err, None);
+            assert!(result.starts_with(&format_streams(Some(0), out, err)));
+            assert!(result.contains(hint), "{result}");
+        }
+        for (cmd, code, out) in [
+            (
+                "cargo test | tail",
+                0,
+                "test result: ok. 10 passed; 0 failed",
+            ),
+            ("pytest || true", 0, "1 failed"),
+            ("pytest | tail", 1, "1 failed"),
+            ("echo FAILED | cat", 0, "FAILED"),
+            ("cat output | grep FAIL", 0, "FAIL test/foo.ts"),
+        ] {
+            assert_eq!(
+                finished_output(cmd, Some(code), out, "", None),
+                format_streams(Some(code), out, "")
+            );
+        }
     }
 
     #[tokio::test]
