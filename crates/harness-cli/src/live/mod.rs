@@ -290,6 +290,7 @@ struct Live {
     /// The running command whose output streams into the pinned card (see
     /// [`card`]); `None` between commands.
     tool_card: Option<card::ToolCard>,
+    writing: Option<card::WritingCall>,
     /// The last few sealed tool results, newest last, for Ctrl+O.
     results: std::collections::VecDeque<card::KeptResult>,
     /// What the region's last write was, so the renderer can keep exactly one
@@ -369,6 +370,7 @@ impl Live {
             turn_started: None,
             title: None,
             tool_card: None,
+            writing: None,
             results: std::collections::VecDeque::new(),
             last_write: events::LastWrite::Blank,
             notice: None,
@@ -483,9 +485,11 @@ impl Live {
     /// The fleet block for the pinned area (empty when no fleet is running).
     /// The pinned rows of the running command's output card.
     fn tool_card_lines(&self) -> Vec<String> {
-        match &self.tool_card {
-            Some(card) => card.lines(&self.ui, self.cols as usize),
-            None => Vec::new(),
+        let cols = self.cols as usize;
+        match (&self.tool_card, &self.writing) {
+            (Some(card), _) => card.lines(&self.ui, cols),
+            (None, Some(writing)) => writing.lines(&self.ui, cols),
+            (None, None) => Vec::new(),
         }
     }
 

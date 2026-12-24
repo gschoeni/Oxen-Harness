@@ -52,6 +52,7 @@ impl Live {
         self.sync_queue(items);
         self.md = None;
         self.thinking = Default::default();
+        self.writing = None;
         self.write_region("\n");
         self.last_write = LastWrite::Blank;
         // Carve the region before the spinner claims its rows in it.
@@ -65,6 +66,13 @@ impl Live {
         self.stop_spinner();
         self.flush_thinking();
         self.end_markdown();
+        // A call cut off mid-write never gets a line of its own. Leave the end
+        // of it behind, since it is all there is to say what happened.
+        if let Some(writing) = self.writing.take() {
+            let lines = writing.lines(&self.ui, self.cols as usize);
+            self.write_region(&format!("{}\n", lines.join("\n")));
+            self.request_paint();
+        }
     }
 
     pub(super) fn begin_thinking(&mut self) {
@@ -99,6 +107,7 @@ impl Live {
     // --- event rendering (cues from crate::event_lines) --------------------
 
     pub(super) fn on_event(&mut self, event: &AgentEvent, paused: &Arc<AtomicBool>) {
+        self.track_writing(event);
         self.track_tool_card(event);
         let cue = cue_for(&self.ui, event);
         // Tokens arrive at streaming rate and change nothing in the pinned
@@ -109,7 +118,7 @@ impl Live {
         let defer_flush = matches!(
             cue,
             Cue::Token(_) | Cue::Thinking(_) | Cue::ToolProgress { .. }
-        );
+        ) || matches!(event, AgentEvent::ToolDelta { .. });
         // Whatever goes into the transcript next belongs under the thinking
         // that led to it. Chrome (meters, savings) can arrive mid-thought.
         if !matches!(
@@ -210,6 +219,33 @@ impl Live {
         if !defer_flush {
             self.flush_paint();
         }
+    }
+
+    /// Show a tool call while the model writes it. Any other news about the
+    /// conversation means it finished or was given up on.
+    fn track_writing(&mut self, event: &AgentEvent) {
+        match event {
+            AgentEvent::ToolPending { name } => {
+                self.writing = Some(super::card::WritingCall::new(name));
+            }
+            AgentEvent::ToolDelta { name, delta } => {
+                let writing = match self.writing.take().filter(|w| w.is_for(name)) {
+                    Some(writing) => writing,
+                    None => super::card::WritingCall::new(name),
+                };
+                self.writing.insert(writing).push(delta, self.cols as usize);
+            }
+            // The next attempt writes the call again from the start, which ends
+            // this one as surely as an interrupt would.
+            AgentEvent::Retrying { .. } => return self.finish(),
+            AgentEvent::Throughput(_) | AgentEvent::Usage { .. } => return,
+            _ => {
+                if self.writing.take().is_none() {
+                    return;
+                }
+            }
+        }
+        self.request_paint();
     }
 
     /// Open the output card when a shell command starts, seal it when the

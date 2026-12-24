@@ -21,6 +21,88 @@ fn thinking(t: &str) -> AgentEvent {
     AgentEvent::Reasoning(t.to_string())
 }
 
+/// A call whose arguments never end is the only thing the model is doing, so
+/// it shows while it streams, and an interrupt leaves the end of it behind.
+#[test]
+fn a_tool_call_shows_while_the_model_writes_it() {
+    let (mut live, handle) = capture_live(40, 24);
+    let paused = Arc::new(AtomicBool::new(false));
+    live.begin_turn(&[]);
+    let name = "run_shell".to_string();
+    live.on_event(&AgentEvent::ToolPending { name: name.clone() }, &paused);
+    for _ in 0..40 {
+        let delta = " :".to_string();
+        live.on_event(
+            &AgentEvent::ToolDelta {
+                name: name.clone(),
+                delta,
+            },
+            &paused,
+        );
+    }
+    live.flush_paint();
+    let text =
+        |handle: &super::sink::CaptureHandle| rows_text(&screen(handle, 40, 24, "")).join("\n");
+    assert!(text(&handle).contains("writing a run_shell call"));
+    assert!(text(&handle).contains(": : : : :"), "{}", text(&handle));
+
+    live.finish();
+    live.flush_paint();
+    assert!(text(&handle).contains(": : : : :"), "{}", text(&handle));
+
+    live.begin_turn(&[]);
+    live.on_event(&AgentEvent::ToolPending { name: name.clone() }, &paused);
+    live.on_event(
+        &AgentEvent::ToolStart {
+            call_id: "c1".into(),
+            name,
+            arguments: r#"{"command":"ls"}"#.into(),
+        },
+        &paused,
+    );
+    live.flush_paint();
+    assert_eq!(text(&handle).matches("writing a").count(), 1);
+}
+
+/// A provider that drops the stream mid-call gets the request again. The end
+/// of the lost call stays above the notice, under the text that led to it.
+#[test]
+fn a_call_cut_off_by_a_retry_leaves_its_end_above_the_notice() {
+    let (mut live, handle) = capture_live(60, 24);
+    let paused = Arc::new(AtomicBool::new(false));
+    live.begin_turn(&[]);
+    live.on_event(&token("Writing it now."), &paused);
+    let name = "write_file".to_string();
+    live.on_event(&AgentEvent::ToolPending { name: name.clone() }, &paused);
+    let delta = "the end of it".to_string();
+    live.on_event(&AgentEvent::ToolDelta { name, delta }, &paused);
+    live.on_event(
+        &AgentEvent::Retrying {
+            attempt: 1,
+            max_attempts: 3,
+            delay_ms: 1000,
+            error: "cut off".into(),
+            switching_to: None,
+            model: "m".into(),
+            endpoint: "e".into(),
+            status: None,
+            detail: None,
+        },
+        &paused,
+    );
+    let text = rows_text(&screen(&handle, 60, 24, "")).join("\n");
+    let order = [
+        "Writing it now.",
+        "writing a write_file",
+        "the end of it",
+        "⚠",
+    ];
+    let found = order.map(|part| text.find(part));
+    assert!(found.iter().all(Option::is_some), "{text}");
+    assert!(found.is_sorted(), "{text}");
+    assert_eq!(text.matches("the end of it").count(), 1, "{text}");
+}
+
 /// Thinking shows while it streams, newline or not, and the reply starts under
 /// all of it.
 #[test]

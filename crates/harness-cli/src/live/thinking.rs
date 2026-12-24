@@ -1,4 +1,5 @@
-//! Breaks a model's streamed thinking into lines for the scroll region.
+//! Breaks text a model streams (its thinking, a tool call's arguments) into
+//! lines for the screen.
 //!
 //! The region's tail (the spinner) sits right under the last line written, so
 //! text can only land there a whole line at a time.
@@ -41,7 +42,12 @@ impl ThinkingLines {
         done
     }
 
-    /// The unfinished line, if it has anything in it.
+    /// The line still being written, left in place.
+    pub(super) fn unfinished(&self) -> Option<&str> {
+        (!self.line.trim().is_empty()).then_some(self.line.as_str())
+    }
+
+    /// Take the unfinished line, if it has anything in it.
     pub(super) fn finish(&mut self) -> Option<String> {
         self.cells = 0;
         let line = std::mem::take(&mut self.line);
