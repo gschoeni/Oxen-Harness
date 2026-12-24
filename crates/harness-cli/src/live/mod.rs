@@ -720,7 +720,7 @@ impl Live {
             return false;
         }
         let old = std::mem::replace(&mut self.composer_target, target.clone());
-        let draft = self.composer.text();
+        let draft = self.history.end_walk(self.composer.text());
         self.fleet.keep_draft(&old, &draft);
         self.composer.set_text(&self.fleet.draft(&target));
         if old != "main" && target == "main" && !draft.is_empty() {
@@ -1312,9 +1312,15 @@ mod tests {
             FleetState::new(&["scan".into(), "trace".into()], None),
         );
         l.fleet = hub;
+        l.history.push("newer");
         l.composer.set_text("main message");
+        l.handle_key(key(KeyCode::Up), 0);
         l.handle_fleet_key(&alt(KeyCode::Char('1')));
         assert_eq!(l.composer.text(), "");
+        l.composer.set_text("focus on tests");
+        l.handle_key(key(KeyCode::Down), 0);
+        let sent = l.handle_key(key(KeyCode::Enter), 0);
+        assert!(matches!(sent, KeyAction::Submit(text) if text == "focus on tests"));
         l.composer.set_text("scan direction");
         l.handle_fleet_key(&alt(KeyCode::Right));
         assert_eq!(l.composer.text(), "");
@@ -1323,6 +1329,17 @@ mod tests {
         assert_eq!(l.composer.text(), "scan direction");
         l.handle_fleet_key(&alt(KeyCode::Char('0')));
         assert_eq!(l.composer.text(), "main message");
+        l.handle_key(key(KeyCode::Up), 0);
+        l.handle_key(key(KeyCode::Down), 0);
+        l.composer.set_text("main message, edited");
+        l.handle_fleet_key(&alt(KeyCode::Char('1')));
+        l.handle_fleet_key(&alt(KeyCode::Char('0')));
+        assert_eq!(l.composer.text(), "main message, edited");
+        let recalled = l.history.prev("").expect("a sent prompt");
+        l.composer.set_text(&recalled);
+        l.handle_fleet_key(&alt(KeyCode::Char('1')));
+        l.handle_fleet_key(&alt(KeyCode::Char('0')));
+        assert_eq!(l.composer.text(), recalled);
         let hub = l.fleet.clone();
         drop(l);
         assert_eq!(hub.draft("drafts:0"), "scan direction");

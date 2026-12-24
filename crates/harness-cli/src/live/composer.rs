@@ -348,7 +348,8 @@ fn is_word_char(c: char) -> bool {
 pub(super) struct History {
     entries: Vec<String>,
     pos: usize,
-    /// What the box held at each place the arrows left, until the next send.
+    /// What the box held at each place the arrows left, until the next send
+    /// or switch to another box.
     held: HashMap<usize, String>,
 }
 
@@ -398,6 +399,18 @@ impl History {
         self.leave(current);
         self.pos += 1;
         Some(self.shown())
+    }
+
+    /// Every box shares this history, so a switch that kept the place in it
+    /// would let Down put this box's draft in the next one. Returns the text to
+    /// keep for the box being left, which is its draft if it has one.
+    pub(super) fn end_walk(&mut self, current: String) -> String {
+        let newest = self.entries.len();
+        let walking = std::mem::replace(&mut self.pos, newest) < newest;
+        let draft = std::mem::take(&mut self.held).remove(&newest);
+        draft
+            .filter(|draft| walking && !draft.is_empty())
+            .unwrap_or(current)
     }
 
     fn leave(&mut self, current: &str) {
