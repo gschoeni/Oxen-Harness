@@ -142,7 +142,8 @@ One pass is scheduled across both suites before the next pass. For a smaller
 run use `--attempts 1`. Each worker owns one task environment. In the example,
 four tasks can run at once and up to three can stream model replies. The
 fourth can start a container, execute tools or run checks while the others
-use the model. All workers share the same budget.
+use the model. All workers share the same budget. Attempts of the same
+task run one at a time, including cleanup after a resumed run.
 
 Start with two workers on a small machine. Try `--workers 6 --model-concurrency 3`
 if Docker has room and verifiers often leave model capacity idle. Reduce

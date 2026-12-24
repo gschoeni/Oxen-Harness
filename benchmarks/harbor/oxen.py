@@ -42,6 +42,7 @@ def sandbox_env():
 
 class Oxen(BaseAgent):
     capabilities = AgentCapabilities(atif=True)
+    _time_budget: str | None = None
 
     @staticmethod
     def name() -> str:
@@ -98,8 +99,8 @@ class Oxen(BaseAgent):
             "--trajectory",
             TRACE,
         ]
-        if budget := getattr(self, "_time_budget", None):
-            args.extend(["--time-budget-secs", budget])
+        if self._time_budget:
+            args.extend(["--time-budget-secs", self._time_budget])
         for flag in ("context-window", "max-output-tokens", "reasoning-effort"):
             value = os.environ.get("OXEN_HARBOR_" + flag.upper().replace("-", "_"))
             if value:

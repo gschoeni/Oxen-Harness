@@ -266,3 +266,10 @@ class SuiteTests(unittest.TestCase):
             suite.execute(args)
         self.assertEqual(serve.call_args.kwargs["model_concurrency"], 1)
         self.assertCountEqual([c.args[2] for c in run.call_args_list], list(tasks))
+
+    def test_resume_keeps_two_attempts_of_one_image_from_overlapping(self):
+        queue = [(2, "slow"), (2, "ready"), (3, "slow")]
+        self.assertEqual(suite.pop_ready(queue, {"slow"}), (2, "ready"))
+        self.assertIsNone(suite.pop_ready(queue, {"slow"}))
+        self.assertEqual(suite.pop_ready(queue, set()), (2, "slow"))
+        self.assertEqual(queue, [(3, "slow")])

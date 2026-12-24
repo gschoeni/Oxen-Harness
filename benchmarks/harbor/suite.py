@@ -110,7 +110,7 @@ def graded_trial(path, task, suite, stamp):
             re.escape(task[:32].rstrip("_-")) + r"__[A-Za-z0-9_-]{1,24}",
             path.parent.name,
         )
-        or trial["trial_name"] != path.parent.name
+        or trial.get("trial_name") != path.parent.name
     ):
         return False
     row = report.from_result("oxen", trial)
@@ -258,6 +258,15 @@ def planned(jobs, batch, attempts):
     ]
 
 
+def pop_ready(queue, active_tasks):
+    # A resumed batch can have consecutive attempts of one task. The
+    # previous worker owns that image through the end of cleanup.
+    for i, (_, task) in enumerate(queue):
+        if task not in active_tasks:
+            return queue.pop(i)
+    return None
+
+
 def run_one(args, attempt, task, port, token):
     name = job_name(args.batch, attempt, task)
     offline = catalog()[task] == "deep-swe"
@@ -388,7 +397,7 @@ def execute(args):
             serve(ledger, model_concurrency=args.model_concurrency) as (port, token),
             futures.ThreadPoolExecutor(max_workers=args.workers) as pool,
         ):
-            pending = set()
+            pending = {}
             failed = False
             while pending or queue:
                 while queue and len(pending) < args.workers and not ledger.stop_reason:
@@ -396,14 +405,19 @@ def execute(args):
                         raise RuntimeError(
                             "Less than 16 GiB free. Resume after making space."
                         )
-                    n, t = queue.pop(0)
-                    pending.add(pool.submit(run_one, args, n, t, port, token))
+                    job = pop_ready(queue, pending.values())
+                    if job is None:
+                        break
+                    attempt, task = job
+                    work = pool.submit(run_one, args, attempt, task, port, token)
+                    pending[work] = task
                 if not pending:
                     break
-                done, pending = futures.wait(
+                done, _ = futures.wait(
                     pending, timeout=15, return_when=futures.FIRST_COMPLETED
                 )
                 for work in done:
+                    del pending[work]
                     failed |= not work.result()
                 if any(d.is_dir() for d in jobs.glob(args.batch + "a[123]_*")):
                     data = publish(jobs, args.batch, args.attempts)

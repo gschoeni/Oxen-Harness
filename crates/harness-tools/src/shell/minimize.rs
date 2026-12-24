@@ -140,18 +140,31 @@ fn family_of(command: &str) -> Option<Family> {
 /// A filter can exit successfully even when the test process failed.
 /// Keep the real status and point out only explicit test failure markers.
 pub(super) fn piped_test_failure(command: &str, stdout: &str, stderr: &str) -> bool {
-    let Some((producer, rest)) = command.split_once('|') else {
+    // Setup or a heredoc can precede the actual test invocation.
+    let last_line = command.trim_end().rsplit('\n').next().unwrap_or(command);
+    let Some((producer, rest)) = last_line.split_once('|') else {
         return false;
     };
     if rest.starts_with('|') {
         return false;
     }
     let runner = producer.rsplit("&&").next().unwrap_or(producer).trim();
-    if !matches!(
-        family_of(runner),
-        Some(Family::CargoTest | Family::Nextest | Family::Pytest | Family::JsTest | Family::Make)
-    ) && !runner.starts_with("go test ")
-        && !runner.starts_with("deno test ")
+    let mut words = runner.split_whitespace();
+    let standalone = matches!(
+        (words.next(), words.next()),
+        (Some("go" | "deno"), Some("test"))
+    );
+    if !standalone
+        && !matches!(
+            family_of(runner),
+            Some(
+                Family::CargoTest
+                    | Family::Nextest
+                    | Family::Pytest
+                    | Family::JsTest
+                    | Family::Make
+            )
+        )
     {
         return false;
     }

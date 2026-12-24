@@ -1214,48 +1214,23 @@ mod tests {
 
     #[test]
     fn time_notices_skip_missed_thresholds_and_defer_to_pending_corrections() {
-        let secs = std::time::Duration::from_secs;
+        fn notice(turn: &mut TurnState, elapsed: u64) -> Option<String> {
+            turn.warn_time(Duration::from_secs(elapsed), Duration::from_secs(100));
+            turn.nudge.take().map(|n| n.content_text().unwrap())
+        }
+
         let mut turn = TurnState::default();
-        turn.warn_time(secs(49), secs(100));
-        assert!(turn.nudge.is_none());
-        turn.warn_time(secs(50), secs(100));
-        assert!(turn
-            .nudge
-            .take()
-            .unwrap()
-            .content_text()
-            .unwrap()
-            .contains("50s"));
-        turn.warn_time(secs(79), secs(100));
-        assert!(turn.nudge.is_none());
+        assert_eq!(notice(&mut turn, 49), None);
+        assert!(notice(&mut turn, 50).unwrap().contains("50s"));
+        assert_eq!(notice(&mut turn, 79), None);
         turn.set_nudge("correct", "other");
-        turn.warn_time(secs(80), secs(100));
-        assert_eq!(
-            turn.nudge.take().unwrap().content_text().unwrap(),
-            "correct"
-        );
-        turn.warn_time(secs(81), secs(100));
-        assert!(turn
-            .nudge
-            .take()
-            .unwrap()
-            .content_text()
-            .unwrap()
-            .contains("19s"));
-        turn.warn_time(secs(120), secs(100));
-        assert!(turn.nudge.is_none());
+        assert_eq!(notice(&mut turn, 80).as_deref(), Some("correct"));
+        assert!(notice(&mut turn, 81).unwrap().contains("19s"));
+        assert_eq!(notice(&mut turn, 120), None);
 
         let mut jumped = TurnState::default();
-        jumped.warn_time(secs(95), secs(100));
-        assert!(jumped
-            .nudge
-            .take()
-            .unwrap()
-            .content_text()
-            .unwrap()
-            .contains("5s"));
-        jumped.warn_time(secs(99), secs(100));
-        assert!(jumped.nudge.is_none());
+        assert!(notice(&mut jumped, 95).unwrap().contains("5s"));
+        assert_eq!(notice(&mut jumped, 99), None);
     }
 
     #[tokio::test]

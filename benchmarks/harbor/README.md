@@ -109,8 +109,8 @@ explicitly approved. A staged folder has no standing on the leaderboard.
 ## December 23 suite checkpoint
 
 The [portable report](runs/harbor-5ae78f1ecd1113bc0082.json) for `bench26`
-starts with the first 12 grades and updates in place on the running machine.
-At that checkpoint Oxen passed 6/7 Terminal-Bench and 4/5 DeepSWE trials
+updates in place on the running machine. In the first 12 grades Oxen
+passed 6/7 Terminal-Bench and 4/5 DeepSWE trials
 (82.86% with equal suite weights). Both failures count. One run stopped
 after provider overload responses. This is early coverage with several
 previously studied tasks. It gives no full-suite rank.
@@ -139,6 +139,11 @@ and verifier output stay on the running machine.
 | Four consecutive HTTP 529 responses stopped TOML conversion work. | Replay overload with the longer capacity retry window. |
 | Two timeouts left no requested file. | Save a usable result early. Verify the final path and contents before the external deadline. |
 | The other four misses concerned deployment, a learned graph, extracted addresses and a script requirement. | Check the final deployment from a separate client and compare artifacts against independent examples and the requested format. |
+
+Replaying the shell check over the 463 recorded zero exits in these failed
+attempts flagged all 11 conflicting results and no other commands. A
+separate offline Linux run with simulated model responses verified overload
+recovery, the warning, the deadline reminder and the saved recording.
 
 The pinned binary predates these changes. A fresh matched batch is needed
 to measure recovery. The original failures and all metered charges remain.

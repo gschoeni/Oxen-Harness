@@ -147,7 +147,7 @@ const pilot = [repeatCsv, csv]
 const initialRuns = [...pilot, ...snapshot.extra.map(trial)]
 const initialTraces = snapshot.traces
 export let runs = initialRuns.filter(hasUsage)
-export let local: Run[] = runs.filter((r) => snapshot.traces[r.key])
+export let local = initialRuns.filter((r) => snapshot.traces[r.key])
 
 export interface HarborReport {
   kind: 'harbor'
@@ -407,19 +407,18 @@ export function suiteResults(report: HarborReport | undefined, suite: Suite) {
   const groups = [...new Set(scored.map((t) => t.suite))].map((s) =>
     scored.filter((t) => t.suite === s),
   )
-  const macro = (value: (t: (typeof tasks)[number]) => number) =>
-    mean(groups.map((group) => mean(group.map(value))))
-  const missingUsage = items.filter((r) => !hasUsage(r)).length
-  function measured(metric: 'cost' | 'output') {
-    const suiteMeans = groups.flatMap((group) => {
-      const taskMeans = group.flatMap((t) => {
-        const known = t.trials.filter(hasUsage)
-        return known.length ? [mean(known.map((r) => r[metric]))] : []
-      })
-      return taskMeans.length ? [mean(taskMeans)] : []
-    })
-    return suiteMeans.length ? mean(suiteMeans) : undefined
+  function macro<T>(suites: T[][], value: (task: T) => number) {
+    return mean(suites.map((suite) => mean(suite.map(value))))
   }
+  const missingUsage = items.filter((r) => !hasUsage(r)).length
+  // Preserve suite and task weights when averaging the available telemetry.
+  const measuredGroups = groups
+    .map((group) => group.map((t) => t.trials.filter(hasUsage)).filter((rows) => rows.length))
+    .filter((group) => group.length)
+  const measured = (metric: 'cost' | 'output') =>
+    measuredGroups.length
+      ? macro(measuredGroups, (rows) => mean(rows.map((r) => r[metric])))
+      : undefined
   const measuredCost = measured('cost')
   const table =
     report && scored.length
@@ -427,12 +426,14 @@ export function suiteResults(report: HarborReport | undefined, suite: Suite) {
           .map((id) => {
             const own = id === report.id
             const cells = snapshot.cells[id]
-            const score = macro((t) => (own ? t.passes / t.trials.length : cells[t.index][0] / 3))
+            const score = macro(groups, (t) =>
+              own ? t.passes / t.trials.length : cells[t.index][0] / 3,
+            )
             const cost = own
               ? missingUsage
                 ? null
                 : (measuredCost ?? null)
-              : macro((t) => cells[t.index][1] / 3e9)
+              : macro(groups, (t) => cells[t.index][1] / 3e9)
             return { id, score, cost, count: own ? items.length : scored.length * 3 }
           })
           .sort(

@@ -733,6 +733,12 @@ mod tests {
                 "",
             ),
             ("go test ./... | tail", "", "--- FAIL: TestScope (0.1s)"),
+            ("go test | tail", "FAIL\texample", ""),
+            (
+                "cd src && echo ready\npython -m pytest | tail",
+                "FAILED tests/test_cli.py",
+                "",
+            ),
             ("cd src && npm test | tee log", "FAIL test/foo.ts", ""),
         ] {
             let result = finished_output(cmd, Some(0), out, err, None);
