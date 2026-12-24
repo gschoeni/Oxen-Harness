@@ -1170,7 +1170,7 @@ impl FleetSpawner {
     }
 }
 
-fn agent_tool_names() -> [&'static str; 5] {
+pub(crate) fn agent_tool_names() -> [&'static str; 5] {
     [
         FLEET_TOOL,
         crate::MAP_AGENTS_TOOL,
@@ -2296,7 +2296,7 @@ mod tests {
         let mut record = crate::lane::SubagentResult::failed("scan".into(), String::new());
         record.id = lane.clone();
         record.status = crate::lane::LaneStatus::Partial;
-        record.stop = Some("stopped after 600s (its time limit)".into());
+        record.stop = Some("stopped after 600s without activity".into());
         assert!(record.render().contains("send_to_agent"));
         store
             .save_session_state(&lane, harness_store::LANE_STATE, &record)

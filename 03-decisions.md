@@ -662,6 +662,19 @@ converged here, and an error would hand the model nothing for the spend.
 The fleet stops on a child of the caller's token so a deadline never cancels
 the review or turn around it.
 
+*Amended 2026-12-23 — a lane's clock counts quiet time.* The lane limit was
+there for a stalled stream or a hung tool, and it counted ten minutes in
+total. A stream that goes silent now gives up on its own, which left the limit
+mostly stopping lanes that were still working. It is now twelve quiet minutes,
+and they start over with every event the lane emits: text, thinking, and tool
+calls from the model, output from a running tool, a tool finishing. A retry
+after a failed model call is the exception. Twelve is there because the client
+waits ten for a stream's first byte before it sends the request again, and a
+lane stopped at ten never reached that resend. The clock holds while a lane
+waits on agents of its own, since each of those has a clock. A working lane
+still ends at its round cap, its token allowance, the calls the turn's agents
+share, or the fleet deadline.
+
 **What a fleet hands the parent is capped; the rest is one retrieve away**
 (2026-09-13)
 `spawn_agents` used to paste six whole replies into one tool message while

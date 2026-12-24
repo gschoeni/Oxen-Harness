@@ -13,9 +13,9 @@
 //! interleave as they actually happen — exactly what a live multi-lane
 //! display wants.
 //!
-//! Two clocks bound a fleet ([`FleetLimits`]): a per-lane time limit and a
-//! whole-fleet deadline. Either stops lanes cooperatively and keeps what they
-//! produced — a stopped lane is a partial result, not a lost one — so a
+//! Two clocks bound a fleet ([`FleetLimits`]): how long a lane may go quiet
+//! and a whole-fleet deadline. Either stops lanes cooperatively and keeps what
+//! they produced — a stopped lane is a partial result, not a lost one — so a
 //! wedged lane can never hold the parent turn open indefinitely.
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -23,8 +23,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use harness_compress::CcrStore;
-use tokio::sync::{mpsc, Semaphore};
+use tokio::sync::{mpsc, watch, Semaphore};
 use tokio::task::JoinSet;
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::Agent;
@@ -133,7 +134,7 @@ pub trait FleetSink: Send + Sync {
 /// partial reply is still its result; this says how much to trust it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LaneStop {
-    /// The lane ran past [`FleetLimits::lane_timeout`].
+    /// The lane was quiet for [`FleetLimits::lane_timeout`].
     TimedOut(Duration),
     /// The whole fleet ran past [`FleetLimits::deadline`].
     Deadline(Duration),
@@ -150,7 +151,7 @@ impl std::fmt::Display for LaneStop {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             LaneStop::TimedOut(after) => {
-                write!(f, "stopped after {}s (its time limit)", after.as_secs())
+                write!(f, "stopped after {}s without activity", after.as_secs())
             }
             LaneStop::Deadline(after) => write!(
                 f,
@@ -196,8 +197,12 @@ impl SubagentOutcome {
     }
 }
 
-/// How long one lane may run before it is stopped, by default.
-pub const DEFAULT_LANE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+/// How long one lane may go quiet before it is stopped, by default.
+///
+/// This has to stay above `FIRST_BYTE_IDLE` in harness-llm's client, the ten
+/// minutes a stream may stay silent before the client drops it and sends the
+/// request again. A shorter limit stops the lane just before that resend.
+pub const DEFAULT_LANE_TIMEOUT: Duration = Duration::from_secs(12 * 60);
 
 /// How long a whole fleet may run before every lane is stopped, by default.
 pub const DEFAULT_FLEET_DEADLINE: Duration = Duration::from_secs(30 * 60);
@@ -212,13 +217,14 @@ const STOP_GRACE: Duration = Duration::from_secs(20);
 /// the rest go out turns N cache writes into one write and N-1 reads.
 pub const DEFAULT_STAGGER: Duration = Duration::from_secs(3);
 
-/// What bounds a fleet run: how many lanes at once, how long each lane and
-/// the whole fleet may take, and how long siblings hold for the cache.
+/// What bounds a fleet run: how many lanes at once, how long each lane may go
+/// quiet, how long the whole fleet may take, and how long siblings hold for
+/// the cache.
 #[derive(Debug, Clone, Copy)]
 pub struct FleetLimits {
     /// Lanes running at once (clamped to ≥ 1).
     pub concurrency: usize,
-    /// The longest one lane may run; past it the lane is stopped and its
+    /// The longest one lane may go quiet; past it the lane is stopped and its
     /// partial reply reported with [`LaneStop::TimedOut`].
     pub lane_timeout: Duration,
     /// The longest the whole fleet may run, queued lanes included; past it
@@ -366,6 +372,65 @@ enum Msg {
     },
 }
 
+struct Activity {
+    last: Instant,
+    /// Calls that are waiting on agents of the lane's own.
+    waiting: usize,
+}
+
+impl Activity {
+    fn now() -> Self {
+        Self {
+            last: Instant::now(),
+            waiting: 0,
+        }
+    }
+
+    fn heard(&mut self, event: &AgentEvent) {
+        match event {
+            // A retry follows a failed model call, which isn't work. If it
+            // counted, a dead endpoint would keep restarting the clock.
+            AgentEvent::Retrying { .. } => return,
+            AgentEvent::ToolStart { name, .. } if waits_on_agents(name) => self.waiting += 1,
+            AgentEvent::ToolEnd { name, .. } if waits_on_agents(name) => {
+                self.waiting = self.waiting.saturating_sub(1);
+            }
+            // Thinking has no event of its own and reaches the clock only
+            // through these readings. Without them, a lane that thinks for
+            // longer than its limit would be stopped as quiet.
+            AgentEvent::Throughput(_) => {}
+            _ => {}
+        }
+        self.last = Instant::now();
+    }
+}
+
+fn waits_on_agents(tool: &str) -> bool {
+    crate::fleet_tool::agent_tool_names().contains(&tool)
+}
+
+/// Resolves once a lane has been quiet for `limit`.
+///
+/// The clock holds while the lane waits on its own agents. Each of those has a
+/// clock too and is stopped by it if it gets stuck. The lane still gets to use
+/// what came back.
+async fn gone_quiet(activity: watch::Receiver<Activity>, limit: Duration) {
+    loop {
+        let quiet_since = {
+            let activity = activity.borrow();
+            if activity.waiting > 0 {
+                Instant::now()
+            } else {
+                activity.last
+            }
+        };
+        if quiet_since.elapsed() >= limit {
+            return;
+        }
+        tokio::time::sleep_until(quiet_since + limit).await;
+    }
+}
+
 /// How a fleet builds each subagent: any source of fresh, detached agents.
 /// [`Agent::side_agent`] is the usual one (`|_, _| agent.side_agent()`); the
 /// `spawn_agents` tool uses a standalone [`FleetSpawner`](crate::fleet_tool::FleetSpawner)
@@ -389,14 +454,14 @@ where
 }
 
 /// Run `tasks` in parallel, each on a fresh agent from `spawn`, within
-/// `limits` (lanes at once, per-lane time, whole-fleet deadline), streaming
+/// `limits` (lanes at once, per-lane quiet, whole-fleet deadline), streaming
 /// progress to `on_event`.
 ///
 /// Returns one [`SubagentOutcome`] per task, in task order, when every task
 /// has finished. A task that errors (or panics) yields an `Err` outcome; the
 /// rest keep running. Cancelling `cancel` stops every in-flight turn
 /// cooperatively — cancelled turns end with whatever partial text streamed,
-/// marked [`LaneStop::Cancelled`]. A lane past its time limit, or the whole
+/// marked [`LaneStop::Cancelled`]. A lane quiet past its limit, or the whole
 /// fleet past its deadline, is stopped the same way and marked accordingly,
 /// so a wedged lane never holds the caller open.
 pub async fn run_fleet<S, F>(
@@ -423,7 +488,7 @@ where
     // Flipped when the first lane's reply begins streaming (its request has
     // been accepted and, with it, the shared prefix cached); siblings hold
     // for it up to the stagger.
-    let (warm_tx, warm_rx) = tokio::sync::watch::channel(false);
+    let (warm_tx, warm_rx) = watch::channel(false);
     // The fleet's own stop signal, a child of the caller's: the caller
     // cancelling stops the fleet, while the deadline stops only the fleet —
     // a review step past its clock must not cancel the whole review.
@@ -475,7 +540,9 @@ where
             let partial = Arc::new(std::sync::Mutex::new(String::new()));
             let streamed = partial.clone();
             let forward = tx.clone();
+            let (heard, activity) = watch::channel(Activity::now());
             let on_event = move |event: &AgentEvent| {
+                heard.send_modify(|activity| activity.heard(event));
                 if let AgentEvent::Token(text) = event {
                     harness_core::text::push_capped(&mut streamed.lock().expect("lane output poisoned"), text, FLEET_RESULT_CHARS);
                 }
@@ -499,7 +566,7 @@ where
                         (result, false)
                     }
                     result = &mut turn => (result, false),
-                    _ = tokio::time::sleep(limits.lane_timeout) => {
+                    _ = gone_quiet(activity, limits.lane_timeout) => {
                         lane_cancel.cancel();
                         let result = tokio::time::timeout(STOP_GRACE, &mut turn).await
                             .unwrap_or_else(|_| Ok((partial.lock().expect("lane output poisoned").clone(), None)));
@@ -911,18 +978,27 @@ mod tests {
         }
     }
 
-    /// An endpoint that streams a first token, then stalls for `stall` before
-    /// finishing — the shape of a lane that will never converge in time.
-    fn stalling_endpoint(server: &mut mockito::Server, stall: Duration) -> mockito::Mock {
+    /// An endpoint that streams `tokens`, one every 50 ms, then stalls for
+    /// `stall` before finishing — the shape of a lane that will never converge
+    /// in time.
+    fn stalling_endpoint(
+        server: &mut mockito::Server,
+        tokens: &'static [&'static str],
+        stall: Duration,
+    ) -> mockito::Mock {
         server
             .mock("POST", "/chat/completions")
             .with_status(200)
             .with_header("content-type", "text/event-stream")
             .with_chunked_body(move |w| {
-                w.write_all(
-                    b"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"partial\"}}]}\n\n",
-                )?;
-                w.flush()?;
+                for token in tokens {
+                    let delta = serde_json::json!({
+                        "choices": [{"index": 0, "delta": {"content": token}}]
+                    });
+                    w.write_all(format!("data: {delta}\n\n").as_bytes())?;
+                    w.flush()?;
+                    std::thread::sleep(Duration::from_millis(50));
+                }
                 std::thread::sleep(stall);
                 w.write_all(sse_prose(" and the rest").as_bytes())
             })
@@ -930,9 +1006,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_lane_past_its_time_limit_is_stopped_with_what_it_had() {
+    async fn a_lane_works_past_its_limit_and_is_stopped_once_it_goes_quiet() {
         let mut server = mockito::Server::new_async().await;
-        let _slow = stalling_endpoint(&mut server, Duration::from_secs(3));
+        // 400 ms of tokens against a limit of 300 ms, and then silence.
+        let _slow = stalling_endpoint(
+            &mut server,
+            &["1", "2", "3", "4", "5", "6", "7", "8"],
+            Duration::from_secs(3),
+        );
         let base = base_agent(&server.url());
         let mut completed = Vec::new();
         let started = std::time::Instant::now();
@@ -965,17 +1046,116 @@ mod tests {
             Some(LaneStop::TimedOut(Duration::from_millis(300)))
         );
         assert!(!lane.ok());
-        // The token that streamed before the stall is kept, not discarded.
-        assert_eq!(lane.result.as_deref().unwrap(), "partial");
+        assert_eq!(
+            lane.result.as_deref().unwrap(),
+            "12345678",
+            "every token before the silence arrived, and is kept"
+        );
         assert_eq!(completed.len(), 1);
         assert!(!completed[0].0);
-        assert!(completed[0].1.contains("time limit"), "{}", completed[0].1);
+        assert!(
+            completed[0].1.contains("without activity"),
+            "{}",
+            completed[0].1
+        );
+    }
+
+    #[tokio::test]
+    async fn a_lane_that_is_only_thinking_is_not_quiet() {
+        let mut server = mockito::Server::new_async().await;
+        let _thinks = server
+            .mock("POST", "/chat/completions")
+            .with_header("content-type", "text/event-stream")
+            .with_chunked_body(|w| {
+                for _ in 0..15 {
+                    w.write_all(b"data: {\"choices\":[{\"index\":0,\"delta\":{\"reasoning\":\"hmm \"}}]}\n\n")?;
+                    w.flush()?;
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                w.write_all(sse_prose("answer").as_bytes())
+            })
+            .create();
+        let base = base_agent(&server.url());
+        let outcomes = run_fleet(
+            |_: usize, _| base.side_agent(),
+            vec![SubagentTask::new("thinker", "go")],
+            FleetLimits {
+                // Well above the 250 ms between speed readings.
+                lane_timeout: Duration::from_millis(700),
+                ..FleetLimits::with_concurrency(1)
+            },
+            CancellationToken::new(),
+            |_| {},
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcomes[0].stopped, None);
+        assert_eq!(outcomes[0].result.as_deref().unwrap(), "answer");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_quiet_time_counts_toward_a_lanes_limit() {
+        let minutes = |n: u64| Duration::from_secs(n * 60);
+        let start = |name: &str| AgentEvent::ToolStart {
+            call_id: "c".into(),
+            name: name.into(),
+            arguments: String::new(),
+        };
+        let end = |name: &str| AgentEvent::ToolEnd {
+            call_id: "c".into(),
+            name: name.into(),
+            result: String::new(),
+        };
+        let retrying = AgentEvent::Retrying {
+            attempt: 1,
+            max_attempts: 3,
+            delay_ms: 0,
+            error: String::new(),
+            switching_to: None,
+            model: String::new(),
+            endpoint: String::new(),
+            status: None,
+            detail: None,
+        };
+        // Each lane goes quiet after its last event. The minutes are when each
+        // event arrives, and when the lane is stopped.
+        let cases = [
+            ("never heard from", vec![], 12),
+            (
+                "still working",
+                vec![(9, start("read_file")), (18, end("read_file"))],
+                30,
+            ),
+            ("only retrying", vec![(9, retrying)], 12),
+            ("stuck in a tool", vec![(1, start("read_file"))], 13),
+            (
+                "waiting on its own agents",
+                vec![(1, start(crate::FLEET_TOOL)), (26, end(crate::FLEET_TOOL))],
+                38,
+            ),
+        ];
+        for (lane, events, stopped_at) in cases {
+            let began = Instant::now();
+            let (heard, activity) = watch::channel(Activity::now());
+            let work = async {
+                for (at, event) in &events {
+                    tokio::time::sleep_until(began + minutes(*at)).await;
+                    heard.send_modify(|activity| activity.heard(event));
+                }
+                tokio::time::sleep_until(began + minutes(60)).await;
+            };
+            tokio::select! {
+                _ = work => {}
+                _ = gone_quiet(activity, DEFAULT_LANE_TIMEOUT) => {}
+            }
+            assert_eq!(began.elapsed().as_secs() / 60, stopped_at, "{lane}");
+        }
     }
 
     #[tokio::test]
     async fn the_fleet_deadline_stops_running_and_queued_lanes_alike() {
         let mut server = mockito::Server::new_async().await;
-        let _slow = stalling_endpoint(&mut server, Duration::from_secs(3));
+        let _slow = stalling_endpoint(&mut server, &["partial"], Duration::from_secs(3));
         let base = base_agent(&server.url());
         let cancel = CancellationToken::new();
         let outcomes = run_fleet(
@@ -1106,7 +1286,7 @@ mod tests {
         let doc = combine_outcomes_capped(&many, "agent", ResultCap::default_with(None));
         assert!(doc.contains("reply cut at 8000 of 30000 chars"));
         assert!(
-            doc.contains("was stopped after 600s (its time limit); what follows may be partial")
+            doc.contains("was stopped after 600s without activity; what follows may be partial")
         );
         assert!(doc.chars().count() < FLEET_RESULT_CHARS + 2_000);
 
