@@ -332,7 +332,9 @@ pub fn help(ui: &Ui) -> String {
         ));
     }
     out.push_str(&format!("\n  {}\n", ui.title("Keys on the trail")));
-    for (key, what) in crate::screen::help::WRITING {
+    // The harness's own screen has another use for this one.
+    let inline_only = [("Ctrl+O", "see the last tool result in full")];
+    for (key, what) in crate::screen::help::WRITING.iter().chain(&inline_only) {
         out.push_str(&format!(
             "    {}  {}\n",
             ui.accent(&format!("{key:<12}")),
@@ -410,7 +412,9 @@ mod tests {
     #[test]
     fn no_color_screens_are_plain() {
         let ui = Ui::plain();
-        assert!(!help(&ui).contains("\x1b["));
+        let help = help(&ui);
+        assert!(!help.contains("\x1b["));
+        assert!(help.contains("Ctrl+O"), "it opens a result only here");
         assert!(!banner(&ui, "u", "m", "w", "s", &BannerFacts::default()).contains("\x1b["));
         assert!(!death_screen(&ui, "abc123").contains("\x1b["));
     }
