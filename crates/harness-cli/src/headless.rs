@@ -2,7 +2,7 @@
 //! The persisted transcript retains steps evicted by context compaction.
 use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Write};
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU32, NonZeroUsize};
 use std::path::{Path, PathBuf};
 
 use anyhow::{ensure, Context, Result};
@@ -19,6 +19,10 @@ pub(super) struct Headless {
     /// Longest model reply in tokens. Also reserves space when compacting.
     #[arg(long, requires = "print", conflicts_with_all = ["resume", "continue_last", "local", "draft_model"])]
     max_output_tokens: Option<NonZeroUsize>,
+
+    /// Remind the agent to finish within this many seconds. Does not kill the process.
+    #[arg(long, requires = "coding", value_name = "SECONDS")]
+    time_budget_secs: Option<NonZeroU32>,
 
     /// Reasoning effort for this run, including summaries. "default" omits the field.
     #[arg(long, requires = "print", value_parser = ["default", "none", "minimal", "low", "medium", "high", "xhigh", "max"])]
@@ -41,6 +45,9 @@ impl Headless {
             );
             config.max_output_tokens = Some(limit.get());
             config.response_reserve = Some(limit.get());
+        }
+        if let Some(seconds) = self.time_budget_secs {
+            config.time_budget = Some(std::time::Duration::from_secs(u64::from(seconds.get())));
         }
         if let Some(value) = &self.reasoning_effort {
             let effort = (value != "default").then(|| value.clone());

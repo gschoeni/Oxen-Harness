@@ -90,7 +90,7 @@ impl RetryPolicy {
     }
 
     /// How many attempts (first try included) a failure like `error` gets on
-    /// one model: the rate-limit budget for a 429, `max_attempts` otherwise.
+    /// one model: the capacity budget for a 429 or 529, `max_attempts` otherwise.
     pub(crate) fn attempts_for(&self, error: &LlmError) -> u32 {
         match error.transient_kind() {
             Some(kind) => self.backoff().attempts_for(kind),
@@ -299,6 +299,8 @@ pub struct AgentConfig {
     /// its own; subagents get one so a lane that never converges can't run
     /// away with the fleet.
     pub round_budget: Option<RoundBudget>,
+    /// Advisory wall time for a turn. The caller enforces its own deadline.
+    pub time_budget: Option<Duration>,
     /// How far down the tree this agent sits: 0 is the session's own agent,
     /// 1 a lane it spawned, 2 a lane of that lane. Set by
     /// [`AgentConfig::for_subagent`].
@@ -422,6 +424,7 @@ impl AgentConfig {
         config.initial_attachments.clear();
         config.permissions = config.permissions.map(|gate| Arc::new(gate.for_subagent()));
         config.round_budget = Some(RoundBudget::SUBAGENT);
+        config.time_budget = None;
         config.depth = self.depth.saturating_add(1);
         let appendix = crate::prompt::subagent_appendix(config.depth, config.max_depth);
         let leaf = !config.may_spawn();
@@ -499,6 +502,7 @@ impl Default for AgentConfig {
             error_log: None,
             permissions: None,
             round_budget: None,
+            time_budget: None,
             depth: 0,
             max_depth: 2,
             tree: None,

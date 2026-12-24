@@ -299,6 +299,8 @@ impl LlmError {
         match self {
             LlmError::Http(e) => (!e.is_builder()).then_some(Transient::Blip),
             LlmError::Api { .. } if self.gemini_generation_failure().is_some() => None,
+            // Model overload needs time for capacity to return, just like a 429.
+            LlmError::Api { status: 529, .. } => Some(Transient::RateLimited),
             LlmError::Api { status, .. } => retry::transient_status(*status),
             // A stream cut off mid-reply (upstream timeout, dropped connection)
             // is a network blip: re-sending the same request is safe because

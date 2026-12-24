@@ -7,6 +7,8 @@
 //! (compacting when it would overflow), retries transient model failures with
 //! backoff, and emits [`AgentEvent`]s so a host can render progress live.
 
+use std::time::Duration;
+
 use harness_llm::stream::AssembledMessage;
 use harness_llm::types::ChatMessage;
 use harness_llm::{Attachment, LlmError, ToolContinuation};
@@ -59,6 +61,8 @@ struct TurnState {
     budget_warned: bool,
     /// A lane is told once that its allowance is nearly spent.
     allowance_warned: bool,
+    /// Highest urgency already sent. A long tool call can cross both thresholds.
+    time_notice: u8,
     /// Model rounds so far this turn, for the round budget.
     rounds: u32,
     /// The provider already refused one request this turn as over its
@@ -71,6 +75,26 @@ struct TurnState {
 }
 
 impl TurnState {
+    fn warn_time(&mut self, elapsed: Duration, limit: Duration) {
+        let left = limit.saturating_sub(elapsed);
+        let (level, advice) = if left <= limit / 5 {
+            (2, "Finish saving the requested output now. Run only a short final check and report any gaps.")
+        } else if left <= limit / 2 {
+            (1, "Save a working result at the requested paths and check it end to end before refining it.")
+        } else {
+            return;
+        };
+        if self.nudge.is_some() || self.time_notice >= level {
+            return;
+        }
+        self.time_notice = level;
+        let remaining = format!(
+            "About {}s left in the external time budget.",
+            left.as_secs()
+        );
+        self.set_nudge(format!("{remaining} {advice}"), remaining);
+    }
+
     /// Arm a corrective for the next request, with the reason a UI shows.
     fn set_nudge(&mut self, text: impl Into<String>, reason: impl Into<String>) {
         self.nudge = Some(ChatMessage::user(text.into()));
@@ -240,6 +264,7 @@ impl Agent {
         let budget = budget::prompt_budget(window, self.config.effective_response_reserve());
         let mut continuation = ToolContinuation::for_model(&self.config.model);
 
+        let started = tokio::time::Instant::now();
         let mut turn = TurnState {
             turn_seq: self.current_turn_seq(),
             ..TurnState::default()
@@ -351,6 +376,9 @@ impl Agent {
                 if !revisions.is_empty() {
                     on_event(&AgentEvent::MemoriesUsed { revisions });
                 }
+            }
+            if let Some(limit) = self.config.time_budget {
+                turn.warn_time(started.elapsed(), limit);
             }
             let nudge = turn.nudge.take();
             outbound.extend(nudge.clone());
@@ -1183,6 +1211,52 @@ mod tests {
     use tokio_util::sync::CancellationToken;
 
     use super::*;
+
+    #[test]
+    fn time_notices_skip_missed_thresholds_and_defer_to_pending_corrections() {
+        let secs = std::time::Duration::from_secs;
+        let mut turn = TurnState::default();
+        turn.warn_time(secs(49), secs(100));
+        assert!(turn.nudge.is_none());
+        turn.warn_time(secs(50), secs(100));
+        assert!(turn
+            .nudge
+            .take()
+            .unwrap()
+            .content_text()
+            .unwrap()
+            .contains("50s"));
+        turn.warn_time(secs(79), secs(100));
+        assert!(turn.nudge.is_none());
+        turn.set_nudge("correct", "other");
+        turn.warn_time(secs(80), secs(100));
+        assert_eq!(
+            turn.nudge.take().unwrap().content_text().unwrap(),
+            "correct"
+        );
+        turn.warn_time(secs(81), secs(100));
+        assert!(turn
+            .nudge
+            .take()
+            .unwrap()
+            .content_text()
+            .unwrap()
+            .contains("19s"));
+        turn.warn_time(secs(120), secs(100));
+        assert!(turn.nudge.is_none());
+
+        let mut jumped = TurnState::default();
+        jumped.warn_time(secs(95), secs(100));
+        assert!(jumped
+            .nudge
+            .take()
+            .unwrap()
+            .content_text()
+            .unwrap()
+            .contains("5s"));
+        jumped.warn_time(secs(99), secs(100));
+        assert!(jumped.nudge.is_none());
+    }
 
     #[tokio::test]
     async fn commands_and_reads_share_room_and_each_failure_keeps_its_last_line() {

@@ -1046,11 +1046,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn unattended_turn_survives_six_consecutive_rate_limits() {
+    async fn unattended_turn_survives_six_consecutive_capacity_errors() {
+        for status in [429, 529] {
+            recover_after_overload(status).await;
+        }
+    }
+
+    async fn recover_after_overload(status: usize) {
         let mut server = mockito::Server::new_async().await;
         let limited = server
             .mock("POST", "/chat/completions")
-            .with_status(429)
+            .with_status(status)
             .expect(6)
             .create_async()
             .await;
@@ -1063,6 +1069,7 @@ mod tests {
             .await;
         let retry = RetryPolicy {
             rate_limit_base_delay: std::time::Duration::ZERO,
+            base_delay: std::time::Duration::ZERO,
             ..RetryPolicy::unattended()
         };
         let mut agent = retry_test_agent(server.url(), retry);

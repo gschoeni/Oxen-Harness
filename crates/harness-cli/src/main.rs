@@ -668,6 +668,39 @@ mod tests {
     }
 
     #[test]
+    fn time_budget_is_opt_in_and_only_for_coding_runs() {
+        let mut config = harness_agent::AgentConfig::default();
+        assert_eq!(config.time_budget, None);
+        let args = parse(&[
+            "oxen-harness",
+            "--coding",
+            "-p",
+            "fix",
+            "--time-budget-secs",
+            "900",
+        ]);
+        args.headless.apply(&mut config).unwrap();
+        assert_eq!(
+            config.time_budget,
+            Some(std::time::Duration::from_secs(900))
+        );
+        assert_eq!(config.for_subagent().time_budget, None);
+        assert!(
+            Args::try_parse_from(["oxen-harness", "-p", "fix", "--time-budget-secs", "900"])
+                .is_err()
+        );
+        assert!(Args::try_parse_from([
+            "oxen-harness",
+            "--coding",
+            "-p",
+            "fix",
+            "--time-budget-secs",
+            "0"
+        ])
+        .is_err());
+    }
+
+    #[test]
     fn explicit_limits_apply_to_a_fresh_headless_run_only() {
         let args = parse(&[
             "oxen-harness",

@@ -299,7 +299,9 @@ pub(crate) fn coding_prompt(root: &std::path::Path, tools: &ToolRegistry) -> Str
     );
     if tools.get(harness_tools::RUN_SHELL_TOOL).is_some() {
         text.push_str(
-            "Reproduce the issue and run relevant checks. Inspect their actual output. \
+            "Reproduce the issue and run relevant checks. Inspect their output and preserve exit codes through pipelines. \
+             Save a usable result early. After the last edit, test from a fresh caller with the exact requested \
+             command or public API. Check defaults, invalid call order and exact output format where relevant. \
              For resource lifetimes, test failure after partial progress on the project's configured backends \
              with warnings as errors. Check immediate cleanup of nested resources, including suspended \
              iterators. For cancellation, include pending work and cleanup that itself awaits. \
@@ -677,6 +679,8 @@ mod tests {
             let prompt = coding_prompt(workspace.root(), &editing_tools(&workspace, shell));
             for guidance in [
                 "run relevant checks",
+                "fresh caller",
+                "exit codes",
                 "after partial progress",
                 "nested resources",
                 "project's configured backends",
