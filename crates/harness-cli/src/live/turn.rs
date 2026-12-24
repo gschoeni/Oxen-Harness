@@ -330,10 +330,9 @@ pub(crate) async fn read_idle(
                 {
                     break Idle::Label;
                 }
-                let action = state.borrow_mut().handle_key(key, queue.len());
+                let action = state.borrow_mut().idle_key(key, queue.len());
                 if !matches!(action, KeyAction::Interrupt) {
                     guard.disarm();
-                    state.borrow_mut().set_notice(None);
                 }
                 let residual = apply_action(&mut state.borrow_mut(), queue, action);
                 match residual {

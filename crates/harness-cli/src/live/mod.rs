@@ -812,6 +812,13 @@ impl Live {
 
     // --- key handling -------------------------------------------------------
 
+    /// A key typed while no turn runs. The notice answered the key before this
+    /// one, and clearing it first lets this key's own result, like a copy, show.
+    pub(super) fn idle_key(&mut self, key: KeyEvent, queue_len: usize) -> KeyAction {
+        self.set_notice(None);
+        self.handle_key(key, queue_len)
+    }
+
     /// Translate a keystroke into a [`KeyAction`], mutating the composer / focus
     /// / inline-edit buffer in place. Queue mutations are deferred to the loop.
     fn handle_key(&mut self, key: KeyEvent, queue_len: usize) -> KeyAction {
@@ -1164,6 +1171,30 @@ impl Drop for Live {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_key_that_copies_keeps_its_notice() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let mut l = super::test_support::plain_live(80, 24);
+        let store = std::sync::Arc::new(harness_store::HistoryStore::open_in_memory().unwrap());
+        let session = store
+            .create_session(&harness_store::SessionMeta::default())
+            .unwrap();
+        let said = serde_json::json!({"role": "user", "content": "hello world"});
+        store.append_message(&session, &said).unwrap();
+        let screen = crate::screen::Screen::new(crate::theme::Ui::plain(), store, &session, "");
+        l.use_screen(std::rc::Rc::new(std::cell::RefCell::new(screen)));
+        l.screen
+            .as_ref()
+            .unwrap()
+            .borrow_mut()
+            .frame(80, 20, Vec::new());
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        l.idle_key(key(KeyCode::Tab), 0);
+        l.idle_key(key(KeyCode::Char('y')), 0);
+        let notice = l.notice.clone().unwrap_or_default();
+        assert!(notice.contains("copied 11 characters"), "{notice:?}");
+    }
 
     #[test]
     fn the_task_readout_stays_pinned_through_meter_refreshes() {
