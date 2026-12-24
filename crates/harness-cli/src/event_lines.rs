@@ -284,7 +284,8 @@ pub(crate) fn cue_for(ui: &Ui, event: &AgentEvent) -> Cue {
             )],
             then: NextSpinner::Thinking,
         },
-        // Streaming tool-argument fragments drive the desktop UI only.
+        // The live view pins these itself while the call is being written, in
+        // live::events, and the classic renderer waits for the whole call.
         AgentEvent::ToolDelta { .. } => Cue::Ignore,
         // Live command output paints in the live surface's pinned card (see
         // `live::events`); the classic renderer waits for the result.

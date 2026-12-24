@@ -109,6 +109,68 @@ fn clean(line: &str) -> String {
         .collect()
 }
 
+/// A tool call the model is still writing. Its arguments can run long, or never
+/// end, and nothing else on screen says what is being generated.
+pub(super) struct WritingCall {
+    name: String,
+    wrap: super::thinking::ThinkingLines,
+    card: ToolCard,
+    /// The last fragment ended in the backslash that opens an escape.
+    escaped: bool,
+}
+
+impl WritingCall {
+    pub(super) fn new(name: &str) -> Self {
+        Self {
+            name: name.to_string(),
+            wrap: Default::default(),
+            card: ToolCard::new(""),
+            escaped: false,
+        }
+    }
+
+    pub(super) fn is_for(&self, name: &str) -> bool {
+        self.name == name
+    }
+
+    /// Absorb a fragment of the call's JSON. A file or a command arrives as one
+    /// escaped string, and only reads as itself with its escapes undone.
+    pub(super) fn push(&mut self, delta: &str, cols: usize) {
+        let mut text = String::with_capacity(delta.len());
+        for c in delta.chars() {
+            if std::mem::take(&mut self.escaped) {
+                match c {
+                    'n' => text.push('\n'),
+                    't' => text.push_str("    "),
+                    '"' | '\\' | '/' => text.push(c),
+                    _ => text.extend(['\\', c]),
+                }
+            } else if c == '\\' {
+                self.escaped = true;
+            } else {
+                text.push(c);
+            }
+        }
+        let width = cols.saturating_sub(4).max(8);
+        for line in self.wrap.push(&text, width) {
+            self.card.push_line(&line);
+        }
+    }
+
+    pub(super) fn lines(&self, ui: &Ui, cols: usize) -> Vec<String> {
+        let mut out = vec![format!(
+            "  {} {}",
+            ui.dim("│"),
+            ui.dim(&format!("writing a {} call", self.name))
+        )];
+        out.extend(self.card.lines(ui, cols));
+        if let Some(line) = self.wrap.unfinished() {
+            out.push(format!("  {} {}", ui.dim("│"), ui.dim(line)));
+        }
+        out
+    }
+}
+
 /// One sealed tool result, kept for Ctrl+O.
 pub(super) struct KeptResult {
     pub(super) name: String,
@@ -197,6 +259,26 @@ mod tests {
     #[test]
     fn an_empty_card_takes_no_rows() {
         assert!(ToolCard::new("c").lines(&Ui::plain(), 80).is_empty());
+    }
+
+    #[test]
+    fn a_call_being_written_reads_as_the_file_it_holds() {
+        let file = "fn main() {\n\tprint(\"C:\\new \\\\ \\\"hi\\n\");\n}";
+        let json = serde_json::to_string(file).unwrap();
+        // Sent one character at a time, which splits every escape across two fragments.
+        let mut call = WritingCall::new("write_file");
+        for c in json.chars() {
+            call.push(&c.to_string(), 80);
+        }
+        let shown = call.lines(&Ui::plain(), 80);
+        assert_eq!(
+            shown[1..],
+            [
+                "  │ \"fn main() {",
+                r#"  │     print("C:\new \\ \"hi\n");"#,
+                "  │ }\"",
+            ]
+        );
     }
 
     #[test]
