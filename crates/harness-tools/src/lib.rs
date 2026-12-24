@@ -35,6 +35,7 @@ pub mod ask;
 pub mod canvas;
 pub mod fs;
 mod http_body;
+pub mod mcp;
 pub mod path_lock;
 pub mod plan;
 pub mod process;
