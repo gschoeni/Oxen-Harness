@@ -411,6 +411,7 @@ pub(crate) struct Screen {
     rule_at: std::cell::Cell<(usize, usize)>,
     selection: Option<Selection>,
     dragged: bool,
+    clipboard: Clipboard,
     #[cfg(unix)]
     printing: Option<capture::Capture>,
     #[cfg(unix)]
@@ -436,6 +437,7 @@ impl Screen {
             rule_at: std::cell::Cell::new((usize::MAX, 0)),
             selection: None,
             dragged: false,
+            clipboard: Clipboard::default(),
             #[cfg(unix)]
             printing: None,
             #[cfg(unix)]
@@ -998,6 +1000,10 @@ impl Screen {
         Outcome::Handled
     }
 
+    pub(crate) fn copy(&mut self, text: &str) {
+        self.clipboard.copy(text);
+    }
+
     /// End the selection here, for a press somewhere else.
     pub(crate) fn unselect(&mut self) {
         self.selection = None;
@@ -1060,27 +1066,41 @@ fn highlight(row: &str, left: usize, right: usize) -> String {
     format!("{before}\x1b[7m{inside}\x1b[27m{after}")
 }
 
-/// Put `text` on the clipboard, the system's own or, over SSH, the one at the
-/// other end, which only the terminal can reach.
-#[cfg(not(test))]
-pub(crate) fn copy(text: &str) {
-    use base64::Engine;
-    let remote = std::env::var_os("SSH_CONNECTION").is_some();
-    let copied = !remote
-        && arboard::Clipboard::new().is_ok_and(|mut c| c.set_text(text.to_string()).is_ok());
-    if !copied {
+#[derive(Default)]
+struct Clipboard {
+    /// On Linux the program that copied is the one that hands the text over
+    /// when it is pasted, for as long as this exists.
+    #[cfg(not(test))]
+    system: Option<arboard::Clipboard>,
+}
+
+impl Clipboard {
+    /// Put `text` on the clipboard, the system's own or, over SSH, the one at
+    /// the other end, which only the terminal can reach.
+    #[cfg(not(test))]
+    fn copy(&mut self, text: &str) {
+        use base64::Engine;
+        if std::env::var_os("SSH_CONNECTION").is_none() {
+            if self.system.is_none() {
+                self.system = arboard::Clipboard::new().ok();
+            }
+            let system = self.system.as_mut();
+            if system.is_some_and(|c| c.set_text(text).is_ok()) {
+                return;
+            }
+        }
         let encoded = base64::engine::general_purpose::STANDARD.encode(text);
         let mut out = std::io::stdout();
         let _ = write!(out, "\x1b]52;c;{encoded}\x07");
         let _ = out.flush();
     }
-}
 
-/// Tests copy into here. The real clipboard belongs to whoever runs them,
-/// and a test writing to it would replace what they had copied.
-#[cfg(test)]
-pub(crate) fn copy(text: &str) {
-    COPIED.with(|copied| *copied.borrow_mut() = Some(text.to_string()));
+    /// Tests copy into here. The real clipboard belongs to whoever runs them,
+    /// and a test writing to it would replace what they had copied.
+    #[cfg(test)]
+    fn copy(&mut self, text: &str) {
+        COPIED.with(|copied| *copied.borrow_mut() = Some(text.to_string()));
+    }
 }
 
 #[cfg(test)]

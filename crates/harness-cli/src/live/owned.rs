@@ -242,7 +242,9 @@ impl Live {
             Outcome::Ignored => return None,
             Outcome::Handled => self.notice = None,
             Outcome::Copied(text) => {
-                crate::screen::copy(&text);
+                if let Some(screen) = &self.screen {
+                    screen.borrow_mut().copy(&text);
+                }
                 let lines = text.lines().count();
                 let amount = match lines {
                     0 | 1 => format!("{} characters", text.chars().count()),
