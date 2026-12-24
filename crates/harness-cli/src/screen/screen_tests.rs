@@ -418,3 +418,16 @@ fn opening_a_step_near_the_top_keeps_it_in_view() {
     click(&mut screen, row, column);
     assert!(shows(&mut screen, "▾ thought"));
 }
+
+#[test]
+fn clicking_a_reply_longer_than_the_window_keeps_the_place() {
+    let (_, _, mut screen) = long_chat();
+    let before = rows(&mut screen);
+    click(&mut screen, 6, 10);
+    assert_eq!(rows(&mut screen), before);
+    screen.writing.say(&Ui::plain(), "more to say");
+    assert!(
+        shows(&mut screen, "more to say"),
+        "it still follows the end"
+    );
+}

@@ -1109,13 +1109,17 @@ impl Doc {
         let Some(item) = self.cursor.and_then(|c| self.item(c)).cloned() else {
             return;
         };
+        let fold = if open { Fold::Open } else { Fold::Closed };
         if self.hides_steps(&item) && open {
             self.opened_turns.insert(item.turn);
         } else if !open && item.answer && self.opened_turns.contains(&item.turn) {
             self.opened_turns.remove(&item.turn);
-        } else if item.can_fold() {
-            let fold = if open { Fold::Open } else { Fold::Closed };
+        } else if item.can_fold() && self.fold(&item) != fold {
             self.folds.insert(item.id, fold);
+        } else {
+            // Revealing something taller than the window goes to its first row,
+            // and a click on a reply would lose the reader's place in it.
+            return;
         }
         self.reveal(item.id);
     }
