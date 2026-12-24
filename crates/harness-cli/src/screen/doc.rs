@@ -15,7 +15,6 @@ use crate::markdown::{wrap_styled, MarkdownStream};
 use crate::theme::Ui;
 use crate::width::{fit, str_width};
 
-/// How much of the conversation shows before anything is folded by hand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub(crate) enum Detail {
     /// What you said and what the agent answered, and nothing else.
@@ -23,7 +22,6 @@ pub(crate) enum Detail {
     /// Also one line for every thought and tool call on the way.
     #[default]
     Steps,
-    /// Every thought, call, and result in full.
     All,
 }
 
@@ -45,7 +43,7 @@ impl Detail {
     }
 }
 
-/// Names an item for good, so folds and the reading position stay with it as
+/// Names an item for good. Folds and the reading position hold on to it while
 /// more arrives around it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct ItemId {
@@ -63,13 +61,12 @@ const NOTICE_ROWS: usize = 3;
 
 const QUESTION_ROWS: usize = 4;
 
-/// Parts above every real one, so a notice sorts after the message it followed.
+/// Above every real part, which sorts a notice after the message it followed.
 const NOTE_PART: u32 = 1 << 30;
 
-/// Under a message and what it started, and above any notice that followed it.
+/// Sorts under a message and what it started, and above any notice after it.
 const COMPACTED_PART: u32 = NOTE_PART - 1;
 
-/// What stands above the first message.
 const OPENING: ItemId = ItemId {
     seq: -1,
     part: NOTE_PART,
@@ -92,11 +89,9 @@ enum Body {
     Agent(AgentLink),
     /// Something the harness printed, like a warning or a command's output.
     Note(Vec<String>),
-    /// Something the harness logged.
     Log(String),
 }
 
-/// An agent started by a `spawn_agents` call, and where its own conversation is.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct AgentLink {
     pub(crate) session: String,
@@ -115,7 +110,6 @@ struct Item {
 }
 
 impl Item {
-    /// Whether it is part of the conversation itself.
     fn is_talk(&self) -> bool {
         matches!(self.body, Body::User(_) | Body::Say(_) | Body::Note(_))
     }
@@ -127,7 +121,6 @@ impl Item {
     }
 }
 
-/// How an item is drawn right now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Fold {
     Closed,
@@ -135,7 +128,6 @@ enum Fold {
     Raw,
 }
 
-/// Where the window sits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Scroll {
     /// At the end, moving as more arrives.
@@ -143,14 +135,12 @@ enum Scroll {
     /// `row` rows into an item, wherever that item ends up. Anchoring to the
     /// item keeps the reading position still while things fold above it.
     At { id: ItemId, row: usize },
-    /// `row` rows below the item `after`, in the reply still being written.
-    /// That reply has no item to anchor to until it is stored.
-    /// It only grows at its end, which makes a count from where it starts
-    /// hold the reader still while it is written.
+    /// `row` rows below the item `after`, in the reply still being written, which
+    /// has no item to anchor to until it is stored. The reply only grows at its
+    /// end, and a count from its start holds the reader still meanwhile.
     Live { after: Option<ItemId>, row: usize },
 }
 
-/// One row of the window.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Row {
     pub(crate) text: String,
@@ -218,10 +208,8 @@ pub(crate) struct Doc {
     held: Option<bool>,
     /// The newest item there was when the reader left the end.
     read_to: Option<ItemId>,
-    /// The item keys act on, while browsing.
     pub(crate) cursor: Option<ItemId>,
     query: String,
-    /// The items the query is found in, in order.
     found: Vec<ItemId>,
     cache: HashMap<ItemId, Cached>,
     /// Rows past the last item, which hold the reply as it is being written.
@@ -261,9 +249,6 @@ impl Doc {
         self.cache.clear();
     }
 
-    // --- content -----------------------------------------------------------
-
-    /// Carry over the notices from a conversation this one takes over from.
     pub(crate) fn keep_notes_of(&mut self, other: &Doc) {
         for body in &other.asides {
             self.aside(body.clone());
@@ -358,7 +343,6 @@ impl Doc {
         }
     }
 
-    /// Show something the harness has to say, after everything so far.
     pub(crate) fn note(&mut self, lines: Vec<String>) {
         self.aside(Body::Note(lines));
     }
@@ -384,9 +368,8 @@ impl Doc {
         self.asides.push(body);
     }
 
-    /// Draw a line under message `through`, the last one the model has only a
-    /// shorter version of. A later compaction covers what an earlier one did,
-    /// so there is one line, which moves.
+    /// `through` is the last message the model has only a shorter version of. A
+    /// later compaction covers what an earlier one did, and the one line moves to it.
     pub(crate) fn mark_compacted(&mut self, through: i64) {
         let id = ItemId {
             seq: through,
@@ -414,7 +397,6 @@ impl Doc {
         }
     }
 
-    /// The prompts of every agent a call started, with the call's item.
     pub(crate) fn agent_tasks(&self) -> Vec<(ItemId, String, String)> {
         let mut out = Vec::new();
         for item in &self.items {
@@ -437,7 +419,6 @@ impl Doc {
         out
     }
 
-    /// Put `agents` under the call that started them.
     pub(crate) fn link_agents(&mut self, call: ItemId, agents: Vec<AgentLink>) {
         let Some(at) = self.items.iter().position(|i| i.id == call) else {
             return;
@@ -470,7 +451,7 @@ impl Doc {
         }
     }
 
-    /// Something said that isn't stored yet, drawn the way it will be.
+    /// Drawn as it will be once stored, or it would change while being read.
     pub(crate) fn unsaved_prompt(&self, text: &str) -> Vec<String> {
         let id = ItemId {
             seq: i64::MAX,
@@ -485,7 +466,6 @@ impl Doc {
         self.draw(&item, Fold::Open, false)
     }
 
-    /// What is being written right now, below the last item.
     pub(crate) fn set_live(&mut self, mut rows: Vec<String>) {
         // Sets the end of the conversation off from what is under it.
         rows.push(String::new());
@@ -507,8 +487,6 @@ impl Doc {
             })
         )
     }
-
-    // --- what shows ---------------------------------------------------------
 
     fn shows(&self, item: &Item) -> bool {
         if self.detail == Detail::Talk && item.id == OPENING && self.turn > 0 {
@@ -537,9 +515,9 @@ impl Doc {
         })
     }
 
-    /// Whether steps of this item's turn are out of sight.
     fn hides_steps(&self, item: &Item) -> bool {
-        // Nearly every hidden step comes before the answer, so look there first.
+        // Nearly every hidden step comes before the answer, which makes that
+        // the quicker side to look on first.
         let Ok(at) = self.items.binary_search_by_key(&item.id, |i| i.id) else {
             return false;
         };
@@ -592,8 +570,6 @@ impl Doc {
         self.cache.insert(item.id, (key, rows.clone()));
         rows
     }
-
-    // --- drawing ------------------------------------------------------------
 
     fn draw(&self, item: &Item, fold: Fold, hides: bool) -> Vec<String> {
         let ui = &self.ui;
@@ -737,8 +713,6 @@ impl Doc {
         rows
     }
 
-    // --- the window ---------------------------------------------------------
-
     /// Returns whether rows were laid out for another width.
     pub(crate) fn resize(&mut self, width: usize, height: usize) -> bool {
         self.height = height.max(1);
@@ -836,7 +810,6 @@ impl Doc {
         (top, total)
     }
 
-    /// The question whose answer is at `top`, when it has scrolled off above.
     fn asked_above(&self, blocks: &[Block], top: usize) -> Option<ItemId> {
         let mut at = 0;
         let mut asked = None;
@@ -859,7 +832,6 @@ impl Doc {
             .is_some_and(|i| matches!(i.body, Body::User(_)))
     }
 
-    /// One row standing for a question, and which one it is.
     fn reminder(&self, id: ItemId) -> String {
         let Some(item) = self.item(id) else {
             return String::new();
@@ -880,7 +852,6 @@ impl Doc {
         )
     }
 
-    /// Put `id` at the top of the window.
     pub(crate) fn go_to(&mut self, id: ItemId) {
         let blocks = self.blocks();
         let above = blocks.iter().take_while(|b| b.id != id);
@@ -888,8 +859,6 @@ impl Doc {
         self.scroll_to_row(&blocks, top);
     }
 
-    /// Go to the question before or after the one being read. Past the last
-    /// one is the end.
     pub(crate) fn go_to_question(&mut self, down: bool) {
         let blocks = self.blocks();
         let (top, _) = self.top_of(&blocks);
@@ -912,7 +881,6 @@ impl Doc {
         }
     }
 
-    /// What has come in since the reader scrolled up.
     pub(crate) fn news(&self) -> Option<News> {
         let read_to = self.read_to.filter(|_| !self.following())?;
         let fresh = self.items.iter().filter(|i| i.id > read_to);
@@ -1007,9 +975,6 @@ impl Doc {
         }
     }
 
-    // --- browsing -----------------------------------------------------------
-
-    /// Put the cursor on the last item in view, or the first.
     pub(crate) fn start_browsing(&mut self, at_the_end: bool) {
         let (rows, _) = self.window();
         let mut shown = rows.iter().filter_map(|r| r.item);
@@ -1057,7 +1022,6 @@ impl Doc {
         self.reveal(ids[to]);
     }
 
-    /// Scroll within the item under the cursor if more of it lies that way.
     fn reads_on(&mut self, down: bool) -> bool {
         let Some(cursor) = self.cursor else {
             return false;
@@ -1147,7 +1111,6 @@ impl Doc {
         self.set_open(open);
     }
 
-    /// Show the item under the cursor as the JSON it is stored as, or stop.
     pub(crate) fn toggle_raw(&mut self) {
         let Some(item) = self.cursor.and_then(|c| self.item(c)) else {
             return;
@@ -1175,7 +1138,6 @@ impl Doc {
         }
     }
 
-    /// The text of the item under the cursor, as it was written.
     pub(crate) fn copy_text(&self) -> Option<String> {
         let item = self.item(self.cursor?)?;
         if self.fold(item) == Fold::Raw {
@@ -1184,8 +1146,6 @@ impl Doc {
         }
         Some(item_text(item))
     }
-
-    // --- searching ----------------------------------------------------------
 
     pub(crate) fn query(&self) -> &str {
         &self.query
@@ -1212,7 +1172,6 @@ impl Doc {
         (at.map_or(0, |n| n + 1), self.found.len())
     }
 
-    /// Go to the next match, opening whatever it is folded inside of.
     pub(crate) fn step_match(&mut self, down: bool) {
         let found = &self.found;
         let here = self.cursor.unwrap_or(ItemId { seq: -1, part: 0 });
@@ -1254,8 +1213,7 @@ impl Doc {
         rows_in(self.blocks())
     }
 
-    /// Every row but the opening ones, for leaving behind in the terminal on
-    /// the way out, where the opening was printed on the way in.
+    /// The opening stays out, since it was printed into the terminal at the start.
     pub(crate) fn parting_rows(&mut self) -> Vec<String> {
         let mut blocks = self.blocks();
         blocks.retain(|b| b.id != OPENING);
@@ -1332,7 +1290,6 @@ fn call_label(name: &str) -> &str {
     }
 }
 
-/// The drawings tools already have for their arguments, like a diff or a checklist.
 fn call_picture(ui: &Ui, name: &str, args: &str) -> Option<Vec<String>> {
     let mut parsed: Value = serde_json::from_str(args).ok()?;
     clean_strings(&mut parsed);
@@ -1352,7 +1309,6 @@ fn clean_strings(value: &mut Value) {
     }
 }
 
-/// What a call is about, when no single argument says it.
 fn call_gist(name: &str, args: &str) -> String {
     let parsed: Value = serde_json::from_str(args).unwrap_or_default();
     if name == harness_agent::FLEET_TOOL {
@@ -1371,7 +1327,6 @@ fn call_gist(name: &str, args: &str) -> String {
     first.unwrap_or_default().to_string()
 }
 
-/// A call's arguments the way a person would write them.
 fn readable_args(name: &str, args: &str) -> String {
     let Ok(parsed) = serde_json::from_str::<Value>(args) else {
         return args.to_string();
@@ -1434,7 +1389,7 @@ fn content_text(content: Option<&Value>) -> String {
     }
 }
 
-/// Where an image is, for opening it, since this screen doesn't draw them.
+/// This screen doesn't draw images, and a path at least lets the reader open one.
 fn image_text(part: &Value) -> String {
     let at = part.pointer("/image_url/url").and_then(Value::as_str);
     match at.filter(|at| !at.starts_with("data:")) {
@@ -1458,7 +1413,6 @@ pub(super) fn clean(line: &str) -> String {
     line.chars().filter(|c| !c.is_control()).collect()
 }
 
-/// [`clean`] for text that keeps its line breaks.
 pub(super) fn clean_lines(text: &str) -> String {
     text.split('\n').map(clean).collect::<Vec<_>>().join("\n")
 }
@@ -1479,8 +1433,8 @@ pub(super) fn wrap_plain(text: &str, width: usize) -> Vec<String> {
     at_least_one(text.lines().flat_map(wrap).collect())
 }
 
-/// Break code and output wherever the window ends, so every space in it is
-/// where it was.
+/// Break code and output wherever the window ends, which leaves every space in
+/// it where it was.
 pub(super) fn wrap_exact(text: &str, width: usize) -> Vec<String> {
     let width = width.max(10);
     let mut rows = Vec::new();

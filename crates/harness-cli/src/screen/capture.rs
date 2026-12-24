@@ -2,9 +2,9 @@
 //! slash command, its pickers, a warning between turns.
 //!
 //! They all write to stdout as if the terminal were theirs. While one runs,
-//! stdout is a pseudo terminal whose bytes go straight on to the real one, so
-//! pickers work, and into an emulator, so what is left on it afterwards can
-//! join the conversation and outlast the next repaint.
+//! stdout is a pseudo terminal whose bytes go two ways. The real terminal gets
+//! them at once, which keeps pickers working. An emulator gets them too, and what
+//! is left on it afterwards joins the conversation and outlasts the next repaint.
 
 use std::io::{self, Read, Write};
 use std::os::fd::OwnedFd;
@@ -31,8 +31,8 @@ pub(super) struct Capture {
 }
 
 impl Capture {
-    /// Take over stdout and stderr. `make_room` is written to the real terminal ahead of
-    /// the first output, so nothing moves for a command that prints nothing.
+    /// `make_room` waits for the first output, since a command that prints
+    /// nothing shouldn't move anything.
     pub(super) fn begin(cols: u16, rows: u16, make_room: String) -> io::Result<Self> {
         io::stdout().flush()?;
         let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY)?;
@@ -64,8 +64,7 @@ impl Capture {
         })
     }
 
-    /// Give them back. Returns the lines left on the terminal, or nothing
-    /// if it was never touched.
+    /// `None` when the terminal was never touched.
     pub(super) fn end(self) -> Option<Vec<String>> {
         let _ = io::stdout().flush();
         let _ = rustix::stdio::dup2_stdout(&self.stdout);

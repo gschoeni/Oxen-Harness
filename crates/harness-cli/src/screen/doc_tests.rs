@@ -16,7 +16,6 @@ fn call(id: &str, name: &str, args: Value) -> Value {
            "function": {"name": name, "arguments": args.to_string()}})
 }
 
-/// One question answered in three steps, then a second one answered at once.
 fn conversation() -> Vec<StoredMessage> {
     vec![
         stored(0, json!({"role": "system", "content": "You are helpful."})),

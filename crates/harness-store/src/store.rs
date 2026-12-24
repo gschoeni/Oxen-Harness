@@ -478,8 +478,6 @@ pub struct HistoryStore {
     conn: Mutex<Connection>,
 }
 
-/// A session started by another one, with enough to say which agent it is and
-/// how far it got.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChildSession {
     pub id: String,
@@ -494,7 +492,7 @@ pub struct StoredMessage {
     pub seq: i64,
     /// Unix seconds.
     pub created_at: i64,
-    /// Written by the harness in the user's role, not typed by the user.
+    /// Written by the harness in the user's role.
     pub synthetic: bool,
     pub message: serde_json::Value,
 }
@@ -1123,8 +1121,7 @@ impl HistoryStore {
         Ok(out)
     }
 
-    /// Every message after `after_seq` (-1 for all), with what the store knows
-    /// about each besides its JSON.
+    /// Pass -1 for every message.
     pub fn stored_messages_after(
         &self,
         session_id: &str,
@@ -1156,7 +1153,7 @@ impl HistoryStore {
         Ok(out)
     }
 
-    /// The sessions a session started directly (its agents), oldest first.
+    /// Only the ones it started directly, oldest first.
     pub fn child_sessions(&self, session_id: &str) -> Result<Vec<ChildSession>, HistoryError> {
         let conn = self.lock()?;
         let mut stmt = conn.prepare(

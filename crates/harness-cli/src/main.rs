@@ -604,8 +604,6 @@ async fn main() -> Result<()> {
     commands::update::relaunch_if_requested()
 }
 
-/// Whether the conversation gets a screen of its own, or is left to the
-/// terminal's scrollback.
 fn owns_screen(args: &Args) -> bool {
     cfg!(unix) && !args.inline && std::env::var_os("OXEN_HARNESS_INLINE").is_none()
 }

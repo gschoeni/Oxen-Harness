@@ -36,7 +36,6 @@ impl Logs {
     }
 }
 
-/// Send stderr to the terminal again.
 pub(super) fn end() {
     let terminal = TERMINAL
         .lock()

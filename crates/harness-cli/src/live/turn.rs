@@ -443,8 +443,8 @@ pub(crate) async fn read_idle(
             let (_, styled) = composer_prompt(ui, queue.len());
             println!("\n{styled}{}", ui.cream(text));
         } else if !stackable(text) {
-            // A message shows up there as itself. Only a command leaves
-            // nothing else to say what was asked for.
+            // The harness's own screen shows a message as itself. Only a command
+            // leaves nothing else to say what was asked for.
             println!("  {} {}", ui.accent("❯"), ui.strong(&ui.cream(text)));
         }
     }

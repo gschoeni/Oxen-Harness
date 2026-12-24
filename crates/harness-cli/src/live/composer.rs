@@ -325,8 +325,6 @@ impl Composer {
         true
     }
 
-    /// Swaps the paste chip covering `at` for the text it stands for, caret at
-    /// the end of that text. False when `at` is not on a paste chip.
     pub(super) fn open_paste_at(&mut self, at: usize) -> bool {
         if at >= self.buf.len() {
             return false;

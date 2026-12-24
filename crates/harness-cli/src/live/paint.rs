@@ -465,10 +465,9 @@ impl Live {
         let draft = self.draft_rows();
         let marked = self.draft_span().unwrap_or(0..0);
         let mut out: Vec<String> = Vec::new();
-        // A slash-command / argument suggestion hint sits just above the input
-        // while composing at idle (no spinner), so completions are discoverable.
-        // Enter's fold keys off the same predicate, so what it accepts is
-        // always what's on screen.
+        // The hint makes completions discoverable while composing at idle.
+        // Enter checks the same predicate, which keeps it from accepting
+        // anything that isn't on screen.
         if self.completion_showing() {
             out.extend(self.completion_hint(self.queue_box_w()));
         }
@@ -487,8 +486,8 @@ impl Live {
         out
     }
 
-    /// The draft wrapped into the box's rows and cut to the ones that fit
-    /// around the caret, for drawing it and for finding what a press lands on.
+    /// Drawing the draft and finding what a press lands on both start from these
+    /// rows, which keeps the two in agreement.
     pub(super) fn draft_rows(&self) -> DraftRows {
         let (plain_prompt, _) = composer_prompt(&self.ui, self.previews.len());
         let prompt_w = str_width(&plain_prompt);
@@ -541,8 +540,8 @@ impl Live {
         }
     }
 
-    /// The frame row the draft's first shown row is drawn on, under the
-    /// conversation, the pinned rows, and the completion hint.
+    /// A press finds its place in the draft by counting from this row, and
+    /// anything new drawn above the draft has to be counted here too.
     pub(super) fn draft_top(&self) -> usize {
         let plan = self.pinned_plan();
         let pinned = plan.sections.iter();

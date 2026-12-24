@@ -35,8 +35,8 @@ pub(super) fn lend(rows: Vec<String>) -> Lent {
     Lent(())
 }
 
-/// Draw a picker's `card` under the conversation. Returns whether there is one
-/// to draw it under. Without one, the card is the caller's to draw.
+/// False when there is no conversation to draw it under, and then the card is
+/// the caller's to draw.
 pub(crate) fn draw(out: &mut impl Write, card: &[String]) -> io::Result<bool> {
     let Some(frame) = with(|behind| {
         let (_, rows) = crossterm::terminal::size().unwrap_or((80, 24));
@@ -56,13 +56,12 @@ pub(crate) fn draw(out: &mut impl Write, card: &[String]) -> io::Result<bool> {
     Ok(true)
 }
 
-/// Scroll if that is what `event` asks for. Returns whether it was.
 pub(crate) fn scroll(event: &Event) -> bool {
     with(|behind| behind.scroll(event)).unwrap_or(false)
 }
 
-/// Add what was answered, for the next question to be asked under it. Returns
-/// whether there is a conversation to add it to.
+/// The next question is asked under this answer, which the picker's copy of the
+/// conversation would otherwise lack. False when there is no such copy.
 pub(crate) fn add(lines: &[String]) -> bool {
     with(|behind| {
         behind.rows.extend_from_slice(lines);

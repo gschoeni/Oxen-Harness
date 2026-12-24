@@ -304,9 +304,7 @@ struct Live {
     /// Ctrl-C's "again leaves · d labels" options. Cleared on any other key so
     /// it never lingers past the moment it applies to.
     notice: Option<String>,
-    /// The conversation's own window, when the harness has the whole screen.
     screen: Option<Rc<RefCell<crate::screen::Screen>>>,
-    /// The rows on screen as last drawn, when it does.
     drawn: Vec<String>,
     drawn_at: Option<std::time::Instant>,
     draft_selection: Option<owned::DraftSelection>,
@@ -331,8 +329,8 @@ impl Live {
         live
     }
 
-    /// Draw on the harness's own screen. The scroll region and everything
-    /// written into it stay silent from here on.
+    /// The scroll region stays silent from here on. Anything written into it
+    /// would land on top of the frame.
     fn use_screen(&mut self, screen: Rc<RefCell<crate::screen::Screen>>) {
         screen.borrow_mut().set_ui(&self.ui);
         self.region.set_muted(true);
@@ -814,8 +812,8 @@ impl Live {
 
     // --- key handling -------------------------------------------------------
 
-    /// A key typed while no turn runs. The notice answered the key before this
-    /// one, and clearing it first lets this key's own result, like a copy, show.
+    /// The notice answered the key before this one. Clearing it first lets this
+    /// key's own result, like a copy, show.
     pub(super) fn idle_key(&mut self, key: KeyEvent, queue_len: usize) -> KeyAction {
         self.set_notice(None);
         let action = self.handle_key(key, queue_len);
@@ -1129,7 +1127,7 @@ impl Live {
         self.bell();
         self.region.set_muted(true);
         let behind = self.screen.clone().map(|screen| {
-            // Scroll to the end, so the picker sits under the newest message.
+            // The picker belongs right under the newest message.
             screen.borrow_mut().show_end();
             self.render();
             screen.borrow_mut().lend_to_picker(self.cols as usize)
@@ -1214,7 +1212,6 @@ mod tests {
         assert_eq!(crate::screen::copied().as_deref(), Some("hello world"));
     }
 
-    /// A live view on its own screen, drawn into a capture, with `draft` typed.
     fn drafting(draft: &str) -> super::Live {
         let (mut l, _) = super::test_support::capture_live(40, 16);
         let store = std::sync::Arc::new(harness_store::HistoryStore::open_in_memory().unwrap());
@@ -1229,7 +1226,6 @@ mod tests {
         l
     }
 
-    /// The cell `word` starts at, as drawn.
     fn cell(l: &super::Live, word: &str) -> (u16, u16) {
         let rows = l.drawn.iter().map(|r| crate::screen::doc::plain(r));
         let found = rows.enumerate().find_map(|(n, row)| {
@@ -1309,13 +1305,11 @@ mod tests {
             assert!(matches!(action, KeyAction::Redraw), "{chord} {action:?}");
         }
         assert_eq!(l.composer.text(), "a long draft");
-        // The first Ctrl+C at rest shows the draft, and only the next is about it.
         l.idle_key(ctrl_c(), 0);
         assert!(!l.draft_is_covered());
         assert_eq!(l.composer.text(), "a long draft");
         assert!(matches!(l.idle_key(ctrl_c(), 0), KeyAction::Interrupt));
 
-        // Walking the steps covers it too, and has no text for a paste.
         l.composer.set_text("");
         l.idle_key(key(KeyCode::Tab), 0);
         assert!(l.draft_is_covered());
@@ -1323,7 +1317,7 @@ mod tests {
         l.insert_paste("pasted");
         l.idle_key(ctrl(KeyCode::Char('u')), 0);
         assert_eq!(l.composer.text(), "a long draft");
-        // During a turn it is still the way to stop.
+        // This is the path a key takes during a turn, where Ctrl+C has to stop it.
         assert!(matches!(l.handle_key(ctrl_c(), 0), KeyAction::Interrupt));
     }
 

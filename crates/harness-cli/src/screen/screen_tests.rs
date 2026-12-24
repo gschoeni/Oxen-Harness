@@ -317,7 +317,7 @@ fn help_opens_every_way_it_says_and_closes_to_where_you_were() {
         assert!(shows(&mut screen, "answer 3 line 20"));
         assert_eq!(screen.focus, Focus::Composer);
     }
-    // A question mark in a draft is a question mark.
+    // With a draft open, a question mark is something being typed.
     let mark = KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE);
     assert_eq!(screen.key(mark, true), Outcome::Ignored);
 }
@@ -344,7 +344,6 @@ fn finding_from_a_draft_goes_back_to_it() {
     assert!(shows(&mut screen, "answer 1 line 7"), "the place is kept");
 }
 
-/// The row and column `text` starts at, as last drawn.
 fn cell(screen: &mut Screen, text: &str) -> (u16, u16) {
     let drawn = screen.frame(60, 12, Vec::new());
     let row = drawn.iter().position(|r| r.contains(text)).unwrap();

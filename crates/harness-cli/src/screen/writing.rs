@@ -18,7 +18,8 @@ pub(crate) struct Writing {
 }
 
 impl Writing {
-    /// The message being written is in the store, so it is drawn from there.
+    /// The message is drawn from the store now, and would show twice if it
+    /// stayed here.
     pub(crate) fn stored(&mut self) {
         *self = Self::default();
     }
@@ -41,7 +42,7 @@ impl Writing {
         starts
     }
 
-    /// Text that never made it to the store, so it isn't lost with the turn.
+    /// A reply cut off before it was stored would be lost with the turn.
     pub(crate) fn take_unstored(&mut self) -> Option<String> {
         let reply = std::mem::take(self).reply?.raw;
         (!reply.trim().is_empty()).then_some(reply)
@@ -53,7 +54,7 @@ impl Writing {
         if thought > 0 && !self.thinking.trim().is_empty() {
             let width = cols.saturating_sub(7).max(10);
             let text = self.thinking.trim();
-            // Only the end shows, so only the end is worth wrapping.
+            // Only the end shows, which makes only the end worth wrapping.
             let from = text.len().saturating_sub(thought.saturating_mul(width * 4));
             let from = (from..text.len()).find(|n| text.is_char_boundary(*n));
             let mut lines = wrap_plain(&text[from.unwrap_or(0)..], width);

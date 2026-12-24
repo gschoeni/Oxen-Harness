@@ -48,7 +48,6 @@ thread_local! {
     static CURRENT: RefCell<Option<Rc<RefCell<Screen>>>> = const { RefCell::new(None) };
 }
 
-/// The screen this session draws on, when it has its own.
 pub(crate) fn current() -> Option<Rc<RefCell<Screen>>> {
     CURRENT.with(|c| c.borrow().clone())
 }
@@ -57,7 +56,6 @@ pub(crate) fn current() -> Option<Rc<RefCell<Screen>>> {
 pub(crate) struct Session(());
 
 impl Session {
-    /// Take the terminal over. `opening` stands above the first message.
     pub(crate) fn open(ui: &Ui, store: &Arc<HistoryStore>, session: &str, opening: &str) -> Self {
         let mut screen = Screen::new(ui.clone(), store.clone(), session, opening);
         #[cfg(unix)]
@@ -157,8 +155,8 @@ fn give_up_terminal() {
     {
         logs::end();
         // Stdout may be a running command's capture, whose bytes reach the
-        // terminal through a thread that stops with the process, so this writes
-        // to the terminal itself.
+        // terminal through a thread that stops with the process. Only the
+        // terminal itself is sure to get this.
         if let Some(mut terminal) = TERMINAL.get() {
             let _ = write!(terminal, "{LEAVE}{RESTORE}");
             let _ = crossterm::terminal::disable_raw_mode();
@@ -187,8 +185,6 @@ fn leave_before_panicking() {
     });
 }
 
-/// Let whatever runs next print to the terminal, after the conversation.
-/// `make_room` readies the terminal for it, once it prints something.
 pub(crate) fn hand_over(make_room: String) {
     let Some(screen) = current() else { return };
     let (cols, rows) = crossterm::terminal::size().unwrap_or((80, 24));
@@ -201,7 +197,6 @@ pub(crate) fn hand_over(make_room: String) {
     let _ = (screen, cols, rows, make_room);
 }
 
-/// Take the terminal back, keeping what was printed as part of the conversation.
 pub(crate) fn take_back() {
     let Some(screen) = current() else { return };
     #[cfg(unix)]
@@ -225,7 +220,6 @@ fn enter() {
     let _ = out.flush();
 }
 
-/// Run something that needs the terminal itself, like an editor.
 pub(crate) fn lend<T>(run: impl FnOnce() -> T) -> T {
     if current().is_none() {
         return run();
@@ -240,7 +234,6 @@ pub(crate) fn lend<T>(run: impl FnOnce() -> T) -> T {
     result
 }
 
-/// One conversation being looked at.
 struct View {
     doc: Doc,
     session: String,
@@ -262,9 +255,8 @@ impl View {
         }
     }
 
-    /// Bring in what was stored since the last look. Returns whether anything
-    /// was. Nothing already read changes, since a rewind goes on in a copy of
-    /// the session.
+    /// Looking past the last message is enough. Nothing already read changes,
+    /// since a rewind goes on in a copy of the session. True when there was more.
     fn sync(&mut self, store: &HistoryStore) -> bool {
         let last = self.doc.last_seq();
         let Ok(news) = store.stored_messages_after(&self.session, last) else {
@@ -345,7 +337,6 @@ fn has_replied(child: &ChildSession) -> bool {
     })
 }
 
-/// What the keyboard is for right now.
 #[derive(Debug, Clone, PartialEq)]
 enum Focus {
     Composer,
@@ -354,10 +345,8 @@ enum Focus {
     Find(String, bool),
 }
 
-/// What became of a key or a click.
 #[derive(Debug, PartialEq)]
 pub(crate) enum Outcome {
-    /// Someone else's.
     Ignored,
     Handled,
     Copied(String),
@@ -371,7 +360,6 @@ struct Selection {
 }
 
 impl Selection {
-    /// The columns of `row` it covers.
     fn columns(&self, row: usize) -> Option<(usize, usize)> {
         let (start, end) = if self.from <= self.to {
             (self.from, self.to)
@@ -392,7 +380,6 @@ pub(crate) struct Screen {
     /// The conversation, then each agent looked into from there.
     views: Vec<View>,
     focus: Focus,
-    /// What the model is writing, until it is stored.
     pub(crate) writing: Writing,
     /// The window as last drawn, for telling what a click landed on.
     shown: Vec<Row>,
@@ -469,12 +456,10 @@ impl Screen {
         }
     }
 
-    /// Back to the newest message of the main conversation.
     pub(crate) fn show_end(&mut self) {
         self.write_again();
     }
 
-    /// Let a picker draw the conversation behind it and scroll that.
     pub(crate) fn lend_to_picker(&mut self, cols: usize) -> behind::Lent {
         let doc = &mut self.views[0].doc;
         doc.resize(cols, 1);
@@ -510,10 +495,8 @@ impl Screen {
         self.views.len() > 1 || top.agents.values().flatten().any(|a| a.state == "working")
     }
 
-    // --- drawing ------------------------------------------------------------
-
-    /// The rows of the conversation's window. `activity` goes under whatever
-    /// is being written, like a running command's output or the spinner.
+    /// `activity` goes under whatever is being written, like a running command's
+    /// output or the spinner.
     pub(crate) fn frame(&mut self, cols: usize, rows: usize, activity: Vec<String>) -> Vec<String> {
         let detail = self.views[0].doc.detail;
         let mut live = Vec::new();
@@ -562,7 +545,6 @@ impl Screen {
         drawn
     }
 
-    /// The rule between the conversation and the composer, which says where you are.
     pub(crate) fn rule(&self, cols: usize, row: usize) -> String {
         use crate::width::{fit, str_width};
         let ui = &self.ui;
@@ -673,15 +655,12 @@ impl Screen {
         Some(line.into_iter().map(|l| format!("  {l}")).collect())
     }
 
-    /// The conversation as it stands, for the terminal to keep.
     fn parting_rows(&mut self) -> Vec<String> {
         let (cols, _) = crossterm::terminal::size().unwrap_or((80, 24));
         self.views.truncate(1);
         self.views[0].doc.resize(cols as usize, 1);
         self.views[0].doc.parting_rows()
     }
-
-    // --- keys ---------------------------------------------------------------
 
     /// `typing` is whether the composer has anything in it, or any other use
     /// for the keys that move.
@@ -695,7 +674,8 @@ impl Screen {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
-        // Copying clears the highlight, so the next Ctrl+C interrupts as usual.
+        // Copying clears the highlight, which frees the next Ctrl+C to
+        // interrupt as usual.
         let highlighted = self.selection.take().filter(|_| self.dragged);
         if let Some(selection) = highlighted.filter(|_| ctrl && key.code == KeyCode::Char('c')) {
             return Outcome::Copied(self.selected(selection));
@@ -744,14 +724,12 @@ impl Screen {
         }
     }
 
-    /// Whether the find box or the keys of the step browser stand where the
-    /// draft was.
     pub(crate) fn covers_draft(&self) -> bool {
         self.focus != Focus::Composer
     }
 
-    /// Paste where the draft was. Only the find box takes text, and a line of
-    /// it at a time, since that is all a row can match.
+    /// Only the find box takes text, and only a line of it, since that is all a
+    /// row can match.
     pub(crate) fn paste(&mut self, text: &str) {
         if let Focus::Find(before, _) = &self.focus {
             let line = doc::clean(text.trim().lines().next().unwrap_or_default());
@@ -759,7 +737,6 @@ impl Screen {
         }
     }
 
-    /// Look for `text`, staying on the match it is on while that still matches.
     fn find(&mut self, text: String) {
         self.doc().set_query(&text);
         if self.doc().matches().0 == 0 {
@@ -770,8 +747,8 @@ impl Screen {
         }
     }
 
-    /// A key pressed with Ctrl or Alt while the draft is covered. Nearly all of
-    /// them edit the draft or send it, and nobody can see what they would do.
+    /// Nearly every key pressed with Ctrl or Alt edits the draft or sends it, and
+    /// while the draft is covered nobody can see what that would do.
     fn chord(&mut self, code: KeyCode, ctrl: bool, typing: bool) -> Outcome {
         let finding = match &self.focus {
             Focus::Find(text, _) => Some(text.clone()),
@@ -780,7 +757,7 @@ impl Screen {
         match (code, finding) {
             (KeyCode::Char('c'), _) if ctrl => return Outcome::Ignored,
             (KeyCode::Char('d'), _) if ctrl && !typing => return Outcome::Ignored,
-            // Reading the clipboard ends in `paste`.
+            // Reading the clipboard ends in paste().
             (KeyCode::Char('v'), Some(_)) if ctrl => return Outcome::Ignored,
             // These watch and stop running agents.
             (KeyCode::Char('0'..='9' | '[' | ']' | 'x') | KeyCode::Left | KeyCode::Right, _)
@@ -864,7 +841,6 @@ impl Screen {
         Outcome::Handled
     }
 
-    /// Jump between what was asked, with the keys staying where they are.
     fn question(&mut self, down: bool) {
         self.doc().go_to_question(down);
         if self.focus == Focus::Browse {
@@ -872,7 +848,6 @@ impl Screen {
         }
     }
 
-    /// Every key and command, over the conversation until it is closed.
     pub(crate) fn show_help(&mut self) {
         if self.view().is_help {
             return;
@@ -893,7 +868,6 @@ impl Screen {
         }
     }
 
-    /// Give the draft its place back, with the conversation left where it is.
     pub(crate) fn uncover_draft(&mut self) {
         self.selection = None;
         self.views.truncate(1);
@@ -906,7 +880,6 @@ impl Screen {
         self.doc().scroll_to_end();
     }
 
-    /// Open what the cursor is on, or fold it back unless `only_open`.
     fn open(&mut self, only_open: bool) {
         if let Some(agent) = self.doc().agent_at_cursor() {
             self.enter_agent(agent);
@@ -935,8 +908,6 @@ impl Screen {
         self.views.pop();
         self.sync();
     }
-
-    // --- mouse --------------------------------------------------------------
 
     pub(crate) fn mouse(&mut self, mouse: MouseEvent) -> Outcome {
         let outcome = self.point(mouse);
@@ -981,8 +952,8 @@ impl Screen {
                     return Outcome::Ignored;
                 }
                 if !self.dragged {
-                    // Opening a step scrolls to it from where the window goes
-                    // once nothing holds it.
+                    // Opening a step scrolls to it, and letting go of the window
+                    // afterwards would move it away again.
                     self.unselect();
                     self.click(at.0);
                 }
@@ -996,13 +967,11 @@ impl Screen {
         self.clipboard.copy(text);
     }
 
-    /// End the selection here, for a press somewhere else.
     pub(crate) fn unselect(&mut self) {
         self.selection = None;
         self.let_go();
     }
 
-    /// Stop holding the window still, unless something in it is highlighted.
     fn let_go(&mut self) {
         if self.selection.is_none() {
             for view in &mut self.views {
@@ -1048,8 +1017,8 @@ fn cells(text: &str, left: usize, right: usize) -> String {
     text.chars().filter(within).collect()
 }
 
-/// A row with the columns from `left` to `right` reversed. The row loses its
-/// colors while selected, since they can start and end anywhere inside.
+/// The row loses its colors while selected, since they can start and end
+/// anywhere inside.
 fn highlight(row: &str, left: usize, right: usize) -> String {
     let text = doc::plain(row);
     let before = cells(&text, 0, left);
@@ -1067,8 +1036,7 @@ struct Clipboard {
 }
 
 impl Clipboard {
-    /// Put `text` on the clipboard, the system's own or, over SSH, the one at
-    /// the other end, which only the terminal can reach.
+    /// Over SSH the clipboard is at the other end, which only the terminal reaches.
     #[cfg(not(test))]
     fn copy(&mut self, text: &str) {
         use base64::Engine;
@@ -1100,7 +1068,6 @@ thread_local! {
     static COPIED: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
-/// What the last copy on this thread was.
 #[cfg(test)]
 pub(crate) fn copied() -> Option<String> {
     COPIED.with(|copied| copied.borrow().clone())

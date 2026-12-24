@@ -22,10 +22,10 @@ use super::{KeyAction, Live};
 /// to the eye and leaves the rest of the time to the turn.
 const FRAME: Duration = Duration::from_millis(33);
 
-/// A drag across the draft. Its ends are places in the draft's text, which
-/// lets a copy give back what was typed without the wrapping or the prompt.
+/// Its ends are places in the draft's text, which lets a copy give back what was
+/// typed without the wrapping or the prompt.
 pub(super) struct DraftSelection {
-    /// The draft it was made on. Any change to that ends it.
+    /// The draft it was made on, kept because any edit ends the selection.
     draft: Vec<char>,
     from: Spot,
     to: Spot,
@@ -62,7 +62,6 @@ impl Live {
         self.screen.is_some()
     }
 
-    /// Whether something on the harness's own screen stands where the draft was.
     pub(super) fn draft_is_covered(&self) -> bool {
         self.screen
             .as_ref()
@@ -81,7 +80,6 @@ impl Live {
             )
     }
 
-    /// Catch up with the store. Returns whether there is a screen to do it for.
     pub(super) fn sync_screen(&mut self) -> bool {
         let Some(screen) = &self.screen else {
             return false;
@@ -90,7 +88,6 @@ impl Live {
         true
     }
 
-    /// When the idle prompt should look for news from agents.
     pub(super) fn screen_tick_due(&self) -> Option<Instant> {
         let screen = self.screen.as_ref()?;
         let due = screen.borrow().needs_ticks();
@@ -101,7 +98,7 @@ impl Live {
         self.screen_tick_due().is_some() && self.sync_screen()
     }
 
-    /// Show what was just sent until the agent has stored it.
+    /// Until the agent stores the prompt, this is all there is to show of it.
     pub(super) fn show_asked(&mut self, text: &str) {
         if let Some(screen) = &self.screen {
             let text = text.trim();
@@ -109,7 +106,6 @@ impl Live {
         }
     }
 
-    /// Keep a reply that was cut off before it could be stored.
     pub(super) fn keep_unstored(&mut self) {
         let Some(screen) = &self.screen else { return };
         let mut screen = screen.borrow_mut();
@@ -136,8 +132,7 @@ impl Live {
         self.flush_paint();
     }
 
-    /// Select in the draft, for a drag that starts there. `None` leaves the
-    /// event to the conversation.
+    /// `None` leaves the event to the conversation.
     fn draft_mouse(&mut self, mouse: MouseEvent) -> Option<Outcome> {
         let at = (mouse.row as usize, mouse.column as usize);
         match mouse.kind {
@@ -171,8 +166,7 @@ impl Live {
         Some(Outcome::Handled)
     }
 
-    /// The place in the draft under a cell of the frame. Off the draft, `clamp`
-    /// takes its nearer end, the way a drag past the text does.
+    /// Off the draft, `clamp` takes its nearer end, as a drag past it should.
     fn draft_spot(&self, (row, column): (usize, usize), clamp: bool) -> Option<Spot> {
         let cols = self.cols as usize;
         if self
@@ -204,8 +198,6 @@ impl Live {
         Some(Spot::at(line.start + line.chars.len()))
     }
 
-    /// The part of the draft a drag covers, while the draft is still the one
-    /// it was made on.
     pub(super) fn draft_span(&self) -> Option<Range<usize>> {
         let selection = self.draft_selection.as_ref().filter(|s| s.dragged)?;
         if selection.draft != self.composer.chars() {
@@ -216,7 +208,7 @@ impl Live {
         Some(start..end.min(selection.draft.len()))
     }
 
-    /// Offer a key to the conversation. `None` leaves it to the composer.
+    /// `None` leaves the key to the composer.
     pub(super) fn screen_key(&mut self, key: KeyEvent) -> Option<KeyAction> {
         let screen = self.screen.clone()?;
         let span = self.draft_span();
@@ -257,15 +249,13 @@ impl Live {
         Some(KeyAction::Redraw)
     }
 
-    /// Draw now if the last frame was long enough ago. The ticker picks up
-    /// whatever this leaves.
+    /// A frame skipped here isn't lost, since the ticker draws what this leaves.
     pub(super) fn flush_frame(&mut self) {
         if self.owns_screen() && self.drawn_at.is_none_or(|at| at.elapsed() >= FRAME) {
             self.flush_paint();
         }
     }
 
-    /// Rows under the text being written, like a running command or the spinner.
     fn activity(&self) -> Vec<String> {
         let mut rows = Vec::new();
         let card = self.tool_card_lines();
@@ -280,7 +270,6 @@ impl Live {
         rows
     }
 
-    /// Draw the frame, rewriting only the rows that changed.
     pub(super) fn paint_screen(&mut self, plan: &PinnedPlan, everything: bool) {
         let Some(screen) = self.screen.clone() else {
             return;
