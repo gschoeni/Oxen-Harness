@@ -45,8 +45,8 @@ impl Detail {
     }
 }
 
-/// Names an item for as long as its message exists, so folds and the reading
-/// position survive a reload.
+/// Names an item for good, so folds and the reading position stay with it as
+/// more arrives around it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct ItemId {
     seq: i64,
@@ -204,8 +204,8 @@ pub(crate) struct Doc {
     stored: HashMap<i64, StoredMessage>,
     last_seq: i64,
     turn: usize,
-    /// What was said here that no message holds, and the message it followed.
-    asides: Vec<(i64, Body)>,
+    /// What was said here that no message holds.
+    asides: Vec<Body>,
     /// The line that says the model has less than what is above it.
     compacted: Option<ItemId>,
     pub(crate) detail: Detail,
@@ -265,34 +265,13 @@ impl Doc {
 
     /// Carry over the notices from a conversation this one takes over from.
     pub(crate) fn keep_notes_of(&mut self, other: &Doc) {
-        for (_, body) in &other.asides {
+        for body in &other.asides {
             self.aside(body.clone());
         }
     }
 
     pub(crate) fn last_seq(&self) -> i64 {
         self.last_seq
-    }
-
-    /// Replace the conversation, keeping folds, notices, and the position.
-    pub(crate) fn reload(&mut self, messages: Vec<StoredMessage>) {
-        self.items.clear();
-        self.stored.clear();
-        self.cache.clear();
-        self.last_seq = -1;
-        self.turn = 0;
-        let last = messages.last().map_or(-1, |m| m.seq);
-        self.asides.retain(|(after, _)| *after <= last);
-        let mut asides = std::mem::take(&mut self.asides).into_iter().peekable();
-        for message in messages {
-            while let Some((_, body)) = asides.next_if(|(after, _)| *after < message.seq) {
-                self.aside(body);
-            }
-            self.append(message);
-        }
-        for (_, body) in asides {
-            self.aside(body);
-        }
     }
 
     pub(crate) fn append(&mut self, stored: StoredMessage) {
@@ -402,7 +381,7 @@ impl Doc {
             body: body.clone(),
             answer: false,
         });
-        self.asides.push((self.last_seq, body));
+        self.asides.push(body);
     }
 
     /// Draw a line under message `through`, the last one the model has only a
@@ -516,11 +495,6 @@ impl Doc {
     fn item(&self, id: ItemId) -> Option<&Item> {
         let at = self.items.binary_search_by_key(&id, |i| i.id).ok()?;
         self.items.get(at)
-    }
-
-    /// Whether the newest message here is still the one the store has there.
-    pub(crate) fn ends_with(&self, message: &StoredMessage) -> bool {
-        self.stored.get(&self.last_seq) == Some(message)
     }
 
     pub(crate) fn finished(&self, call: ItemId) -> bool {

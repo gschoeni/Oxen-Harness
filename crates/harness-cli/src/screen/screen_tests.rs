@@ -78,7 +78,7 @@ fn text_shows_before_its_line_is_finished() {
 }
 
 #[test]
-fn a_rewound_conversation_is_read_again() {
+fn following_a_fork_shows_its_messages() {
     let (store, session) = store();
     say(&store, &session, "user", "first");
     say(&store, &session, "assistant", "second");

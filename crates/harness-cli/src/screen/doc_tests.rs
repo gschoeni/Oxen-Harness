@@ -40,10 +40,16 @@ fn conversation() -> Vec<StoredMessage> {
     ]
 }
 
+fn fill(doc: &mut Doc, messages: Vec<StoredMessage>) {
+    for message in messages {
+        doc.append(message);
+    }
+}
+
 fn doc(detail: Detail, height: usize) -> Doc {
     let mut doc = Doc::new(Ui::plain(), detail);
     doc.resize(60, height);
-    doc.reload(conversation());
+    fill(&mut doc, conversation());
     doc
 }
 
@@ -170,7 +176,7 @@ fn raw_shows_the_stored_message() {
 fn new_messages_move_the_window_only_when_it_is_at_the_end() {
     let mut doc = Doc::new(Ui::plain(), Detail::Steps);
     doc.resize(60, 6);
-    doc.reload(long_conversation(20));
+    fill(&mut doc, long_conversation(20));
     assert!(has(&mut doc, "answer 19"));
     doc.append(stored(40, json!({"role": "user", "content": "one more"})));
     assert!(has(&mut doc, "one more"));
@@ -188,7 +194,7 @@ fn new_messages_move_the_window_only_when_it_is_at_the_end() {
 fn a_reply_taller_than_the_window_can_be_scrolled_while_it_is_written() {
     let mut doc = Doc::new(Ui::plain(), Detail::All);
     doc.resize(60, 6);
-    doc.reload(long_conversation(3));
+    fill(&mut doc, long_conversation(3));
     let thought = |rows: usize| {
         (0..rows)
             .map(|n| format!("thinking {n}"))
@@ -218,7 +224,7 @@ fn the_reading_position_survives_a_resize_and_folds_above_it() {
         m.seq += 10;
         m
     }));
-    doc.reload(messages);
+    fill(&mut doc, messages);
     doc.scroll_by(-30);
     // The first line can be the question above, which is drawn to fit.
     let top = text(&mut doc)[1].clone();
@@ -232,7 +238,7 @@ fn the_reading_position_survives_a_resize_and_folds_above_it() {
 fn stepping_back_a_turn_lands_on_what_was_asked() {
     let mut doc = Doc::new(Ui::plain(), Detail::Steps);
     doc.resize(60, 6);
-    doc.reload(long_conversation(20));
+    fill(&mut doc, long_conversation(20));
     doc.start_browsing(true);
     doc.step_turn(false);
     doc.step_turn(false);
@@ -265,7 +271,7 @@ fn agents_sit_between_their_call_and_the_next_one() {
         call("a", "spawn_agents", agents),
         call("b", "read_file", json!({"path": "after.rs"})),
     ]});
-    doc.reload(vec![stored(0, message)]);
+    fill(&mut doc, vec![stored(0, message)]);
     let tasks = doc.agent_tasks();
     assert_eq!(tasks.len(), 2);
     let links = tasks.iter().map(|(_, name, _)| AgentLink {
@@ -287,12 +293,10 @@ fn agents_sit_between_their_call_and_the_next_one() {
 }
 
 #[test]
-fn notices_stay_where_they_were_said_after_a_reload() {
+fn a_notice_stays_where_it_was_said() {
     let mut doc = doc(Detail::Talk, 40);
     doc.note(vec!["  model set".into()]);
-    let mut messages = conversation();
-    messages.push(stored(7, json!({"role": "user", "content": "go on"})));
-    doc.reload(messages);
+    doc.append(stored(7, json!({"role": "user", "content": "go on"})));
     let rows = text(&mut doc);
     let at = |wanted: &str| rows.iter().position(|r| r.contains(wanted)).unwrap();
     assert!(at("Any time.") < at("model set"), "{rows:?}");
@@ -305,18 +309,21 @@ fn control_characters_in_output_never_reach_the_screen() {
     doc.resize(60, 30);
     let edit =
         json!({"path": "a.go", "old_string": "\tx := 1\u{1b}[2J", "new_string": "\tx := 2\r"});
-    doc.reload(vec![
-        stored(
-            0,
-            json!({"role": "assistant", "content": "```go\n\treturn\u{1b}[2J\n```",
+    fill(
+        &mut doc,
+        vec![
+            stored(
+                0,
+                json!({"role": "assistant", "content": "```go\n\treturn\u{1b}[2J\n```",
                    "tool_calls": [call("a", "run_shell", json!({"command": "x"})),
                                   call("b", "edit_file", edit)]}),
-        ),
-        stored(
-            1,
-            json!({"role": "tool", "tool_call_id": "a", "content": "\u{1b}[2Jred\u{7}\r\n\tindented"}),
-        ),
-    ]);
+            ),
+            stored(
+                1,
+                json!({"role": "tool", "tool_call_id": "a", "content": "\u{1b}[2Jred\u{7}\r\n\tindented"}),
+            ),
+        ],
+    );
     let mut reply = crate::screen::Writing::default();
     for piece in ["```go\n", "\tret", "urn\u{1b}[2J\n", "\tunfinished\r"] {
         reply.say(&Ui::plain(), piece);
@@ -337,13 +344,16 @@ fn indentation_in_code_and_output_is_kept() {
     doc.resize(40, 20);
     let run = call("a", "run_shell", json!({"command": "x"}));
     let output = "def f():\n    return  1";
-    doc.reload(vec![
-        stored(0, json!({"role": "assistant", "tool_calls": [run]})),
-        stored(
-            1,
-            json!({"role": "tool", "tool_call_id": "a", "content": output}),
-        ),
-    ]);
+    fill(
+        &mut doc,
+        vec![
+            stored(0, json!({"role": "assistant", "tool_calls": [run]})),
+            stored(
+                1,
+                json!({"role": "tool", "tool_call_id": "a", "content": output}),
+            ),
+        ],
+    );
     assert!(has(&mut doc, "│     return  1"));
 }
 
@@ -383,7 +393,7 @@ fn the_banner_leaves_the_conversation_level_once_there_is_one() {
     doc.resize(60, 20);
     doc.note(vec!["BANNER".into(); 10]);
     assert!(has(&mut doc, "BANNER"));
-    doc.reload(conversation());
+    fill(&mut doc, conversation());
     assert!(!has(&mut doc, "BANNER"));
     doc.set_detail(Detail::Steps);
     doc.resize(60, 40);

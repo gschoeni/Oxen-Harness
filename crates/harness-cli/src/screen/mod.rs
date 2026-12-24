@@ -263,24 +263,13 @@ impl View {
     }
 
     /// Bring in what was stored since the last look. Returns whether anything
-    /// was. A rewind takes messages away, and then the whole thing is reread.
+    /// was. Nothing already read changes, since a rewind goes on in a copy of
+    /// the session.
     fn sync(&mut self, store: &HistoryStore) -> bool {
         let last = self.doc.last_seq();
-        let Ok(mut news) = store.stored_messages_after(&self.session, last - 1) else {
+        let Ok(news) = store.stored_messages_after(&self.session, last) else {
             return false;
         };
-        if last >= 0 {
-            if !news.first().is_some_and(|m| self.doc.ends_with(m)) {
-                let Ok(all) = store.stored_messages_after(&self.session, -1) else {
-                    return false;
-                };
-                self.doc.reload(all);
-                self.agents.clear();
-                self.checked = Instant::now() - AGENT_NEWS;
-                return true;
-            }
-            news.remove(0);
-        }
         let any = !news.is_empty();
         for message in news {
             self.doc.append(message);
