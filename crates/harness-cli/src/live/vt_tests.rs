@@ -17,6 +17,66 @@ fn token(t: &str) -> AgentEvent {
     AgentEvent::Token(t.to_string())
 }
 
+fn thinking(t: &str) -> AgentEvent {
+    AgentEvent::Reasoning(t.to_string())
+}
+
+/// Thinking shows while it streams, newline or not, and the reply starts under
+/// all of it.
+#[test]
+fn thinking_streams_into_the_transcript_above_the_reply() {
+    let (mut live, handle) = capture_live(24, 16);
+    let paused = Arc::new(AtomicBool::new(false));
+    live.begin_turn(&[]);
+    live.on_event(&thinking("////////////////////////"), &paused);
+    let rows = rows_text(&screen(&handle, 24, 16, ""));
+    assert!(
+        rows.iter().any(|r| r == "  ┊ ///////////////////"),
+        "a full line shows before the thought ends:\n{}",
+        rows.join("\n")
+    );
+
+    live.on_event(&token("the reply\n"), &paused);
+    live.on_event(&thinking("more"), &paused);
+    live.finish();
+    let rows = rows_text(&screen(&handle, 24, 16, ""));
+    let first = rows
+        .iter()
+        .position(|r| r.starts_with("  ┊"))
+        .expect("thinking");
+    assert_eq!(
+        rows[first..first + 6],
+        [
+            "  ┊ ///////////////////",
+            "  ┊ /////",
+            "",
+            "the reply",
+            "",
+            "  ┊ more"
+        ],
+        "{}",
+        rows.join("\n")
+    );
+}
+
+/// The model can spend minutes writing a call's arguments, and the thought that
+/// led to it is complete before the first of them.
+#[test]
+fn a_thought_is_complete_once_the_model_starts_a_tool_call() {
+    let (mut live, handle) = capture_live(60, 16);
+    let paused = Arc::new(AtomicBool::new(false));
+    live.begin_turn(&[]);
+    live.on_event(&thinking("so I will write the file now"), &paused);
+    let name = "write_file".to_string();
+    live.on_event(&AgentEvent::ToolPending { name }, &paused);
+    let rows = rows_text(&screen(&handle, 60, 16, ""));
+    assert!(
+        rows.iter().any(|r| r == "  ┊ so I will write the file now"),
+        "{}",
+        rows.join("\n")
+    );
+}
+
 /// Spike: prove the emulator honors the sequences the live TUI is built on —
 /// DECSTBM scroll regions, absolute cursor addressing, save/restore cursor,
 /// and clear-line — before any golden test depends on them.

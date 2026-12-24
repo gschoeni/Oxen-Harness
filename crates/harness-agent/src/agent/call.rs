@@ -139,7 +139,10 @@ impl Agent {
             // waits until the call is accepted. If the rule fires, the rejected
             // prose/tool preview is simply never emitted; every host therefore
             // sees only the corrected round without needing a rewind protocol.
+            // Thinking is the exception and goes out live, because no rule reads it.
+            // A rejected reply's thinking stays on screen.
             let mut buffered_events = watcher.can_interrupt().then(Vec::new);
+            let mut thinking_open = false;
             // Speed readings are chrome, not content: they go out live even
             // while a rule holds the content back.
             let chars_per_token = crate::throughput::learned_chars_per_token(
@@ -157,6 +160,13 @@ impl Agent {
                     };
                     if let Some(reading) = meter.observe(generated, Instant::now()) {
                         on_event(&AgentEvent::Throughput(reading));
+                    }
+                    // What follows a thought is held back.
+                    // This newline is how the host learns that the thought has ended.
+                    if !matches!(event, StreamEvent::Reasoning(_))
+                        && std::mem::take(&mut thinking_open)
+                    {
+                        on_event(&AgentEvent::Reasoning("\n".into()));
                     }
                     match event {
                         StreamEvent::Token(t) => {
@@ -180,7 +190,11 @@ impl Agent {
                             };
                             emit_stream_event(&mut buffered_events, event, on_event);
                         }
-                        StreamEvent::Reasoning(_) | StreamEvent::Done { .. } => {}
+                        StreamEvent::Reasoning(t) => {
+                            thinking_open = buffered_events.is_some();
+                            on_event(&AgentEvent::Reasoning(t.clone()));
+                        }
+                        StreamEvent::Done { .. } => {}
                     }
                 })
                 .await;

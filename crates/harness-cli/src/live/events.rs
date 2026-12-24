@@ -15,8 +15,12 @@ use harness_agent::AgentEvent;
 use crate::event_lines::{cue_for, Cue, NextSpinner};
 use crate::markdown::MarkdownStream;
 use crate::theme::LiveSpinner;
+use crate::width::str_width;
 
 use super::Live;
+
+/// Sets thinking apart from the reply and from tool lines.
+const THINKING_RULE: &str = "  ┊ ";
 
 /// The kind of the last write into the scroll region, for block spacing.
 ///
@@ -47,6 +51,7 @@ impl Live {
     pub(super) fn begin_turn(&mut self, items: &[String]) {
         self.sync_queue(items);
         self.md = None;
+        self.thinking = Default::default();
         self.write_region("\n");
         self.last_write = LastWrite::Blank;
         // Carve the region before the spinner claims its rows in it.
@@ -58,6 +63,7 @@ impl Live {
     /// Flush any open Markdown and stop the spinner at the end of a turn.
     pub(super) fn finish(&mut self) {
         self.stop_spinner();
+        self.flush_thinking();
         self.end_markdown();
     }
 
@@ -100,9 +106,25 @@ impl Live {
         // the paint they request is flushed by the turn loop's ~110ms ticker.
         // Flushing per token would repaint the whole pinned area (composer
         // wrap, queue box, divider, meters) hundreds of times a second.
-        let defer_flush = matches!(cue, Cue::Token(_) | Cue::ToolProgress { .. });
+        let defer_flush = matches!(
+            cue,
+            Cue::Token(_) | Cue::Thinking(_) | Cue::ToolProgress { .. }
+        );
+        // Whatever goes into the transcript next belongs under the thinking
+        // that led to it. Chrome (meters, savings) can arrive mid-thought.
+        if !matches!(
+            cue,
+            Cue::Thinking(_)
+                | Cue::Usage { .. }
+                | Cue::Throughput(_)
+                | Cue::Compression { .. }
+                | Cue::ToolProgress { .. }
+        ) {
+            self.flush_thinking();
+        }
         match cue {
             Cue::Token(t) => self.on_token(&t),
+            Cue::Thinking(t) => self.on_thinking(&t),
             Cue::Block { lines, then } => {
                 self.stop_spinner();
                 self.end_markdown();
@@ -275,6 +297,32 @@ impl Live {
             }
         });
         self.request_paint();
+    }
+
+    /// Thinking goes into the transcript dimmed behind a rule, a line at a
+    /// time, with the spinner still running under it.
+    fn on_thinking(&mut self, t: &str) {
+        if self.md.is_some() {
+            self.stop_spinner();
+            self.end_markdown();
+            self.begin_thinking();
+        }
+        let max = (self.cols as usize).saturating_sub(str_width(THINKING_RULE) + 1);
+        for line in self.thinking.push(t, max) {
+            self.write_thinking(&line);
+        }
+        self.request_paint();
+    }
+
+    fn flush_thinking(&mut self) {
+        if let Some(line) = self.thinking.finish() {
+            self.write_thinking(&line);
+        }
+    }
+
+    fn write_thinking(&mut self, line: &str) {
+        let line = self.ui.dim(&format!("{THINKING_RULE}{line}"));
+        self.write_region(&format!("{line}\n"));
     }
 
     /// A mid-turn usage update: rebuild the pinned context trailer from the live

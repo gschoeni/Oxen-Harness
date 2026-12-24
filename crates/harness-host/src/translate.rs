@@ -30,7 +30,7 @@ pub fn agent_event(
         AgentEvent::ToolPending { name } if name == harness_tools::CANVAS_TOOL => {
             ProtocolEvent::CanvasWriting { session }
         }
-        AgentEvent::ToolPending { .. } => return None,
+        AgentEvent::ToolPending { .. } | AgentEvent::Reasoning(_) => return None,
         AgentEvent::ToolDelta { name, delta } => ProtocolEvent::ToolDelta {
             session,
             name: name.clone(),
