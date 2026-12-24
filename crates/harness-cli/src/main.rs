@@ -26,6 +26,7 @@ mod interrupt;
 mod live;
 mod local;
 mod markdown;
+mod mcp;
 mod media;
 mod memory_gauge;
 mod picker;
@@ -403,6 +404,7 @@ async fn main() -> Result<()> {
     let base_url = client.base_url().to_string();
     let hub_base_url = endpoint::hub_base_url(&args);
     let mut tools = build_tool_registry(&workspace, &ui, &hub_base_url);
+    mcp::connect(&hub_base_url, &mut tools).await;
     let config = agent_config(&model, context_window, &tools, &workspace, &ui);
     if args.yolo {
         // The gate is one shared Arc, so this reaches the resume factory, the

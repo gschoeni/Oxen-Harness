@@ -459,14 +459,16 @@ pub(crate) fn agent_config(
         files.set_rules(conventions.path_rules());
     }
     let system_prompt = format!(
-        "{}{}{}",
+        "{}{}{}{}",
         harness_agent::system_prompt_with_env(
             harness_agent::OptionalTools::from_registry(tools)
                 .with_agents(harness_runtime::tools::load().is_enabled(harness_agent::FLEET_TOOL),),
             workspace.root(),
         ),
-        // The repository's own conventions (AGENTS.md and friends) before the
-        // user's project metadata: general to specific, most authoritative last.
+        // What MCP servers say about themselves, then the repository's own
+        // conventions (AGENTS.md and friends), then the user's project
+        // metadata: general to specific, most authoritative last.
+        crate::mcp::prompt_section(),
         conventions.prompt_section(),
         harness_runtime::project::prompt_section(workspace.root())
     );
