@@ -662,7 +662,7 @@ converged here, and an error would hand the model nothing for the spend.
 The fleet stops on a child of the caller's token so a deadline never cancels
 the review or turn around it.
 
-*Amended 2026-12-23 — a lane's clock counts quiet time.* The lane limit was
+*Amended 2026-12-23: a lane's clock counts quiet time.* The lane limit was
 there for a stalled stream or a hung tool, and it counted ten minutes in
 total. A stream that goes silent now gives up on its own, which left the limit
 mostly stopping lanes that were still working. It is now twelve quiet minutes,
