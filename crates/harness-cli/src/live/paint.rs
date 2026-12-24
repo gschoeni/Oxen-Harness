@@ -432,6 +432,14 @@ impl Live {
         truncate(preview, width.saturating_sub(1))
     }
 
+    /// The columns a row of the draft may fill. Rows are indented under the
+    /// prompt, and one column stays free so the caret never spills past the edge.
+    pub(super) fn draft_width(&self) -> usize {
+        let (prompt, _) = composer_prompt(&self.ui, self.previews.len());
+        let taken = str_width(&prompt) + 1;
+        self.queue_box_w().saturating_sub(taken).max(4)
+    }
+
     /// Render the input rows — deliberately **frameless** (no bordered box), so
     /// a terminal selection over the bottom of the screen never picks up border
     /// characters. Long lines **word-wrap** onto the next visual row (rather
@@ -445,9 +453,7 @@ impl Live {
         let (plain_prompt, styled_prompt) = composer_prompt(&self.ui, depth);
         let prompt_w = str_width(&plain_prompt);
         let box_w = self.queue_box_w();
-        // Wrap width leaves a column for the caret so it never spills past the
-        // right edge; every row is indented under the prompt for alignment.
-        let avail = box_w.saturating_sub(prompt_w + 1).max(4);
+        let avail = self.draft_width();
         let caret_on = matches!(self.focus, Focus::Composer) && self.edit.is_none();
 
         let lines: Vec<Vec<char>> = self

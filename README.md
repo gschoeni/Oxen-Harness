@@ -653,7 +653,7 @@ agents, and Esc steps back to the main chat before it ever cancels the turn.
 | Send a direction to the watched agent | Enter |
 | Stop the watched agent | Alt+X |
 
-Once you have typed a draft, ↑/↓ belong to the draft again (caret line,
+Once you have typed a draft, ↑/↓ belong to the draft again (caret row,
 history); the Alt chords still switch, and each agent keeps its own draft.
 
 `/agents list` prints stable short IDs. Use an ID or a unique name with

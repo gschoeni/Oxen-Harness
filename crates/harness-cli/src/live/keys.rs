@@ -117,10 +117,10 @@ pub(super) enum KeyIntent {
     PasteClipboard,
     /// Tab in the composer: menu-complete the slash command / argument.
     Complete,
-    /// Up in the composer: move a line up, else recall older history / focus the
+    /// Up in the composer: move a row up, else recall older history / focus the
     /// queue (resolved against composer + history + queue state in `handle_key`).
     ComposeUp,
-    /// Down in the composer: move a line down, else recall newer history.
+    /// Down in the composer: move a row down, else recall newer history.
     ComposeDown,
     FocusUp,
     FocusDown,
@@ -312,7 +312,7 @@ mod tests {
             ),
             KeyIntent::ComposeNewline
         );
-        // Up/Down are resolved (line move vs history vs queue) in handle_key.
+        // Up/Down are resolved (row move vs history vs queue) in handle_key.
         assert_eq!(
             classify_key(KeyCode::Up, n, Mode::Compose, false),
             KeyIntent::ComposeUp
@@ -402,7 +402,7 @@ mod tests {
             classify_key(KeyCode::Up, KeyModifiers::ALT, Mode::Compose, true),
             KeyIntent::PullQueued
         );
-        // Unmodified Up is still line-move / history / queue focus.
+        // Unmodified Up is still row-move / history / queue focus.
         assert_eq!(
             classify_key(KeyCode::Up, KeyModifiers::NONE, Mode::Compose, true),
             KeyIntent::ComposeUp

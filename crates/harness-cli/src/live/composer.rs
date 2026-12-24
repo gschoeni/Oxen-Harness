@@ -12,6 +12,8 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
+use super::text::wrap_line;
+
 /// A paste bulky enough to collapse into a chip: more lines than this…
 const PASTE_MAX_LINES: usize = 10;
 /// …or more characters than this.
@@ -128,11 +130,6 @@ impl Composer {
     /// The buffer split into its visual lines (on `\n`).
     pub(super) fn lines(&self) -> Vec<String> {
         self.text().split('\n').map(str::to_string).collect()
-    }
-
-    /// How many lines the buffer spans (at least 1).
-    pub(super) fn line_count(&self) -> usize {
-        1 + self.buf.iter().filter(|&&c| c == '\n').count()
     }
 
     /// The caret's `(line, column)`, both 0-based.
@@ -294,30 +291,31 @@ impl Composer {
         self.cursor = self.line_starts()[line] + self.line_len(line);
     }
 
-    /// Move the caret up one line, keeping the column where possible. Returns
-    /// `false` when already on the first line (the caller then recalls history
-    /// or focuses the queue).
-    pub(super) fn move_up(&mut self) -> bool {
-        let (line, col) = self.line_col();
-        if line == 0 {
-            return false;
+    /// Moves the caret one row up or down in the draft as it wraps at `width`,
+    /// keeping the column where the row allows. False when there is no row that
+    /// way, which is where the arrows walk the prompt history.
+    pub(super) fn move_row(&mut self, up: bool, width: usize) -> bool {
+        let mut rows = Vec::new();
+        for (line, at) in self.lines().iter().zip(self.line_starts()) {
+            let line: Vec<char> = line.chars().collect();
+            for (start, row) in wrap_line(&line, width) {
+                let end = at + start + row.len();
+                // Where a line wraps, the spot just past a row's last char is
+                // the next row's first, so the caret stops one short of it.
+                let wraps = end < at + line.len();
+                rows.push((at + start, end - usize::from(wraps)));
+            }
         }
-        let target = line - 1;
-        let col = col.min(self.line_len(target));
-        self.cursor = self.line_starts()[target] + col;
-        true
-    }
-
-    /// Move the caret down one line, keeping the column where possible. Returns
-    /// `false` when already on the last line (the caller then recalls history).
-    pub(super) fn move_down(&mut self) -> bool {
-        let (line, col) = self.line_col();
-        if line + 1 >= self.line_count() {
+        let row = rows.partition_point(|&(start, _)| start <= self.cursor) - 1;
+        let target = if up {
+            row.checked_sub(1)
+        } else {
+            Some(row + 1)
+        };
+        let Some(&(start, last)) = target.and_then(|t| rows.get(t)) else {
             return false;
-        }
-        let target = line + 1;
-        let col = col.min(self.line_len(target));
-        self.cursor = self.line_starts()[target] + col;
+        };
+        self.cursor = (start + self.cursor - rows[row].0).min(last);
         true
     }
 
@@ -483,23 +481,7 @@ mod tests {
         c.insert_char('c');
         assert_eq!(c.text(), "ab\nc");
         assert_eq!(c.lines(), vec!["ab".to_string(), "c".to_string()]);
-        assert_eq!(c.line_count(), 2);
         assert_eq!(c.line_col(), (1, 1));
-    }
-
-    #[test]
-    fn up_down_move_between_lines_and_keep_column() {
-        let mut c = typed("hello");
-        c.insert_newline();
-        c.insert_char('h');
-        c.insert_char('i'); // "hello\nhi", caret (1,2)
-        assert_eq!(c.line_col(), (1, 2));
-        assert!(c.move_up());
-        assert_eq!(c.line_col(), (0, 2));
-        assert!(!c.move_up()); // first line — caller recalls history
-        assert!(c.move_down());
-        assert_eq!(c.line_col(), (1, 2));
-        assert!(!c.move_down()); // last line
     }
 
     #[test]
@@ -518,8 +500,6 @@ mod tests {
         assert_eq!(s.cursor(), 0);
         s.move_end();
         assert_eq!(s.cursor(), 5);
-        assert!(!s.move_up());
-        assert!(!s.move_down());
     }
 
     #[test]
@@ -669,13 +649,13 @@ mod tests {
         // On a multi-line buffer the kill stops at the line boundary; a second
         // C-k at line end joins the lines (deletes the newline).
         let mut c = typed("one\ntwo");
-        c.move_up();
+        c.move_row(true, 80);
         c.move_end();
         c.kill_to_end();
         assert_eq!(c.text(), "onetwo");
 
         let mut c = typed("one\ntwo");
-        c.move_up();
+        c.move_row(true, 80);
         c.move_home();
         c.kill_to_end();
         assert_eq!(c.text(), "\ntwo");
