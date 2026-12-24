@@ -513,6 +513,18 @@ fn legacy_apply_cache_control(message: &mut serde_json::Value) {
 // wrappers are private: the only entry point is `ChatRequest::to_bytes`.
 // ---------------------------------------------------------------------------
 
+impl ChatRequest {
+    /// Characters of earlier reasoning this request sends back to its model.
+    pub fn replayed_reasoning_chars(&self) -> usize {
+        let wire = WireMessages::of(self);
+        let messages = self.messages.iter().enumerate();
+        messages
+            .filter_map(|(i, msg)| wire.reasoning(i, msg))
+            .map(|(_, text)| text.len())
+            .sum()
+    }
+}
+
 /// `ChatRequest` as it goes on the wire. Mirrors the derived field set of
 /// [`ChatRequest`] (minus the skipped `cache_anchors`), routing `messages`
 /// through [`WireMessages`] so anchors are applied during serialization.
@@ -532,15 +544,7 @@ impl Serialize for WireRequest<'_> {
             + usize::from(req.reasoning_effort.is_some());
         let mut s = serializer.serialize_struct("ChatRequest", len)?;
         s.serialize_field("model", &req.model)?;
-        s.serialize_field(
-            "messages",
-            &WireMessages {
-                messages: &req.messages,
-                anchors: &req.cache_anchors,
-                model: &req.model,
-                continuation: &req.continuation,
-            },
-        )?;
+        s.serialize_field("messages", &WireMessages::of(req))?;
         if !req.tools.is_empty() {
             s.serialize_field("tools", &req.tools)?;
         }
@@ -579,6 +583,26 @@ struct WireMessages<'a> {
     continuation: &'a crate::ToolContinuation,
 }
 
+impl<'a> WireMessages<'a> {
+    fn of(req: &'a ChatRequest) -> Self {
+        Self {
+            messages: &req.messages,
+            anchors: &req.cache_anchors,
+            model: &req.model,
+            continuation: &req.continuation,
+        }
+    }
+
+    /// The earlier reasoning message `i` carries back to this model.
+    fn reasoning(&self, i: usize, msg: &'a ChatMessage) -> Option<(ReasoningField, &'a str)> {
+        if let Some(text) = self.continuation.for_message(self.model, i, msg) {
+            return Some((ReasoningField::ReasoningContent, text));
+        }
+        let kept = msg.reasoning_for(self.model)?;
+        Some((kept.field, kept.text.as_str()))
+    }
+}
+
 impl Serialize for WireMessages<'_> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeSeq;
@@ -587,14 +611,7 @@ impl Serialize for WireMessages<'_> {
             seq.serialize_element(&WireMessage {
                 msg,
                 anchored: self.anchors.contains(&i),
-                reasoning: self
-                    .continuation
-                    .for_message(self.model, i, msg)
-                    .map(|text| (ReasoningField::ReasoningContent, text))
-                    .or_else(|| {
-                        let kept = msg.reasoning_for(self.model)?;
-                        Some((kept.field, kept.text.as_str()))
-                    }),
+                reasoning: self.reasoning(i, msg),
             })?;
         }
         seq.end()

@@ -290,7 +290,9 @@ struct Live {
     /// The running command whose output streams into the pinned card (see
     /// [`card`]); `None` between commands.
     tool_card: Option<card::ToolCard>,
-    writing: Option<card::WritingCall>,
+    /// The calls the model is writing, the one it wrote to last at the end,
+    /// which is the one on screen.
+    writing: Vec<card::WritingCall>,
     /// The last few sealed tool results, newest last, for Ctrl+O.
     results: std::collections::VecDeque<card::KeptResult>,
     /// What the region's last write was, so the renderer can keep exactly one
@@ -370,7 +372,7 @@ impl Live {
             turn_started: None,
             title: None,
             tool_card: None,
-            writing: None,
+            writing: Vec::new(),
             results: std::collections::VecDeque::new(),
             last_write: events::LastWrite::Blank,
             notice: None,
@@ -486,7 +488,7 @@ impl Live {
     /// The pinned rows of the running command's output card.
     fn tool_card_lines(&self) -> Vec<String> {
         let cols = self.cols as usize;
-        match (&self.tool_card, &self.writing) {
+        match (&self.tool_card, self.writing.last()) {
             (Some(card), _) => card.lines(&self.ui, cols),
             (None, Some(writing)) => writing.lines(&self.ui, cols),
             (None, None) => Vec::new(),
@@ -720,9 +722,11 @@ impl Live {
             return false;
         }
         let old = std::mem::replace(&mut self.composer_target, target.clone());
-        let draft = self.history.end_walk(self.composer.text());
+        let draft = self.history.end_walk(&old, self.composer.text());
         self.fleet.keep_draft(&old, &draft);
-        self.composer.set_text(&self.fleet.draft(&target));
+        let kept = self.fleet.draft(&target);
+        self.composer
+            .set_text(&self.history.resume_walk(&target, kept));
         if old != "main" && target == "main" && !draft.is_empty() {
             self.print_line(&format!(
                 "  {}",
@@ -1466,6 +1470,36 @@ mod tests {
         assert_eq!(l.composer.text(), "older");
         l.handle_key(key(KeyCode::Down), 0);
         assert_eq!(l.composer.text(), "newer!");
+        l.handle_key(key(KeyCode::Down), 0);
+        assert_eq!(l.composer.text(), "half");
+    }
+
+    #[test]
+    fn an_edited_recall_survives_a_visit_to_another_agent() {
+        use crate::fleet_ui::{FleetHub, FleetState};
+
+        let mut l = live(80, 24);
+        let hub = Arc::new(FleetHub::default());
+        hub.install("t", FleetState::new(&["scan".into()], None));
+        l.fleet = hub.clone();
+        l.history.push("older");
+        for ch in "half".chars() {
+            l.handle_key(key(KeyCode::Char(ch)), 0);
+        }
+        l.handle_key(key(KeyCode::Up), 0);
+        l.handle_key(key(KeyCode::Char('!')), 0);
+        assert_eq!(l.composer.text(), "older!");
+
+        assert!(l.handle_fleet_key(&alt(KeyCode::Right)));
+        assert_eq!(l.composer.text(), "", "the agent's box is its own");
+        assert_eq!(hub.draft("main"), "half");
+        // A send from the other box moves the history on under the walk.
+        l.history.push("to scan");
+        assert!(l.handle_fleet_key(&alt(KeyCode::Left)));
+        assert_eq!(l.composer_target, "main");
+        assert_eq!(l.composer.text(), "older!");
+        l.handle_key(key(KeyCode::Down), 0);
+        assert_eq!(l.composer.text(), "to scan");
         l.handle_key(key(KeyCode::Down), 0);
         assert_eq!(l.composer.text(), "half");
     }

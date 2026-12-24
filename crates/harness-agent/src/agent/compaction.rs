@@ -149,7 +149,10 @@ impl Agent {
         let prunable = self.prunable_chars(&self.messages);
         if prunable >= margin {
             self.prune_to(band, on_event);
-            return Ok(self.fits_budget(budget));
+            let fits = self.fits_budget(budget);
+            if fits || pressure == Pressure::Soft {
+                return Ok(fits);
+            }
         }
 
         // Pruning has run dry. A summary of the oldest turns, with whatever
@@ -187,6 +190,10 @@ impl Agent {
         }
         if !recovers && pressure == Pressure::Hard && !self.fits_budget(budget) {
             self.summarize_to_fit(budget, on_event).await?;
+        }
+        if pressure == Pressure::Hard && !self.fits_budget(budget) {
+            let freed = compact::prune_all_reasoning(&mut self.messages);
+            self.note_pruned(freed, on_event);
         }
         Ok(self.fits_budget(budget))
     }
@@ -1031,6 +1038,36 @@ mod tests {
         let kept: Vec<_> = kept.filter(|(_, m)| m.reasoning.is_some()).collect();
         assert_eq!(kept.len(), 1);
         assert_eq!(kept[0].0, 7, "the latest reply's");
+    }
+
+    /// The provider's own limit outranks the latest reasoning: the request is
+    /// still whole without it, and an error would block every retry too.
+    #[tokio::test]
+    async fn the_latest_reasoning_goes_before_a_hard_limit_ends_the_turn() {
+        let mut agent = prose_agent("http://127.0.0.1:1/api/ai", Default::default());
+        agent.messages = vec![ChatMessage::user("think"), ChatMessage::assistant("ok")];
+        let bare = agent.context_tokens();
+        agent.messages[1].reasoning = Some(harness_llm::types::Reasoning {
+            author: agent.config.model.clone(),
+            field: harness_llm::types::ReasoningField::ReasoningContent,
+            text: "r".repeat(8000),
+        });
+        // An unanswered step, so the reasoning isn't already settled.
+        agent.messages[1].tool_calls = Some(Vec::new());
+        let budget = bare + 100;
+
+        let fit = agent
+            .compact_to_fit(budget, Pressure::Soft, &mut |_| {})
+            .await
+            .unwrap();
+        assert!(!fit);
+        assert!(agent.messages[1].reasoning.is_some());
+
+        agent
+            .fit_context(budget, budget, &mut |_| {})
+            .await
+            .unwrap();
+        assert!(agent.messages[1].reasoning.is_none());
     }
 
     /// A long turn over its soft target isn't left to grow for good: once

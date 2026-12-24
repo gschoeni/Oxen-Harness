@@ -112,6 +112,8 @@ fn clean(line: &str) -> String {
 /// A tool call the model is still writing. Its arguments can run long, or never
 /// end, and nothing else on screen says what is being generated.
 pub(super) struct WritingCall {
+    /// The call's place in the reply.
+    pub(super) index: u64,
     name: String,
     wrap: super::thinking::ThinkingLines,
     card: ToolCard,
@@ -120,17 +122,14 @@ pub(super) struct WritingCall {
 }
 
 impl WritingCall {
-    pub(super) fn new(name: &str) -> Self {
+    pub(super) fn new(index: u64, name: &str) -> Self {
         Self {
-            name: name.to_string(),
+            index,
+            name: clean(name),
             wrap: Default::default(),
             card: ToolCard::new(""),
             escaped: false,
         }
-    }
-
-    pub(super) fn is_for(&self, name: &str) -> bool {
-        self.name == name
     }
 
     /// Absorb a fragment of the call's JSON. A file or a command arrives as one
@@ -158,11 +157,9 @@ impl WritingCall {
     }
 
     pub(super) fn lines(&self, ui: &Ui, cols: usize) -> Vec<String> {
-        let mut out = vec![format!(
-            "  {} {}",
-            ui.dim("│"),
-            ui.dim(&format!("writing a {} call", self.name))
-        )];
+        let width = cols.saturating_sub(4).max(8);
+        let title = fit(&format!("writing a {} call", self.name), width);
+        let mut out = vec![format!("  {} {}", ui.dim("│"), ui.dim(&title))];
         out.extend(self.card.lines(ui, cols));
         if let Some(line) = self.wrap.unfinished() {
             out.push(format!("  {} {}", ui.dim("│"), ui.dim(line)));
@@ -266,7 +263,7 @@ mod tests {
         let file = "fn main() {\n\tprint(\"C:\\new \\\\ \\\"hi\\n\");\n}";
         let json = serde_json::to_string(file).unwrap();
         // Sent one character at a time, which splits every escape across two fragments.
-        let mut call = WritingCall::new("write_file");
+        let mut call = WritingCall::new(0, "write_file");
         for c in json.chars() {
             call.push(&c.to_string(), 80);
         }
@@ -279,6 +276,15 @@ mod tests {
                 "  │ }\"",
             ]
         );
+    }
+
+    #[test]
+    fn a_tool_name_cannot_move_the_cursor_or_overrun_the_row() {
+        let name = format!("run\n\x1b[2J{}", "x".repeat(60));
+        let shown = WritingCall::new(0, &name).lines(&Ui::plain(), 40);
+        assert_eq!(shown.len(), 1);
+        assert!(!shown[0].contains(char::is_control), "{shown:?}");
+        assert!(crate::width::str_width(&shown[0]) <= 40, "{shown:?}");
     }
 
     #[test]

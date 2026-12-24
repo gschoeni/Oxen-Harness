@@ -52,7 +52,7 @@ impl Live {
         self.sync_queue(items);
         self.md = None;
         self.thinking = Default::default();
-        self.writing = None;
+        self.writing.clear();
         self.write_region("\n");
         self.last_write = LastWrite::Blank;
         // Carve the region before the spinner claims its rows in it.
@@ -68,7 +68,7 @@ impl Live {
         self.end_markdown();
         // A call cut off mid-write never gets a line of its own. Leave the end
         // of it behind, since it is all there is to say what happened.
-        if let Some(writing) = self.writing.take() {
+        if let Some(writing) = std::mem::take(&mut self.writing).pop() {
             let lines = writing.lines(&self.ui, self.cols as usize);
             self.write_region(&format!("{}\n", lines.join("\n")));
             self.request_paint();
@@ -225,24 +225,30 @@ impl Live {
     /// conversation means it finished or was given up on.
     fn track_writing(&mut self, event: &AgentEvent) {
         match event {
-            AgentEvent::ToolPending { name } => {
-                self.writing = Some(super::card::WritingCall::new(name));
+            AgentEvent::ToolPending { index, name } => {
+                self.writing.retain(|w| w.index != *index);
+                self.writing
+                    .push(super::card::WritingCall::new(*index, name));
             }
-            AgentEvent::ToolDelta { name, delta } => {
-                let writing = match self.writing.take().filter(|w| w.is_for(name)) {
-                    Some(writing) => writing,
-                    None => super::card::WritingCall::new(name),
+            // Parallel calls can arrive interleaved, so each keeps its own text.
+            AgentEvent::ToolDelta { index, name, delta } => {
+                let known = self.writing.iter().position(|w| w.index == *index);
+                let mut writing = match known {
+                    Some(at) => self.writing.remove(at),
+                    None => super::card::WritingCall::new(*index, name),
                 };
-                self.writing.insert(writing).push(delta, self.cols as usize);
+                writing.push(delta, self.cols as usize);
+                self.writing.push(writing);
             }
             // The next attempt writes the call again from the start, which ends
             // this one as surely as an interrupt would.
             AgentEvent::Retrying { .. } => return self.finish(),
             AgentEvent::Throughput(_) | AgentEvent::Usage { .. } => return,
             _ => {
-                if self.writing.take().is_none() {
+                if self.writing.is_empty() {
                     return;
                 }
+                self.writing.clear();
             }
         }
         self.request_paint();

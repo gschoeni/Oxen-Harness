@@ -523,12 +523,7 @@ impl Agent {
                 continue;
             }
 
-            let mut message = assembled.to_message();
-            // This model's reasoning lives in `continuation` and is never saved.
-            message
-                .reasoning
-                .take_if(|r| ToolContinuation::handles(&r.author));
-            self.push(message)?;
+            self.push(assembled.to_message())?;
 
             // The exact cumulative + context now that the reply is in the
             // transcript; the UI snaps its live estimate to this.
@@ -3191,6 +3186,51 @@ mod tests {
         // Exactly STOP_AFTER identical executions happened — not an unbounded spin.
         let tool_results = agent.messages().iter().filter(|m| m.role == "tool").count();
         assert_eq!(tool_results as u32, crate::loopguard::STOP_AFTER);
+    }
+
+    /// Reasoning the server refused never reached the model, so its weight
+    /// must not teach the agent that ordinary text costs fewer tokens.
+    #[tokio::test]
+    async fn refused_reasoning_is_left_out_of_the_token_accounting() {
+        let mut server = mockito::Server::new_async().await;
+        let replays = |r: &mockito::Request| {
+            let body = r.utf8_lossy_body().unwrap();
+            body.contains("reasoning_content")
+        };
+        server
+            .mock("POST", "/chat/completions")
+            .match_request(replays)
+            .with_status(400)
+            .with_body(r#"{"error":{"message":"'reasoning_content' is unsupported"}}"#)
+            .create_async()
+            .await;
+        server
+            .mock("POST", "/chat/completions")
+            .match_request(move |r| !replays(r))
+            .with_body(sse_prose("done"))
+            .create_async()
+            .await;
+        let mut agent = retry_test_agent(server.url(), fast_retry(1));
+        let author = agent.config.model.clone();
+        agent
+            .push(ChatMessage {
+                reasoning: Some(harness_llm::types::Reasoning {
+                    author,
+                    field: harness_llm::types::ReasoningField::ReasoningContent,
+                    text: "r".repeat(40_000),
+                }),
+                ..ChatMessage::assistant("earlier")
+            })
+            .unwrap();
+
+        agent.run_turn("go on", |_| {}).await.unwrap();
+
+        // No usage came back, so the estimate is what gets charged.
+        assert!(
+            agent.prompt_tokens_used < 10_000,
+            "charged {} tokens",
+            agent.prompt_tokens_used
+        );
     }
 
     /// The server finishes the reply only once the thinking has been shown.

@@ -97,7 +97,7 @@ pub(crate) fn cue_for(ui: &Ui, event: &AgentEvent) -> Cue {
         AgentEvent::Reasoning(t) => Cue::Thinking(t.clone()),
         // The model started writing a canvas; surface it while its content
         // streams in (the full preview prints on ToolStart).
-        AgentEvent::ToolPending { name } if name == harness_tools::CANVAS_TOOL => Cue::Block {
+        AgentEvent::ToolPending { name, .. } if name == harness_tools::CANVAS_TOOL => Cue::Block {
             lines: vec![format!(
                 "  {} {}",
                 ui.green("📄"),
@@ -110,7 +110,7 @@ pub(crate) fn cue_for(ui: &Ui, event: &AgentEvent) -> Cue {
         },
         // A generation's prompt streams in as arguments; say what's coming
         // (the full block prints on ToolStart).
-        AgentEvent::ToolPending { name }
+        AgentEvent::ToolPending { name, .. }
             if name == harness_media::GENERATE_IMAGE_TOOL
                 || name == harness_media::GENERATE_VIDEO_TOOL =>
         {

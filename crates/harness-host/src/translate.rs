@@ -27,11 +27,11 @@ pub fn agent_event(
         },
         // The model started writing a canvas; the panel opens in a "writing"
         // state while content streams in as tool-delta events.
-        AgentEvent::ToolPending { name } if name == harness_tools::CANVAS_TOOL => {
+        AgentEvent::ToolPending { name, .. } if name == harness_tools::CANVAS_TOOL => {
             ProtocolEvent::CanvasWriting { session }
         }
         AgentEvent::ToolPending { .. } | AgentEvent::Reasoning(_) => return None,
-        AgentEvent::ToolDelta { name, delta } => ProtocolEvent::ToolDelta {
+        AgentEvent::ToolDelta { name, delta, .. } => ProtocolEvent::ToolDelta {
             session,
             name: name.clone(),
             delta: delta.clone(),

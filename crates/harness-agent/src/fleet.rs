@@ -398,10 +398,6 @@ impl Activity {
             AgentEvent::ToolEnd { name, .. } if waits_on_agents(name) => {
                 self.waiting = self.waiting.saturating_sub(1);
             }
-            // Thinking has no event of its own and reaches the clock only
-            // through these readings. Without them, a lane that thinks for
-            // longer than its limit would be stopped as quiet.
-            AgentEvent::Throughput(_) => {}
             _ => {}
         }
         self.last = Instant::now();
@@ -982,27 +978,18 @@ mod tests {
         }
     }
 
-    /// An endpoint that streams `tokens`, one every 50 ms, then stalls for
-    /// `stall` before finishing — the shape of a lane that will never converge
-    /// in time.
-    fn stalling_endpoint(
-        server: &mut mockito::Server,
-        tokens: &'static [&'static str],
-        stall: Duration,
-    ) -> mockito::Mock {
+    /// An endpoint that streams a first token, then stalls for `stall` before
+    /// finishing — the shape of a lane that will never converge in time.
+    fn stalling_endpoint(server: &mut mockito::Server, stall: Duration) -> mockito::Mock {
         server
             .mock("POST", "/chat/completions")
             .with_status(200)
             .with_header("content-type", "text/event-stream")
             .with_chunked_body(move |w| {
-                for token in tokens {
-                    let delta = serde_json::json!({
-                        "choices": [{"index": 0, "delta": {"content": token}}]
-                    });
-                    w.write_all(format!("data: {delta}\n\n").as_bytes())?;
-                    w.flush()?;
-                    std::thread::sleep(Duration::from_millis(50));
-                }
+                w.write_all(
+                    b"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"partial\"}}]}\n\n",
+                )?;
+                w.flush()?;
                 std::thread::sleep(stall);
                 w.write_all(sse_prose(" and the rest").as_bytes())
             })
@@ -1010,14 +997,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_lane_works_past_its_limit_and_is_stopped_once_it_goes_quiet() {
+    async fn a_lane_gone_quiet_is_stopped_with_what_it_had() {
         let mut server = mockito::Server::new_async().await;
-        // 400 ms of tokens against a limit of 300 ms, and then silence.
-        let _slow = stalling_endpoint(
-            &mut server,
-            &["1", "2", "3", "4", "5", "6", "7", "8"],
-            Duration::from_secs(3),
-        );
+        let _slow = stalling_endpoint(&mut server, Duration::from_secs(3));
         let base = base_agent(&server.url());
         let mut completed = Vec::new();
         let started = std::time::Instant::now();
@@ -1052,8 +1034,8 @@ mod tests {
         assert!(!lane.ok());
         assert_eq!(
             lane.result.as_deref().unwrap(),
-            "12345678",
-            "every token before the silence arrived, and is kept"
+            "partial",
+            "what streamed before the silence is kept"
         );
         assert_eq!(completed.len(), 1);
         assert!(!completed[0].0);
@@ -1062,39 +1044,6 @@ mod tests {
             "{}",
             completed[0].1
         );
-    }
-
-    #[tokio::test]
-    async fn a_lane_that_is_only_thinking_is_not_quiet() {
-        let mut server = mockito::Server::new_async().await;
-        let _thinks = server
-            .mock("POST", "/chat/completions")
-            .with_header("content-type", "text/event-stream")
-            .with_chunked_body(|w| {
-                for _ in 0..15 {
-                    w.write_all(b"data: {\"choices\":[{\"index\":0,\"delta\":{\"reasoning\":\"hmm \"}}]}\n\n")?;
-                    w.flush()?;
-                    std::thread::sleep(Duration::from_millis(100));
-                }
-                w.write_all(sse_prose("answer").as_bytes())
-            })
-            .create();
-        let base = base_agent(&server.url());
-        let outcomes = run_fleet(
-            |_: usize, _| base.side_agent(),
-            vec![SubagentTask::new("thinker", "go")],
-            FleetLimits {
-                // Well above the 250 ms between speed readings.
-                lane_timeout: Duration::from_millis(700),
-                ..FleetLimits::with_concurrency(1)
-            },
-            CancellationToken::new(),
-            |_| {},
-        )
-        .await
-        .unwrap();
-        assert_eq!(outcomes[0].stopped, None);
-        assert_eq!(outcomes[0].result.as_deref().unwrap(), "answer");
     }
 
     #[tokio::test(start_paused = true)]
@@ -1110,6 +1059,7 @@ mod tests {
             name: name.into(),
             result: String::new(),
         };
+        let token = |kind: fn(String) -> AgentEvent| kind("hmm ".into());
         let retrying = AgentEvent::Retrying {
             attempt: 1,
             max_attempts: 3,
@@ -1128,6 +1078,22 @@ mod tests {
             (
                 "still working",
                 vec![(9, start("read_file")), (18, end("read_file"))],
+                30,
+            ),
+            (
+                "still replying",
+                vec![
+                    (9, token(AgentEvent::Token)),
+                    (18, token(AgentEvent::Token)),
+                ],
+                30,
+            ),
+            (
+                "only thinking",
+                vec![
+                    (9, token(AgentEvent::Reasoning)),
+                    (18, token(AgentEvent::Reasoning)),
+                ],
                 30,
             ),
             ("only retrying", vec![(9, retrying)], 12),
@@ -1159,7 +1125,7 @@ mod tests {
     #[tokio::test]
     async fn the_fleet_deadline_stops_running_and_queued_lanes_alike() {
         let mut server = mockito::Server::new_async().await;
-        let _slow = stalling_endpoint(&mut server, &["partial"], Duration::from_secs(3));
+        let _slow = stalling_endpoint(&mut server, Duration::from_secs(3));
         let base = base_agent(&server.url());
         let cancel = CancellationToken::new();
         let outcomes = run_fleet(

@@ -13,6 +13,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use super::text::wrap_line;
+use crate::width::char_width;
 
 /// A paste bulky enough to collapse into a chip: more lines than this…
 const PASTE_MAX_LINES: usize = 10;
@@ -315,7 +316,11 @@ impl Composer {
         let Some(&(start, last)) = target.and_then(|t| rows.get(t)) else {
             return false;
         };
-        self.cursor = (start + self.cursor - rows[row].0).min(last);
+        // Columns are cells, not chars: a CJK glyph spans two.
+        let cells = |range: &[char]| range.iter().map(|&c| char_width(c)).sum::<usize>();
+        let column = cells(&self.buf[rows[row].0..self.cursor]);
+        let fits = (start..=last).take_while(|&at| cells(&self.buf[start..at]) <= column);
+        self.cursor = fits.last().unwrap_or(start);
         true
     }
 
@@ -351,6 +356,21 @@ pub(super) struct History {
     /// What the box held at each place the arrows left, until the next send
     /// or switch to another box.
     held: HashMap<usize, String>,
+    /// Walks left part way by switching to another box, by box.
+    left: HashMap<String, Walk>,
+}
+
+/// A place in the history, set aside while another box is in use.
+struct Walk {
+    pos: usize,
+    held: HashMap<usize, String>,
+    /// What the box showed, which may be an edit no entry holds.
+    shown: String,
+    /// Where the draft sat in `held`. Entries sent since then move it.
+    newest: usize,
+    /// The text kept as the box's draft. If that has since been sent or
+    /// replaced, the walk is out of date.
+    kept: String,
 }
 
 impl History {
@@ -362,6 +382,7 @@ impl History {
             entries,
             pos,
             held: HashMap::new(),
+            left: HashMap::new(),
         }
     }
 
@@ -403,14 +424,47 @@ impl History {
 
     /// Every box shares this history, so a switch that kept the place in it
     /// would let Down put this box's draft in the next one. Returns the text to
-    /// keep for the box being left, which is its draft if it has one.
-    pub(super) fn end_walk(&mut self, current: String) -> String {
+    /// keep for the box being left, which is its draft if it has one. A walk
+    /// that edited an old prompt waits for [`History::resume_walk`].
+    pub(super) fn end_walk(&mut self, target: &str, current: String) -> String {
         let newest = self.entries.len();
-        let walking = std::mem::replace(&mut self.pos, newest) < newest;
-        let draft = std::mem::take(&mut self.held).remove(&newest);
-        draft
-            .filter(|draft| walking && !draft.is_empty())
-            .unwrap_or(current)
+        let pos = std::mem::replace(&mut self.pos, newest);
+        let held = std::mem::take(&mut self.held);
+        self.left.remove(target);
+        if pos >= newest {
+            return current;
+        }
+        let draft = held.get(&newest).filter(|draft| !draft.is_empty());
+        let kept = draft.unwrap_or(&current).clone();
+        // Old prompts that were only looked at leave nothing to come back to.
+        let edited = self.entries[pos] != current || held.keys().any(|&at| at != newest);
+        if !edited {
+            return kept;
+        }
+        let walk = Walk {
+            pos,
+            held,
+            shown: current,
+            newest,
+            kept: kept.clone(),
+        };
+        self.left.insert(target.to_string(), walk);
+        kept
+    }
+
+    /// Pick up the walk `target`'s box was left in, returning the text to show:
+    /// what it showed then, or its kept `draft` when there is no walk to resume.
+    pub(super) fn resume_walk(&mut self, target: &str, draft: String) -> String {
+        let walk = self.left.remove(target).filter(|walk| walk.kept == draft);
+        let Some(mut walk) = walk else {
+            return draft;
+        };
+        if let Some(draft) = walk.held.remove(&walk.newest) {
+            walk.held.insert(self.entries.len(), draft);
+        }
+        self.pos = walk.pos;
+        self.held = walk.held;
+        walk.shown
     }
 
     fn leave(&mut self, current: &str) {
@@ -629,6 +683,15 @@ mod tests {
         assert_eq!(c.cursor(), 15); // after "now"
         c.move_word_right(); // clamp at end
         assert_eq!(c.cursor(), 15);
+    }
+
+    #[test]
+    fn moving_between_rows_keeps_the_column_across_wide_characters() {
+        let mut c = typed("日本語ab");
+        assert!(c.move_row(true, 6));
+        assert_eq!(c.cursor(), 1, "column 2 is just past the first glyph");
+        assert!(c.move_row(false, 6));
+        assert_eq!(c.cursor(), 5);
     }
 
     #[test]

@@ -296,6 +296,12 @@ pub fn before_latest_reply(messages: &[ChatMessage]) -> usize {
     latest.unwrap_or(0)
 }
 
+/// Drop every reply's reasoning, the latest included, returning the characters
+/// freed. The request is still whole without it, which beats not being sent.
+pub fn prune_all_reasoning(messages: &mut [ChatMessage]) -> usize {
+    drop_reasoning(messages)
+}
+
 fn drop_reasoning(messages: &mut [ChatMessage]) -> usize {
     let dropped = messages.iter_mut().filter_map(|m| m.reasoning.take());
     dropped.map(|reasoning| reasoning.text.len()).sum()

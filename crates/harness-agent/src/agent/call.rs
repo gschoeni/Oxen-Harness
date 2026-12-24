@@ -150,6 +150,7 @@ impl Agent {
             .with_reasoning_effort(self.config.reasoning_effort.clone())
             .with_cache_anchors(anchors);
         request.continuation = continuation.clone();
+        let reasoning_estimated = request.replayed_reasoning_chars();
 
         let retry = self.config.retry.clone();
         let started = std::time::Instant::now();
@@ -207,15 +208,23 @@ impl Agent {
                             let event = AgentEvent::Token(t.clone());
                             emit_stream_event(&mut buffered_events, event, on_event);
                         }
-                        StreamEvent::ToolCallStart { name } => {
-                            let event = AgentEvent::ToolPending { name: name.clone() };
+                        StreamEvent::ToolCallStart { index, name } => {
+                            let event = AgentEvent::ToolPending {
+                                index: *index,
+                                name: name.clone(),
+                            };
                             emit_stream_event(&mut buffered_events, event, on_event);
                         }
-                        StreamEvent::ToolCallDelta { name, arguments } => {
+                        StreamEvent::ToolCallDelta {
+                            index,
+                            name,
+                            arguments,
+                        } => {
                             if watcher.observe(crate::rules::Scope::ToolArguments, arguments) {
                                 rule_stop.cancel();
                             }
                             let event = AgentEvent::ToolDelta {
+                                index: *index,
                                 name: name.clone(),
                                 delta: arguments.clone(),
                             };
@@ -280,6 +289,8 @@ impl Agent {
                         retries: attempt - 1,
                         throughput: final_reading,
                         generated_chars: meter.generated_chars(),
+                        reasoning_estimated,
+                        reasoning_sent: assembled.replayed_reasoning_chars,
                         ..CallOutcome::default()
                     };
                     return Ok((assembled, outcome, hits));
@@ -418,6 +429,17 @@ impl Agent {
         mut outcome: CallOutcome,
     ) -> CallOutcome {
         self.note_dropped_effort(assembled, outcome.model_or(&self.config.model), "turn");
+        let (raw_prompt_tokens, prompt_tokens) =
+            if outcome.reasoning_sent == outcome.reasoning_estimated {
+                (raw_prompt_tokens, prompt_tokens)
+            } else {
+                let raw = raw_prompt_tokens
+                    .saturating_sub(budget::estimate_tokens_for_chars(
+                        outcome.reasoning_estimated,
+                    ))
+                    .saturating_add(budget::estimate_tokens_for_chars(outcome.reasoning_sent));
+                (raw, self.calibrated(raw))
+            };
         if let Some(usage) = &assembled.usage {
             // Calibrate against the full prompt the provider processed (see
             // [`budget::reported_full_prompt`] for the two counting styles).

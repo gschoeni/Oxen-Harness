@@ -15,11 +15,16 @@ pub enum AgentEvent {
     /// The model has started emitting a tool call (name known, arguments still
     /// streaming). Fires before [`AgentEvent::ToolStart`], letting the UI show
     /// progress while a long call — like writing a `canvas` document — streams.
-    ToolPending { name: String },
+    ToolPending { index: u64, name: String },
     /// An incremental fragment of a tool call's arguments (raw JSON), tagged with
     /// the tool name — lets a UI stream the in-progress content (a file being
     /// written, a canvas document) before the call is complete.
-    ToolDelta { name: String, delta: String },
+    /// `index` tells the reply's parallel calls apart.
+    ToolDelta {
+        index: u64,
+        name: String,
+        delta: String,
+    },
     /// A tool is about to run, with its name and JSON arguments. `call_id` is
     /// the model's id for the call; calls in one reply may run concurrently,
     /// so a UI pairs [`AgentEvent::ToolEnd`] with its start by id, not name.

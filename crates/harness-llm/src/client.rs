@@ -183,25 +183,50 @@ impl OxenClient {
     where
         F: FnMut(&StreamEvent),
     {
-        let Some(mut resp) = self.post_streaming(request, cancel).await? else {
+        // A refusal can arrive as the response's status or, once a 200 is on
+        // the wire, as an error frame. Either way it comes before any of the
+        // reply, and only then is asking again free of repeated output.
+        let mut replying = false;
+        let err = match self
+            .stream_once(request, cancel, |event| {
+                // The `[DONE]` after an error frame is no part of a reply.
+                replying |= !matches!(event, StreamEvent::Done { .. });
+                on_event(event);
+            })
+            .await
+        {
+            Err(err) if !replying => err,
+            settled => return settled,
+        };
+        let Some(plain) = without_refused(request, &err) else {
+            return Err(err);
+        };
+        let mut reply = self.stream_once(&plain, cancel, on_event).await?;
+        reply.reasoning_effort_dropped = plain.reasoning_effort != request.reasoning_effort;
+        Ok(reply)
+    }
+
+    /// One request and its streamed reply, with no second try.
+    async fn stream_once<F>(
+        &self,
+        request: &ChatRequest,
+        cancel: &CancellationToken,
+        mut on_event: F,
+    ) -> Result<AssembledMessage, LlmError>
+    where
+        F: FnMut(&StreamEvent),
+    {
+        let Some(resp) = self.post_streaming(request, cancel).await? else {
             return Ok(AssembledMessage::default());
         };
-        let mut effort_dropped = false;
         if !resp.status().is_success() {
-            let err = Self::api_error(resp).await?;
-            let Some(plain) = without_refused(request, &err) else {
-                return Err(err);
-            };
-            let Some(retried) = self.post_streaming(&plain, cancel).await? else {
-                return Ok(AssembledMessage::default());
-            };
-            if !retried.status().is_success() {
-                return Err(Self::api_error(retried).await?);
-            }
-            resp = retried;
-            effort_dropped = plain.reasoning_effort != request.reasoning_effort;
+            return Err(Self::api_error(resp).await?);
         }
 
+        let finish = |assembler: StreamAssembler| AssembledMessage {
+            replayed_reasoning_chars: request.replayed_reasoning_chars(),
+            ..assembler.finish()
+        };
         let mut decoder = SseDecoder::new();
         let mut assembler = StreamAssembler::by(request.model.clone());
         let mut stream = resp.bytes_stream();
@@ -273,7 +298,7 @@ impl OxenClient {
 
         // A user stop returns whatever assembled, never an error.
         if cancelled {
-            return Ok(assembler.finish().with_effort_dropped(effort_dropped));
+            return Ok(finish(assembler));
         }
 
         // A failure after the 200 was committed can't change the status, so
@@ -300,7 +325,7 @@ impl OxenClient {
             ));
         }
 
-        Ok(assembler.finish().with_effort_dropped(effort_dropped))
+        Ok(finish(assembler))
     }
 }
 
@@ -323,7 +348,16 @@ fn without_refused(request: &ChatRequest, refusal: &LlmError) -> Option<ChatRequ
     let mut messages = request.messages.iter();
     let replays = messages.any(|m| m.reasoning_for(&request.model).is_some());
     let said = refusal.to_string().to_lowercase();
-    let over_reasoning = said.contains("reasoning") && !said.contains("effort");
+    // "Unsupported reasoning level" is about the effort, so the effort survives
+    // only a refusal that names the replayed field itself.
+    let names_field = [
+        "reasoning_content",
+        "'reasoning'",
+        "\"reasoning\"",
+        "`reasoning`",
+    ];
+    let over_reasoning =
+        names_field.iter().any(|name| said.contains(name)) && !said.contains("effort");
 
     let mut plain = request.clone();
     if !(replays && over_reasoning) {
@@ -649,28 +683,39 @@ mod tests {
         refused.assert_async().await;
         plain.assert_async().await;
 
-        // Some servers name the effort in words of their own.
-        server.reset();
-        server
-            .mock("POST", "/chat/completions")
-            .match_request(move |r| body(r).get("reasoning_effort").is_some())
-            .with_status(400)
-            .with_body(r#"{"error":{"message":"'reasoning.effort' does not support 'low'"}}"#)
-            .create_async()
-            .await;
-        server
-            .mock("POST", "/chat/completions")
-            .match_request(move |r| body(r).get("reasoning_effort").is_none())
-            .with_header("content-type", "text/event-stream")
-            .with_body("data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ox\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
-            .create_async()
-            .await;
-        let reply = client
-            .stream_chat(&req, &CancellationToken::new(), |_| {})
-            .await
-            .unwrap();
-        assert_eq!(reply.content, "ox");
-        assert!(reply.reasoning_effort_dropped);
+        // Some servers name the effort in words of their own, and some refuse
+        // inside a stream that already answered 200.
+        for (status, refusal) in [
+            (400, r#"{"error":{"message":"'reasoning.effort' does not support 'low'"}}"#),
+            (400, r#"{"error":{"message":"Unsupported reasoning level: low"}}"#),
+            (
+                200,
+                "data: {\"error\":{\"message\":\"Unsupported reasoning level: low\",\"code\":400}}\n\ndata: [DONE]\n\n",
+            ),
+        ] {
+            server.reset();
+            server
+                .mock("POST", "/chat/completions")
+                .match_request(move |r| body(r).get("reasoning_effort").is_some())
+                .with_status(status)
+                .with_body(refusal)
+                .create_async()
+                .await;
+            server
+                .mock("POST", "/chat/completions")
+                .match_request(move |r| body(r).get("reasoning_effort").is_none())
+                .with_header("content-type", "text/event-stream")
+                .with_body("data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ox\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+                .create_async()
+                .await;
+            let reply = client
+                .stream_chat(&req, &CancellationToken::new(), |_| {})
+                .await
+                .unwrap();
+            assert_eq!(reply.content, "ox", "{refusal}");
+            assert!(reply.reasoning_effort_dropped);
+            assert_eq!(reply.replayed_reasoning_chars, 0);
+        }
     }
 
     #[tokio::test]

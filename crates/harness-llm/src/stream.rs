@@ -24,11 +24,16 @@ pub enum StreamEvent {
     /// The model began emitting a tool call — surfaced as soon as the tool's
     /// name is known, before its (possibly long) arguments finish streaming, so
     /// the UI can react while a tool like `canvas` is still being written.
-    ToolCallStart { name: String },
+    ToolCallStart { index: u64, name: String },
     /// An incremental piece of a tool call's arguments (the raw JSON fragment),
     /// tagged with the tool's name so a UI can stream the in-progress content —
     /// e.g. a file being written or a canvas document being authored.
-    ToolCallDelta { name: String, arguments: String },
+    /// `index` tells parallel calls apart: their fragments can interleave.
+    ToolCallDelta {
+        index: u64,
+        name: String,
+        arguments: String,
+    },
     /// The stream finished, with the model's finish reason if provided.
     Done { finish_reason: Option<String> },
 }
@@ -53,14 +58,12 @@ pub struct AssembledMessage {
     pub reasoning_effort_dropped: bool,
     /// The reasoning behind the reply, for its author's later calls.
     pub reasoning: Option<Reasoning>,
+    /// Characters of earlier reasoning in the request that got this reply,
+    /// which a refusal or a fallback model can make differ from what was asked.
+    pub replayed_reasoning_chars: usize,
 }
 
 impl AssembledMessage {
-    pub(crate) fn with_effort_dropped(mut self, dropped: bool) -> Self {
-        self.reasoning_effort_dropped = dropped;
-        self
-    }
-
     pub fn wants_tools(&self) -> bool {
         !self.tool_calls.is_empty()
     }
@@ -119,8 +122,8 @@ pub struct StreamAssembler {
     failure: Option<StreamFailure>,
     saw_reasoning: bool,
     malformed: bool,
-    /// The model writing the reply. Without one, its reasoning can't be handed
-    /// back.
+    /// The model whose reasoning is kept for its later calls. Without one, the
+    /// reasoning is surfaced as it streams and not held.
     author: Option<String>,
     reasoning: Option<(ReasoningField, String)>,
 }
@@ -164,6 +167,7 @@ struct ToolFragment {
 /// The outcome of merging one tool-call delta: the fragment's current name, the
 /// name iff this delta first named it, and any arguments fragment it carried.
 struct MergedDelta {
+    index: u64,
     name: String,
     started: Option<String>,
     arguments: Option<String>,
@@ -176,7 +180,8 @@ impl StreamAssembler {
 
     pub fn by(author: String) -> Self {
         Self {
-            author: Some(author),
+            // A turn-local model's reasoning must never reach a message.
+            author: (!crate::ToolContinuation::handles(&author)).then_some(author),
             ..Self::default()
         }
     }
@@ -256,8 +261,10 @@ impl StreamAssembler {
             };
             if let Some((field, text)) = reasoning.filter(|(_, text)| !text.is_empty()) {
                 self.saw_reasoning = true;
-                let (_, whole) = self.reasoning.get_or_insert((field, String::new()));
-                whole.push_str(&text);
+                if self.author.is_some() {
+                    let (_, whole) = self.reasoning.get_or_insert((field, String::new()));
+                    whole.push_str(&text);
+                }
                 events.push(StreamEvent::Reasoning(text));
             }
             if let Some(text) = choice.delta.content {
@@ -272,12 +279,16 @@ impl StreamAssembler {
                     // Surface the tool name the first time we see it, so a long
                     // tool call (e.g. a canvas document) signals its start early.
                     if let Some(name) = merged.started {
-                        events.push(StreamEvent::ToolCallStart { name });
+                        events.push(StreamEvent::ToolCallStart {
+                            index: merged.index,
+                            name,
+                        });
                     }
                     // Surface each arguments fragment so a UI can stream the
                     // in-progress content (a file being written, a canvas doc).
                     if let Some(arguments) = merged.arguments {
                         events.push(StreamEvent::ToolCallDelta {
+                            index: merged.index,
                             name: merged.name,
                             arguments,
                         });
@@ -321,6 +332,7 @@ impl StreamAssembler {
             }
         }
         MergedDelta {
+            index,
             name: frag.name.clone(),
             started,
             arguments,
@@ -362,6 +374,7 @@ impl StreamAssembler {
             service_tier: self.service_tier,
             reasoning_effort_dropped: false,
             reasoning,
+            replayed_reasoning_chars: 0,
         }
     }
 }
@@ -567,6 +580,18 @@ mod tests {
     }
 
     #[test]
+    fn a_turn_local_models_reasoning_streams_but_never_enters_the_reply() {
+        let mut asm = StreamAssembler::by("deepseek-v4-1-flash".into());
+        let events =
+            asm.accept(r#"{"choices":[{"index":0,"delta":{"reasoning_content":"private"}}]}"#);
+        assert_eq!(events, [StreamEvent::Reasoning("private".into())]);
+        let reply = asm.finish();
+        assert!(reply.saw_reasoning);
+        assert_eq!(reply.to_message().reasoning, None);
+        assert!(!format!("{reply:?}").contains("private"));
+    }
+
+    #[test]
     fn captures_the_service_tier_the_endpoint_reports() {
         let mut asm = StreamAssembler::new();
         asm.accept(
@@ -598,9 +623,11 @@ mod tests {
             first,
             vec![
                 StreamEvent::ToolCallStart {
+                    index: 0,
                     name: "write_file".into()
                 },
                 StreamEvent::ToolCallDelta {
+                    index: 0,
                     name: "write_file".into(),
                     arguments: "{\"pa".into()
                 },
@@ -613,6 +640,7 @@ mod tests {
         assert_eq!(
             second,
             vec![StreamEvent::ToolCallDelta {
+                index: 0,
                 name: "write_file".into(),
                 arguments: "th\":\"a.rs\"}".into()
             }]

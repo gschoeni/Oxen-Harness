@@ -29,11 +29,18 @@ fn a_tool_call_shows_while_the_model_writes_it() {
     let paused = Arc::new(AtomicBool::new(false));
     live.begin_turn(&[]);
     let name = "run_shell".to_string();
-    live.on_event(&AgentEvent::ToolPending { name: name.clone() }, &paused);
+    live.on_event(
+        &AgentEvent::ToolPending {
+            index: 0,
+            name: name.clone(),
+        },
+        &paused,
+    );
     for _ in 0..40 {
         let delta = " :".to_string();
         live.on_event(
             &AgentEvent::ToolDelta {
+                index: 0,
                 name: name.clone(),
                 delta,
             },
@@ -51,7 +58,13 @@ fn a_tool_call_shows_while_the_model_writes_it() {
     assert!(text(&handle).contains(": : : : :"), "{}", text(&handle));
 
     live.begin_turn(&[]);
-    live.on_event(&AgentEvent::ToolPending { name: name.clone() }, &paused);
+    live.on_event(
+        &AgentEvent::ToolPending {
+            index: 0,
+            name: name.clone(),
+        },
+        &paused,
+    );
     live.on_event(
         &AgentEvent::ToolStart {
             call_id: "c1".into(),
@@ -64,6 +77,26 @@ fn a_tool_call_shows_while_the_model_writes_it() {
     assert_eq!(text(&handle).matches("writing a").count(), 1);
 }
 
+/// Parallel calls to one tool can arrive a fragment at a time from each.
+#[test]
+fn interleaved_calls_keep_their_text_apart() {
+    let (mut live, handle) = capture_live(60, 24);
+    let paused = Arc::new(AtomicBool::new(false));
+    live.begin_turn(&[]);
+    let name = "write_file".to_string();
+    for index in [0, 1] {
+        let name = name.clone();
+        live.on_event(&AgentEvent::ToolPending { index, name }, &paused);
+    }
+    for (index, delta) in [(0, "alpha "), (1, "uno "), (0, "beta"), (1, "dos")] {
+        let (name, delta) = (name.clone(), delta.to_string());
+        live.on_event(&AgentEvent::ToolDelta { index, name, delta }, &paused);
+    }
+    live.flush_paint();
+    let text = rows_text(&screen(&handle, 60, 24, "")).join("\n");
+    assert!(text.contains("│ uno dos"), "{text}");
+}
+
 /// A provider that drops the stream mid-call gets the request again. The end
 /// of the lost call stays above the notice, under the text that led to it.
 #[test]
@@ -73,9 +106,22 @@ fn a_call_cut_off_by_a_retry_leaves_its_end_above_the_notice() {
     live.begin_turn(&[]);
     live.on_event(&token("Writing it now."), &paused);
     let name = "write_file".to_string();
-    live.on_event(&AgentEvent::ToolPending { name: name.clone() }, &paused);
+    live.on_event(
+        &AgentEvent::ToolPending {
+            index: 0,
+            name: name.clone(),
+        },
+        &paused,
+    );
     let delta = "the end of it".to_string();
-    live.on_event(&AgentEvent::ToolDelta { name, delta }, &paused);
+    live.on_event(
+        &AgentEvent::ToolDelta {
+            index: 0,
+            name,
+            delta,
+        },
+        &paused,
+    );
     live.on_event(
         &AgentEvent::Retrying {
             attempt: 1,
@@ -150,7 +196,7 @@ fn a_thought_is_complete_once_the_model_starts_a_tool_call() {
     live.begin_turn(&[]);
     live.on_event(&thinking("so I will write the file now"), &paused);
     let name = "write_file".to_string();
-    live.on_event(&AgentEvent::ToolPending { name }, &paused);
+    live.on_event(&AgentEvent::ToolPending { index: 0, name }, &paused);
     let rows = rows_text(&screen(&handle, 60, 16, ""));
     assert!(
         rows.iter().any(|r| r == "  ┊ so I will write the file now"),

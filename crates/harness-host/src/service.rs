@@ -208,7 +208,7 @@ impl StreamBatch {
                 }
                 (AgentEvent::Token(t), prior) => Some(std::mem::replace(prior, Pending::text(t))),
                 (
-                    AgentEvent::ToolDelta { name, delta },
+                    AgentEvent::ToolDelta { name, delta, .. },
                     Pending::ToolArgs {
                         name: pending_name,
                         args,
@@ -218,7 +218,7 @@ impl StreamBatch {
                     args.push_str(delta);
                     None
                 }
-                (AgentEvent::ToolDelta { name, delta }, prior) => {
+                (AgentEvent::ToolDelta { name, delta, .. }, prior) => {
                     Some(std::mem::replace(prior, Pending::tool_args(name, delta)))
                 }
                 (
@@ -3070,6 +3070,7 @@ mod tests {
 
     fn delta(name: &str, d: &str) -> AgentEvent {
         AgentEvent::ToolDelta {
+            index: 0,
             name: name.to_string(),
             delta: d.to_string(),
         }
@@ -3087,6 +3088,7 @@ mod tests {
         assert!(batch.absorb(&delta("write_file", ":\"a.txt\"}")));
         // A non-batchable event is the caller's to flush and forward.
         assert!(!batch.absorb(&AgentEvent::ToolPending {
+            index: 0,
             name: "write_file".into()
         }));
         batch.flush();

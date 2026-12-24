@@ -236,6 +236,11 @@ pub(crate) struct CallOutcome {
     pub(crate) throughput: Option<crate::throughput::Throughput>,
     /// Characters the call generated, for learning the model's token ratio.
     pub(crate) generated_chars: usize,
+    /// Characters of earlier reasoning the prompt estimate counted, and those
+    /// the accepted request really sent. A fallback model is sent its own, and
+    /// a server that refuses reasoning is sent none.
+    pub(crate) reasoning_estimated: usize,
+    pub(crate) reasoning_sent: usize,
 }
 
 impl CallOutcome {
@@ -1113,9 +1118,7 @@ impl Agent {
                 .map(|u| u.cache_write_tokens() as usize)
                 .unwrap_or(0),
             latency_ms: Some(started.elapsed().as_millis() as u64),
-            retries: 0,
-            throughput: None,
-            generated_chars: 0,
+            ..CallOutcome::default()
         };
         self.record_usage_event(
             &outcome.billing_key(&request.model),
