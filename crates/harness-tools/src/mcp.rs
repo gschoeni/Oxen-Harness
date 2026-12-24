@@ -171,6 +171,7 @@ struct Client {
     http: reqwest::Client,
     session: Mutex<Session>,
     next_id: AtomicU64,
+    reopening: Mutex<()>,
 }
 
 /// What `initialize` settled: the id the server gave this session, if it gives them out, and the protocol version.
@@ -194,6 +195,22 @@ struct Reply {
     session: Option<String>,
 }
 
+/// Why a request failed. A server that no longer has the session a request named (it expired, or the server
+/// restarted) answers 404, and the protocol's cure is a new session; anything else goes back to the model.
+enum Failure {
+    SessionGone(String),
+    Other(String),
+}
+
+impl Failure {
+    fn text(self) -> String {
+        match self {
+            Self::SessionGone(id) => format!("the server no longer has session {id}"),
+            Self::Other(text) => text,
+        }
+    }
+}
+
 impl Client {
     fn new(name: &str, server: &McpServer) -> Result<Self, String> {
         let mut headers = HeaderMap::new();
@@ -210,10 +227,13 @@ impl Client {
             http: harness_http::client(),
             session: Mutex::new(Session::unopened()),
             next_id: AtomicU64::new(1),
+            reopening: Mutex::new(()),
         })
     }
 
-    /// Starts a new session, returning what the server says about itself.
+    /// Starts a new session, returning what the server says about itself. The old session stays in place until the
+    /// new one is ready. A call that starts in between then fails the way a dropped session does and is sent again.
+    /// Without any session id the server would refuse it with an error that isn't retried.
     async fn open(&self) -> Result<Value, String> {
         let mut session = Session::unopened();
         let reply = self
@@ -227,9 +247,9 @@ impl Client {
                 SETUP_TIMEOUT,
             )
             .await
-            ?;
+            .map_err(Failure::text)?;
         session.id = reply.session;
-        let init = result("initialize", reply.message)?;
+        let init = result("initialize", reply.message).map_err(Failure::text)?;
         if let Some(version) = init.get("protocolVersion").and_then(Value::as_str) {
             session.version = version.to_string();
         }
@@ -238,7 +258,8 @@ impl Client {
             &session,
             SETUP_TIMEOUT,
         )
-        .await?;
+        .await
+        .map_err(Failure::text)?;
         *self.session.lock().await = session;
         Ok(init)
     }
@@ -249,7 +270,7 @@ impl Client {
         message: &Value,
         session: &Session,
         timeout: Duration,
-    ) -> Result<Reply, String> {
+    ) -> Result<Reply, Failure> {
         let mut request = self
             .http
             .post(&self.url)
@@ -261,7 +282,10 @@ impl Client {
         if let Some(id) = &session.id {
             request = request.header("Mcp-Session-Id", id);
         }
-        let response = request.send().await.map_err(|e| e.to_string())?;
+        let response = request
+            .send()
+            .await
+            .map_err(|e| Failure::Other(e.to_string()))?;
         let given = response
             .headers()
             .get("mcp-session-id")
@@ -273,12 +297,20 @@ impl Client {
             .get(CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
             .is_some_and(|t| t.starts_with("text/event-stream"));
-        let body = response.text().await.map_err(|e| e.to_string())?;
+        let body = response
+            .text()
+            .await
+            .map_err(|e| Failure::Other(e.to_string()))?;
+        if status == reqwest::StatusCode::NOT_FOUND {
+            if let Some(id) = &session.id {
+                return Err(Failure::SessionGone(id.clone()));
+            }
+        }
         if !status.is_success() {
-            return Err(format!(
+            return Err(Failure::Other(format!(
                 "HTTP {status}: {}",
                 body.chars().take(300).collect::<String>()
-            ));
+            )));
         }
         let Some(id) = message.get("id") else {
             return Ok(Reply {
@@ -291,7 +323,7 @@ impl Client {
         } else {
             serde_json::from_str::<Value>(&body)
                 .map(|v| vec![v])
-                .map_err(|e| format!("unreadable reply: {e}"))?
+                .map_err(|e| Failure::Other(format!("unreadable reply: {e}")))?
         };
         let message = messages
             .into_iter()
@@ -309,7 +341,32 @@ impl Client {
         })
     }
 
+    /// One request, sent again in a new session if the server had dropped the old one.
     async fn call(&self, method: &str, params: Value, timeout: Duration) -> Result<Value, String> {
+        match self.request(method, params.clone(), timeout).await {
+            Err(Failure::SessionGone(gone)) => {
+                {
+                    // Calls that ran at the same time all find the session gone; the first opens the new one.
+                    let _first = self.reopening.lock().await;
+                    let current = self.session.lock().await.id.clone();
+                    if current.as_deref() == Some(gone.as_str()) {
+                        self.open().await?;
+                    }
+                }
+                self.request(method, params, timeout)
+                    .await
+                    .map_err(Failure::text)
+            }
+            other => other.map_err(Failure::text),
+        }
+    }
+
+    async fn request(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value, Failure> {
         let session = self.session.lock().await.clone();
         let reply = self
             .send(&self.message(method, params), &session, timeout)
@@ -323,14 +380,14 @@ impl Client {
     }
 }
 
-fn result(method: &str, reply: Option<Value>) -> Result<Value, String> {
-    let reply = reply.ok_or_else(|| format!("{method}: no reply came back"))?;
+fn result(method: &str, reply: Option<Value>) -> Result<Value, Failure> {
+    let reply = reply.ok_or_else(|| Failure::Other(format!("{method}: no reply came back")))?;
     if let Some(error) = reply.get("error") {
         let text = error
             .get("message")
             .and_then(Value::as_str)
             .map_or_else(|| error.to_string(), str::to_owned);
-        return Err(format!("{method}: {text}"));
+        return Err(Failure::Other(format!("{method}: {text}")));
     }
     Ok(reply.get("result").cloned().unwrap_or(Value::Null))
 }
@@ -536,6 +593,7 @@ mod tests {
         url: String,
         seen: Arc<std::sync::Mutex<Vec<Seen>>>,
         arrived: Arc<Notify>,
+        /// Raising this makes the server forget the session it gave out last.
         generation: Arc<AtomicU64>,
         /// Held by a test to keep `initialize` from being answered.
         opening: Arc<Mutex<()>>,
@@ -698,6 +756,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn calls_made_while_a_dropped_session_reopens_all_go_through() {
+        let (tools, fake) = tools_from(false).await;
+        fake.generation.fetch_add(1, Ordering::SeqCst);
+        let held = fake.opening.lock().await;
+        let call = || {
+            let tool = tools[1].clone();
+            tokio::spawn(async move { tool.invoke(json!({}), &CallContext::default()).await })
+        };
+        let first = call();
+        fake.received("initialize", 2).await;
+        let second = call();
+        fake.received("tools/call", 2).await;
+        drop(held);
+        for answer in [first, second] {
+            let out = answer.await.unwrap().unwrap();
+            assert!(out.starts_with("Saved outputs/a.png"), "{out}");
+        }
+        assert_eq!(
+            fake.methods()[4..],
+            [
+                "tools/call",
+                "initialize",
+                "tools/call",
+                "notifications/initialized",
+                "tools/call",
+                "tools/call"
+            ],
+            "the session is opened again once, and both calls are sent again"
+        );
+        let seen = fake.seen.lock().unwrap();
+        assert_eq!(seen[5].session, None, "initialize names no session");
+    }
+
+    #[tokio::test]
     async fn listing_stops_at_a_cursor_that_is_empty_or_repeats() {
         let empty = serve(false, |method, _| match method {
             "tools/list" => json!({"tools": [], "nextCursor": ""}),
@@ -778,6 +870,19 @@ mod tests {
             connected.instructions.unwrap_or_default().len(),
             out.chars().take(600).collect::<String>()
         );
+        // A session the server never gave out stands in for one it dropped.
+        let client = Client::new("oxen", &server).unwrap();
+        client.open().await.unwrap();
+        client.session.lock().await.id = Some("long-gone".to_string());
+        let again = client
+            .call(
+                "tools/call",
+                json!({"name": "list_dir", "arguments": {"path": ""}}),
+                SETUP_TIMEOUT,
+            )
+            .await
+            .unwrap();
+        assert_eq!(render(&again), out);
     }
 
     #[test]
