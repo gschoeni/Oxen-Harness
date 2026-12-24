@@ -7,7 +7,7 @@ use std::rc::Rc;
 use crate::markdown::MarkdownStream;
 use crate::theme::Ui;
 
-use super::doc::{gutter, markdown_rows, wrap_drawn, wrap_exact, wrap_plain};
+use super::doc::{clean_lines, gutter, markdown_rows, wrap_drawn, wrap_exact, wrap_plain};
 
 #[derive(Default)]
 pub(crate) struct Writing {
@@ -105,13 +105,14 @@ impl Reply {
     }
 
     fn push(&mut self, text: &str) {
+        let text = clean_lines(text);
         for piece in text.split_inclusive('\n') {
             self.raw.push_str(piece);
             if piece.ends_with('\n') && self.last_line().starts_with("```") {
                 self.in_code = !self.in_code;
             }
         }
-        self.markdown.push(text);
+        self.markdown.push(&text);
     }
 
     fn last_line(&self) -> &str {

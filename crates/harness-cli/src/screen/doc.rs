@@ -1324,10 +1324,22 @@ fn call_label(name: &str) -> &str {
 
 /// The drawings tools already have for their arguments, like a diff or a checklist.
 fn call_picture(ui: &Ui, name: &str, args: &str) -> Option<Vec<String>> {
+    let mut parsed: Value = serde_json::from_str(args).ok()?;
+    clean_strings(&mut parsed);
+    let args = parsed.to_string();
     if name == harness_tools::PLAN_TOOL {
-        return crate::plan::render_plan_block(ui, args);
+        return crate::plan::render_plan_block(ui, &args);
     }
-    crate::diff::render_file_change(ui, name, args)
+    crate::diff::render_file_change(ui, name, &args)
+}
+
+fn clean_strings(value: &mut Value) {
+    match value {
+        Value::String(text) => *text = clean_lines(text),
+        Value::Array(items) => items.iter_mut().for_each(clean_strings),
+        Value::Object(fields) => fields.values_mut().for_each(clean_strings),
+        _ => {}
+    }
 }
 
 /// What a call is about, when no single argument says it.
@@ -1427,6 +1439,11 @@ pub(super) fn clean(line: &str) -> String {
     line.chars().filter(|c| !c.is_control()).collect()
 }
 
+/// [`clean`] for text that keeps its line breaks.
+pub(super) fn clean_lines(text: &str) -> String {
+    text.split('\n').map(clean).collect::<Vec<_>>().join("\n")
+}
+
 /// Break prose between words, keeping each line's own indentation.
 pub(super) fn wrap_plain(text: &str, width: usize) -> Vec<String> {
     let width = width.max(10);
@@ -1508,7 +1525,7 @@ pub(crate) fn markdown_rows(ui: &Ui, text: &str, width: usize) -> Vec<String> {
     let mut out = Vec::new();
     {
         let mut md = MarkdownStream::new(ui.clone(), &mut out).with_width(width);
-        md.push(text);
+        md.push(&clean_lines(text));
         md.finish();
     }
     let text = String::from_utf8_lossy(&out).into_owned();

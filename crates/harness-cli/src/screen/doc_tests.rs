@@ -302,21 +302,33 @@ fn notices_stay_where_they_were_said_after_a_reload() {
 #[test]
 fn control_characters_in_output_never_reach_the_screen() {
     let mut doc = Doc::new(Ui::plain(), Detail::All);
-    doc.resize(60, 20);
+    doc.resize(60, 30);
+    let edit =
+        json!({"path": "a.go", "old_string": "\tx := 1\u{1b}[2J", "new_string": "\tx := 2\r"});
     doc.reload(vec![
         stored(
             0,
-            json!({"role": "assistant", "tool_calls": [call("a", "run_shell", json!({"command": "x"}))]}),
+            json!({"role": "assistant", "content": "```go\n\treturn\u{1b}[2J\n```",
+                   "tool_calls": [call("a", "run_shell", json!({"command": "x"})),
+                                  call("b", "edit_file", edit)]}),
         ),
         stored(
             1,
             json!({"role": "tool", "tool_call_id": "a", "content": "\u{1b}[2Jred\u{7}\r\n\tindented"}),
         ),
     ]);
+    let mut reply = crate::screen::Writing::default();
+    for piece in ["```go\n", "\tret", "urn\u{1b}[2J\n", "\tunfinished\r"] {
+        reply.say(&Ui::plain(), piece);
+    }
+    doc.set_live(reply.rows(&Ui::plain(), 60, 0));
+    for wanted in ["        return", "    x := 2", "        unfinished"] {
+        assert!(has(&mut doc, wanted), "{:?}", text(&mut doc));
+    }
     let (rows, _) = doc.window();
-    assert!(rows
-        .iter()
-        .all(|r| !r.text.contains(['\u{1b}', '\u{7}', '\r', '\t'])));
+    for row in rows {
+        assert!(!row.text.contains(char::is_control), "{:?}", row.text);
+    }
 }
 
 #[test]
