@@ -1902,5 +1902,7 @@ the server's address, because a local server starts on a new port each time and
 would look like a stranger after every restart.
 
 **Limits:** a refusal isn't remembered. A server that won't take thinking
-back refuses one request at every step. The fine-tuning export leaves
-`kept_reasoning` out.
+back refuses one request at every step.
+
+**Training data:** the fine-tuning export includes this thinking, under the
+same `reasoning` field as the thinking of imported chats.

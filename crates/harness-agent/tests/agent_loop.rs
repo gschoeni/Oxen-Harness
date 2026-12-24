@@ -346,7 +346,8 @@ async fn each_step_is_handed_the_reasoning_behind_the_last() {
 
     drop(agent);
     let client = client(&restarted, "deepseek-v4");
-    let mut agent = Agent::resume_from_store(client, tools(), store, session, config).unwrap();
+    let mut agent =
+        Agent::resume_from_store(client, tools(), store.clone(), session.clone(), config).unwrap();
     agent.run_turn("check it", |_| {}).await.unwrap();
 
     let reasoning = |body: &serde_json::Value| -> Vec<String> {
@@ -361,6 +362,10 @@ async fn each_step_is_handed_the_reasoning_behind_the_last() {
         handed_back,
         [vec![], vec!["Add them."], vec![], vec!["Add them."]]
     );
+
+    let training = store.export_chat_completions(&[session], true).unwrap();
+    let training: serde_json::Value = serde_json::from_str(&training).unwrap();
+    assert_eq!(training["messages"][1]["reasoning"], "Add them.");
 }
 
 #[tokio::test]
