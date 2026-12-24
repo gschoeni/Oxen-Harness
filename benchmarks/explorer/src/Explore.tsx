@@ -307,8 +307,14 @@ export function RunList({ items, inspectRun }: { items: Run[] } & Pick<Selectors
               </small>
             </div>
             <div className="run-cost">
-              {usd(r.cost)}
-              <small>{compact(r.output)} out</small>
+              {r.cost === null ? (
+                <small>Usage unavailable</small>
+              ) : (
+                <>
+                  {usd(r.cost)}
+                  <small>{compact(r.output)} out</small>
+                </>
+              )}
             </div>
             {trace ? <ChevronRight size={16} /> : <ArrowUpRight size={16} />}
           </>
@@ -364,10 +370,10 @@ export function Traces({ suite, inspectRun }: { suite: Suite } & Pick<Selectors,
     )
     .sort((a, b) =>
       sort === 'cost'
-        ? b.cost - a.cost
+        ? (b.cost ?? -1) - (a.cost ?? -1)
         : sort === 'output'
-          ? b.output - a.output
-          : a.score - b.score || b.cost - a.cost,
+          ? (b.output ?? -1) - (a.output ?? -1)
+          : a.score - b.score || (b.cost ?? -1) - (a.cost ?? -1),
     )
   return (
     <>

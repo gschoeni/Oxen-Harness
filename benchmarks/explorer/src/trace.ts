@@ -14,6 +14,32 @@ export const toolNames: Record<string, string> = Object.assign(
 const unclosedIterators =
   'The response closed, but Trio reported that both aiter_bytes and aiter_raw were still open after a decoding error.'
 export const failureNotes: Partial<Record<string, string>> = {
+  'awilix-async-container-initializ__McRYqEk':
+    'Initializing a child scope before its parent left the parent initialization incomplete.',
+  'bn-fit-modify__27fshow': 'The learned network structure differed from the expected graph.',
+  'cliffy-config-file-parsing__KYdyh7d':
+    'Parsing a nested configuration object produced the wrong result.',
+  'configure-git-webserver__8JHXzbd':
+    'The verifier received HTTP 404 from the deployed site after the service setup changed.',
+  'csstree-shorthand-expansion-comp__VfyjQnB':
+    'Five shorthand checks disagreed on the canonical output, including the default background size.',
+  'dateutil-rfc5545-timezone-intero__2uT4C5T':
+    'Reconstructing the timezone from its representation tried to call a module as a function.',
+  'effect-sse-httpapi-streaming__ZmyvnuX':
+    'The response helper returned an object without the expected HTTP status.',
+  'etree-xml-diff-patch__2MbPQSp':
+    'The serialized patch operation differed from the expected format.',
+  'expr-try-catch-errors__uBkfgrR':
+    'The retry behavior outside its permitted context differed from the expected error handling.',
+  'extract-elf__KiSBno5': 'None of the extracted addresses matched the reference addresses.',
+  'extract-moves-from-video__GQGDPgj':
+    'The agent reached the time limit without saving the requested moves file.',
+  'gpt2-codegolf__3gv5SA9':
+    'The agent reached the time limit without saving the requested program.',
+  'large-scale-text-editing__dVnbX5m':
+    'The editing script ran locally but lacked the required save-and-quit command.',
+  'tomlkit-toml-table-converters__wCEg46C':
+    'Four consecutive HTTP 529 overload responses exhausted the retry limit after 113 steps.',
   'httpx-streaming-json-iteration__Y5pJMrZ':
     'JSON iteration closed the response but cached the whole stream. Byte and text readers could replay data that had already been consumed.',
   'httpx-streaming-json-iteration__ZXY2Tyr':

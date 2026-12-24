@@ -433,7 +433,11 @@ export function Breakdown({
 }
 export function Distribution({ data, drill }: { data: Run[]; drill: (runs: Run[]) => void }) {
   const [metric, setMetric] = useState<Axis>('cost')
-  const bins = histogram(data, Math.min(data.length, 7), (r) => r[metric])
+  const bins = histogram(
+    data.filter((r) => r.cost !== null),
+    Math.min(data.length, 7),
+    (r) => r[metric],
+  )
   const max = Math.max(...bins.map((b) => b.items.length))
   return (
     <section className="card distribution">

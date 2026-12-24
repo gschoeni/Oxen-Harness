@@ -132,10 +132,10 @@ function RunInfo({
         <strong>Run details</strong>
         <dl>
           {[
-            ['Cost per trial', usd(run.cost)],
-            ['Input tokens', compact(run.input)],
-            ['Cached input', percent(run.cached / run.input)],
-            ['Output tokens', compact(run.output)],
+            ['Cost per trial', run.cost === null ? '—' : usd(run.cost)],
+            ['Input tokens', run.input === null ? '—' : compact(run.input)],
+            ['Cached input', run.input ? percent(run.cached / run.input) : '—'],
+            ['Output tokens', run.output === null ? '—' : compact(run.output)],
             ['Agent steps', snapshot.traces[run.key].rounds],
           ].map(([k, v]) => (
             <div key={k}>

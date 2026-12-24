@@ -18,7 +18,8 @@ class SuiteTests(unittest.TestCase):
 
     def test_pinned_catalog_has_unique_tasks_and_scopes(self):
         self.assertEqual(len(suite.catalog()), 195)
-        self.assertEqual(len(suite.eligible()), 186)
+        self.assertEqual(len(suite.eligible()), 185)
+        self.assertNotIn("db-wal-recovery", suite.eligible())
         self.assertEqual(sum(s == "deep-swe" for s in suite.eligible().values()), 108)
 
     def finish(self, task="abs-stepped-slices", attempt=1, reward=0, effort="low"):
@@ -111,8 +112,8 @@ class SuiteTests(unittest.TestCase):
         self.finish("abs-module-cache-flags", reward=None)
         (self.jobs / "samplea1_adaptive-rejection-sampler").mkdir()
         queue = suite.planned(self.jobs, "sample", 3)
-        self.assertEqual(len(queue), 3 * 186 - 3)
-        self.assertEqual(sum(i == 1 for i, _ in queue), 183)
+        self.assertEqual(len(queue), 3 * 185 - 3)
+        self.assertEqual(sum(i == 1 for i, _ in queue), 182)
         self.assertIn((2, "abs-stepped-slices"), queue)
         self.assertNotIn((1, "abs-stepped-slices"), queue)
         with self.assertRaises(ValueError):
@@ -187,3 +188,36 @@ class SuiteTests(unittest.TestCase):
         exe.write_bytes(b"build two")
         with self.assertRaisesRegex(ValueError, "different"):
             suite.check_batch(self.jobs, "sample", exe, 3)
+
+    def test_harbor_shortens_names_but_full_task_identity_still_matters(self):
+        task = "dynamodb-toolbox-lazy-recursive-schemas"
+        self.finish(task, reward=1)
+        job = self.jobs / suite.job_name("sample", 1, task)
+        path = next(job.glob("*/result.json"))
+        trial = json.loads(path.read_text())
+        short = "dynamodb-toolbox-lazy-recursive__abc1234"
+        path.parent.rename(job / short)
+        path = job / short / "result.json"
+        trial["trial_name"] = short
+        path.write_text(json.dumps(trial))
+        report = suite.publish(self.jobs, "sample", 1)
+        self.assertEqual(report["rows"][0][:3], [short, "deep-swe/" + task, 1])
+        trial["task_name"] = "datacurve/abs-stepped-slices"
+        path.write_text(json.dumps(trial))
+        self.assertEqual(suite.publish(self.jobs, "sample", 1)["summary"]["scored"], 0)
+
+    def test_timeout_grade_counts_without_fabricating_token_usage(self):
+        self.finish()
+        path = next(self.jobs.glob("samplea1_*/*/result.json"))
+        trial = json.loads(path.read_text())
+        trial["agent_result"] = {"metadata": {"reasoning_effort": "low"}}
+        trial["exception_info"] = {
+            "exception_type": "AgentTimeoutError",
+            "exception_message": "private",
+        }
+        path.write_text(json.dumps(trial))
+        record = suite.publish(self.jobs, "sample", 1)
+        self.assertEqual(record["summary"], {"scored": 1, "passes": 0, "ungraded": 0})
+        self.assertEqual(record["rows"][0][2:], [0, None, None, None])
+        self.assertTrue(record["traces"][trial["trial_name"]]["interrupted"])
+        self.assertNotIn("private", json.dumps(record))

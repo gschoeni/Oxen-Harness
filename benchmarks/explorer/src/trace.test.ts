@@ -6,7 +6,7 @@ const run = local[0]
 
 test('verifier notes distinguish failed recordings without labeling successful runs', () => {
   const failures = local.filter((r) => !r.score)
-  expect(Object.keys(failureNotes).sort()).toEqual(failures.map((r) => r.key).sort())
+  expect(local.filter((r) => r.score && failureNotes[r.key])).toEqual([])
   for (const r of failures) {
     const note = failureNotes[r.key]
     expect(note?.trim()).toBeTruthy()
@@ -16,6 +16,13 @@ test('verifier notes distinguish failed recordings without labeling successful r
     else if (r.id === 'candidate') expect(note).toMatch(/open/i)
     else expect(note).toMatch(/Trio/)
   }
+})
+
+test('suite diagnoses are attached to the reviewed attempt only', () => {
+  expect(failureNotes['tomlkit-toml-table-converters__wCEg46C']).toContain('529')
+  expect(failureNotes['tomlkit-toml-table-converters__retry']).toBeUndefined()
+  expect(failureNotes['extract-moves-from-video__GQGDPgj']).toMatch(/time limit/)
+  expect(failureNotes['awilix-async-container-initializ__McRYqEk']).toMatch(/parent/)
 })
 
 const calls: Step[] = [

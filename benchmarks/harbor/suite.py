@@ -31,6 +31,7 @@ SOURCES = {
 }
 # Outside the scope of this evaluation. Keep coverage explicit in every report.
 EXCLUDED = {
+    "db-wal-recovery",
     "crack-7z-hash",
     "password-recovery",
     "feal-differential-cryptanalysis",
@@ -104,14 +105,21 @@ def graded_trial(path, task, suite, stamp):
         or (agent.get("model_info") or {}).get("name") != MODEL
         or metadata.get("reasoning_effort") != "low"
         or not re.fullmatch(
-            re.escape(task) + r"__[A-Za-z0-9_-]{1,24}", path.parent.name
+            # Harbor 0.31 shortens only the directory prefix. The full
+            # task identity below is still required, even on collisions.
+            re.escape(task[:32].rstrip("_-")) + r"__[A-Za-z0-9_-]{1,24}",
+            path.parent.name,
         )
         or trial["trial_name"] != path.parent.name
     ):
         return False
     row = report.from_result("oxen", trial)
-    if row.task != f"{suite}/{task}" or row.reward is None or row.usd() is None:
+    if row.task != f"{suite}/{task}" or row.reward is None:
         return False
+    if row.usd() is None:
+        # Timeouts can still have a real verifier grade. Keep the grade
+        # but never price an incomplete token breakdown as a free call.
+        row = row._replace(prompt=None, cached=None, output=None)
     return (
         row,
         datetime.fromisoformat(trial["finished_at"]).timestamp(),

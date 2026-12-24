@@ -42,9 +42,9 @@ type Row = [
   key: string,
   path: string,
   score: number,
-  input: number,
-  cached: number,
-  output: number,
+  input: number | null,
+  cached: number | null,
+  output: number | null,
 ]
 export const snapshot: {
   date: string
@@ -116,11 +116,25 @@ export const taskUrl = (t: Task) =>
 
 function trial([id, key, path, score, input, cached, output]: Row) {
   const [suite, task] = path.split('/')
+  if (input === null || cached === null || output === null)
+    return {
+      id,
+      key,
+      suite,
+      task,
+      score,
+      input: null,
+      cached: null,
+      uncached: null,
+      output: null,
+      cost: null,
+    }
   const uncached = input - cached
   const cost = (uncached * 0.13 + cached * 0.002 + output * 0.59) / 1e6
   return { id, key, suite, task, score, input, cached, uncached, output, cost }
 }
 export type Run = ReturnType<typeof trial>
+export const hasUsage = (r: Run) => r.cost !== null
 // report.py writes identifiers with no commas and empty rewards for ungraded rows.
 const pilot = [repeatCsv, csv]
   .flatMap((text) => text.trim().split(/\r?\n/).slice(1))
@@ -132,8 +146,8 @@ const pilot = [repeatCsv, csv]
   })
 const initialRuns = [...pilot, ...snapshot.extra.map(trial)]
 const initialTraces = snapshot.traces
-export let runs = initialRuns
-export let local = runs.filter((r) => snapshot.traces[r.key])
+export let runs = initialRuns.filter(hasUsage)
+export let local: Run[] = runs.filter((r) => snapshot.traces[r.key])
 
 export interface HarborReport {
   kind: 'harbor'
@@ -142,7 +156,7 @@ export interface HarborReport {
   comparable: boolean
   batch?: { attempts: number; excluded: string[]; pending: string[]; ungraded: string[] }
   summary: { scored: number; passes: number; ungraded: number }
-  rows: [string, string, number, number, number, number][]
+  rows: [string, string, number, number | null, number | null, number | null][]
   traces: Record<string, Trace>
 }
 
@@ -229,8 +243,9 @@ export function installReports(reports: Report[]) {
   previous = Object.fromEntries(builds.map((id, i) => [id, builds[i + 1] ?? 'oxen']))
   localNames = names
   snapshot.traces = traces
-  runs = [...additions, ...initialRuns]
-  local = runs.filter((r) => traces[r.key])
+  const all = [...additions, ...initialRuns]
+  runs = all.filter(hasUsage)
+  local = all.filter((r) => traces[r.key])
   // A replay of the bundled pilot or a suite-only export of a complete
   // batch adds no history. Keep reports with ungraded or unknown trials.
   return reports.filter(
@@ -394,6 +409,18 @@ export function suiteResults(report: HarborReport | undefined, suite: Suite) {
   )
   const macro = (value: (t: (typeof tasks)[number]) => number) =>
     mean(groups.map((group) => mean(group.map(value))))
+  const missingUsage = items.filter((r) => !hasUsage(r)).length
+  function measured(metric: 'cost' | 'output') {
+    const suiteMeans = groups.flatMap((group) => {
+      const taskMeans = group.flatMap((t) => {
+        const known = t.trials.filter(hasUsage)
+        return known.length ? [mean(known.map((r) => r[metric]))] : []
+      })
+      return taskMeans.length ? [mean(taskMeans)] : []
+    })
+    return suiteMeans.length ? mean(suiteMeans) : undefined
+  }
+  const measuredCost = measured('cost')
   const table =
     report && scored.length
       ? [report.id, ...Object.keys(snapshot.info)]
@@ -401,18 +428,25 @@ export function suiteResults(report: HarborReport | undefined, suite: Suite) {
             const own = id === report.id
             const cells = snapshot.cells[id]
             const score = macro((t) => (own ? t.passes / t.trials.length : cells[t.index][0] / 3))
-            const cost = macro((t) =>
-              own ? mean(t.trials.map((r) => r.cost)) : cells[t.index][1] / 3e9,
-            )
+            const cost = own
+              ? missingUsage
+                ? null
+                : (measuredCost ?? null)
+              : macro((t) => cells[t.index][1] / 3e9)
             return { id, score, cost, count: own ? items.length : scored.length * 3 }
           })
-          .sort((a, b) => Math.round((b.score - a.score) * 1e10) || a.cost - b.cost)
+          .sort(
+            (a, b) =>
+              Math.round((b.score - a.score) * 1e10) || (a.cost ?? Infinity) - (b.cost ?? Infinity),
+          )
       : []
   return {
     tasks,
     table,
     graded: scored.length,
-    output: scored.length ? macro((t) => mean(t.trials.map((r) => r.output))) : undefined,
+    cost: measuredCost,
+    missingUsage,
+    output: measured('output'),
     passes: items.filter((r) => r.score).length,
     count: items.length,
   }

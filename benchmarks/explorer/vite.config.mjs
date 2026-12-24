@@ -7,6 +7,8 @@ import { defineConfig, loadEnv } from 'vite'
 
 const harbor = fileURLToPath(new URL('../harbor/', import.meta.url))
 const feed = 'oxen-runs.json'
+// Task versions may contain dots. Empty segments and path separators are invalid.
+const trialKey = /^[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)*$/
 
 function localRequest(req, kind) {
   return (
@@ -48,13 +50,13 @@ function portableReport({ id, at, kind, comparable, summary, rows, traces, batch
     throw new Error('Invalid Harbor counts')
   const activity = {}
   const trials = rows.map(([key, task, score, input, cached, output]) => {
+    const unknownUsage = scope && input === null && cached === null && output === null
     if (
       typeof key !== 'string' ||
-      !/^[a-zA-Z0-9_-]+$/.test(key) ||
+      !trialKey.test(key) ||
       typeof task !== 'string' ||
       ![0, 1].includes(score) ||
-      ![input, cached, output].every(count) ||
-      input < cached
+      (!unknownUsage && (![input, cached, output].every(count) || input < cached))
     )
       throw new Error('Invalid Harbor trial')
     const { steps, checks, rounds, interrupted } = traces[key]
@@ -168,7 +170,7 @@ export default defineConfig(async ({ mode }) => {
       if (!localRequest(req, 'trace')) return reply(403)
       try {
         const key = req.url.slice(1)
-        if (!/^[a-zA-Z0-9_-]+$/.test(key)) return reply(404)
+        if (!trialKey.test(key)) return reply(404)
         if (!known.has(key) && !(await portable()).some((r) => Object.hasOwn(r.traces, key)))
           return reply(404)
         const data = await recording(jobs, key)

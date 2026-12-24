@@ -164,7 +164,7 @@ test('drill-downs partition the exact trials counted by a bar, even at decimal b
   const trials = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7]
   expect(bin(trials, 6).flat()).toEqual(trials)
   for (const metric of ['cost', 'input', 'output', 'uncached'] as const) {
-    const runs = local.filter((r) => r.id === 'repeat')
+    const runs = local.filter((r) => r.id === 'repeat').filter((r) => r.cost !== null)
     const bins = histogram(runs, 7, (r) => r[metric])
     expect(
       bins
@@ -253,6 +253,39 @@ test('suite results compare only graded tasks and never change pilot rankings', 
     expect(suiteResults(report, 'terminal-bench-2.1').table).toHaveLength(0)
     expect(local.find((r) => r.key === 'abs-stepped-slices__abc')?.score).toBe(0)
     expect(latestBuild).toBe('repeat')
+  } finally {
+    installReports([])
+  }
+})
+
+test('missing token totals do not hide a verified zero or lower mean cost', () => {
+  const key = 'abs-stepped-slices__a'
+  const other = 'abs-stepped-slices__b'
+  const report: HarborReport = {
+    id: 'harbor-aaaabbbbccccddddeeee',
+    kind: 'harbor',
+    at: 100,
+    comparable: false,
+    batch: { attempts: 3, excluded: [], pending: [], ungraded: [] },
+    summary: { passes: 1, scored: 2, ungraded: 0 },
+    rows: [
+      [key, 'deep-swe/abs-stepped-slices', 1, 90, 20, 12],
+      [other, 'deep-swe/abs-stepped-slices', 0, null, null, null],
+    ],
+    traces: {
+      [key]: { rounds: 1, steps: [], checks: [], interrupted: false },
+      [other]: { rounds: 0, steps: [], checks: [], interrupted: true },
+    },
+  }
+  try {
+    installReports([report])
+    const view = suiteResults(report, 'all')
+    expect(view.count).toBe(2)
+    expect(view.missingUsage).toBe(1)
+    expect(view.table.find((r) => r.id === report.id)).toMatchObject({ score: 0.5, cost: null })
+    expect(view.output).toBe(12)
+    expect(view.cost).toBeCloseTo((70 * 0.13 + 20 * 0.002 + 12 * 0.59) / 1e6, 10)
+    expect(local.find((r) => r.key === other)?.cost).toBeNull()
   } finally {
     installReports([])
   }

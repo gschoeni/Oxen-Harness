@@ -12,6 +12,7 @@ import { Pick, Avatar } from './ui'
 import {
   name,
   compact,
+  hasUsage,
   usd,
   percent,
   suites,
@@ -41,7 +42,9 @@ export function resultCsv(view: View) {
         t.trials.length,
         t.passes,
         t.interrupted,
-        t.trials.length ? t.trials.reduce((n, r) => n + r.cost, 0).toFixed(8) : '',
+        t.trials.length && t.trials.every(hasUsage)
+          ? t.trials.reduce((n, r) => n + r.cost, 0).toFixed(8)
+          : '',
       ].join(','),
     ),
   ].join('\n')
@@ -130,7 +133,7 @@ export function Results({
             <Coins />
             Reference cost / trial
           </span>
-          <strong>{oxen ? usd(oxen.cost) : '—'}</strong>
+          <strong>{view.cost !== undefined ? usd(view.cost) : '—'}</strong>
         </div>
         <div>
           <span>
@@ -140,6 +143,12 @@ export function Results({
           <strong>{view.output === undefined ? '—' : compact(Math.round(view.output))}</strong>
         </div>
       </section>
+      {view.missingUsage > 0 && (
+        <p className="caption">
+          Cost and output cover {count - view.missingUsage} of {count} graded trials. Grades with
+          missing usage still count toward pass rate.
+        </p>
+      )}
       <div className="toolbar suite-tools">
         <Segments choice={tab} change={switchTab} labels={['Task results', 'Compare harnesses']} />
         {!tab && (
@@ -178,7 +187,7 @@ export function Results({
                   <i style={{ width: percent(r.score) }} />
                 </span>
                 <span>{percent(r.score)}</span>
-                <span>{usd(r.cost)}</span>
+                <span>{r.cost === null ? '—' : usd(r.cost)}</span>
                 <span className="muted">{r.count} trials</span>
               </div>
             ))}

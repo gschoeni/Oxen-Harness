@@ -271,7 +271,7 @@ test('explore the built app without a network connection', async (t) => {
   await page.getByText('No suite results yet').waitFor()
   const batch = JSON.parse(publicFeed)[0]
   batch.id = 'harbor-56780000000000000000'
-  batch.rows = [['abs-stepped-slices__demo', 'deep-swe/abs-stepped-slices', 0, 12, 3, 5]]
+  batch.rows = [['abs-stepped-slices__demo', 'deep-swe/abs-stepped-slices', 0, null, null, null]]
   batch.summary = { scored: 1, passes: 0, ungraded: 1 }
   batch.traces = { 'abs-stepped-slices__demo': Object.values(batch.traces)[0] }
   batch.traces['abs-stepped-slices__demo'].interrupted = true
@@ -292,7 +292,14 @@ test('explore the built app without a network connection', async (t) => {
   const csv = decodeURIComponent(
     await page.getByRole('link', { name: 'Export results CSV' }).getAttribute('href'),
   )
-  assert.match(csv, /deep-swe,abs-stepped-slices,Failed,1,0,1,/)
+  assert.match(csv, /deep-swe,abs-stepped-slices,Failed,1,0,1,$/m)
+  await page.getByText(/Cost and output cover 0 of 1/).waitFor()
+  assert.deepEqual(await page.locator('.metrics strong').allInnerTexts(), [
+    '0 / 1',
+    '0.0%',
+    '—',
+    '—',
+  ])
   await button('Compare harnesses').click()
   assert.equal(await page.locator('.comparison-line').count(), 26)
   await button('Task results').click()
@@ -302,6 +309,15 @@ test('explore the built app without a network connection', async (t) => {
   assert(await page.evaluate(() => document.body.scrollWidth <= innerWidth))
   await choose('Result status', 'Ungraded')
   assert.equal(await page.locator('.suite-item').count(), 1)
+  const dotted = 'install-windows-3.11__sample'
+  batch.rows.push([dotted, 'terminal-bench-2.1/install-windows-3.11', 1, 12, 3, 5])
+  batch.traces[dotted] = Object.values(batch.traces)[0]
+  batch.summary = { scored: 2, passes: 1, ungraded: 1 }
+  await writeFile(join(process.env.OXEN_BENCH_DIR, batch.id + '.json'), JSON.stringify(batch))
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await page.getByText('2 of 194 eligible tasks graded').waitFor()
+  assert.equal((await fetch(url + '__oxen/trace/' + dotted, { headers })).status, 204)
+  assert.equal((await fetch(url + '__oxen/trace/a..b', { headers })).status, 404)
   assert.deepEqual(errors, [])
 })
 
