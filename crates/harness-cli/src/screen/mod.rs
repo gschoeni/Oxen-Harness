@@ -285,6 +285,9 @@ impl View {
         for message in news {
             self.doc.append(message);
         }
+        if let Ok(Some(through)) = store.compacted_through(&self.session) {
+            self.doc.mark_compacted(through);
+        }
         any
     }
 

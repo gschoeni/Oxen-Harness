@@ -66,6 +66,9 @@ const QUESTION_ROWS: usize = 4;
 /// Parts above every real one, so a notice sorts after the message it followed.
 const NOTE_PART: u32 = 1 << 30;
 
+/// Under a message and what it started, and above any notice that followed it.
+const COMPACTED_PART: u32 = NOTE_PART - 1;
+
 /// What stands above the first message.
 const OPENING: ItemId = ItemId {
     seq: -1,
@@ -203,6 +206,8 @@ pub(crate) struct Doc {
     turn: usize,
     /// What was said here that no message holds, and the message it followed.
     asides: Vec<(i64, Body)>,
+    /// The line that says the model has less than what is above it.
+    compacted: Option<ItemId>,
     pub(crate) detail: Detail,
     folds: HashMap<ItemId, Fold>,
     /// Turns whose steps were opened while only the conversation shows.
@@ -234,6 +239,7 @@ impl Doc {
             last_seq: -1,
             turn: 0,
             asides: Vec::new(),
+            compacted: None,
             detail,
             folds: HashMap::new(),
             opened_turns: HashSet::new(),
@@ -397,6 +403,36 @@ impl Doc {
             answer: false,
         });
         self.asides.push((self.last_seq, body));
+    }
+
+    /// Draw a line under message `through`, the last one the model has only a
+    /// shorter version of. A later compaction covers what an earlier one did,
+    /// so there is one line, which moves.
+    pub(crate) fn mark_compacted(&mut self, through: i64) {
+        let id = ItemId {
+            seq: through,
+            part: COMPACTED_PART,
+        };
+        let above = self.items.partition_point(|i| i.id < id);
+        if self.compacted == Some(id) || above == 0 {
+            return;
+        }
+        let line = format!(
+            "  {} {}",
+            self.ui.brown("⊙"),
+            self.ui
+                .dim("the model now has a shortened copy of everything above this line")
+        );
+        let item = Item {
+            id,
+            turn: self.items[above - 1].turn,
+            body: Body::Note(vec![line]),
+            answer: false,
+        };
+        self.items.insert(above, item);
+        if let Some(before) = self.compacted.replace(id) {
+            self.items.retain(|i| i.id != before);
+        }
     }
 
     /// The prompts of every agent a call started, with the call's item.
@@ -1145,7 +1181,7 @@ impl Doc {
         let id = item.id;
         if self.folds.get(&id) == Some(&Fold::Raw) {
             self.folds.remove(&id);
-        } else if self.stored.contains_key(&id.seq) && id.part < NOTE_PART {
+        } else if self.stored.contains_key(&id.seq) && id.part < COMPACTED_PART {
             self.folds.insert(id, Fold::Raw);
         }
         self.reveal(id);

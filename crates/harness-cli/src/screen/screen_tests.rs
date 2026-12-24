@@ -431,3 +431,31 @@ fn clicking_a_reply_longer_than_the_window_keeps_the_place() {
         "it still follows the end"
     );
 }
+
+#[test]
+fn a_line_marks_where_the_model_has_less_than_what_shows() {
+    let (store, session) = store();
+    for text in ["first", "second", "third"] {
+        say(&store, &session, "user", text);
+    }
+    let compact = |through| {
+        let kept: [Value; 0] = [];
+        store
+            .save_context_snapshot(&session, through, &kept)
+            .unwrap();
+    };
+    compact(0);
+    let mut screen = screen(&store, &session);
+    let line = |screen: &mut Screen| {
+        let rows = rows(screen);
+        let marks: Vec<usize> = (0..rows.len())
+            .filter(|n| rows[*n].contains("shortened copy"))
+            .collect();
+        assert_eq!(marks.len(), 1, "{rows:?}");
+        rows[marks[0] - 1].trim().to_string()
+    };
+    assert_eq!(line(&mut screen), "❯ first");
+    compact(1);
+    screen.sync();
+    assert_eq!(line(&mut screen), "❯ second");
+}

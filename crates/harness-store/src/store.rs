@@ -1220,6 +1220,20 @@ impl HistoryStore {
             .transpose()
     }
 
+    /// The last message the latest compaction covers. The model has a shorter
+    /// version of everything up to it, and every message after it whole.
+    pub fn compacted_through(&self, session_id: &str) -> Result<Option<i64>, HistoryError> {
+        use rusqlite::OptionalExtension;
+        let conn = self.lock()?;
+        conn.query_row(
+            "SELECT through_seq FROM context_snapshots WHERE session_id = ?1",
+            [session_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(HistoryError::from)
+    }
+
     /// Save one compact, typed projection owned by an agent feature.
     ///
     /// This is intentionally separate from the verbatim transcript: state such
@@ -2105,6 +2119,7 @@ mod tests {
             store.context_snapshot(&session).unwrap().unwrap();
         let later: Vec<Message> = store.messages_typed_after(&session, seq).unwrap();
         assert_eq!(seq, 0);
+        assert_eq!(store.compacted_through(&session).unwrap(), Some(0));
         assert_eq!(compact[0].content, "summary");
         assert_eq!(later[0].content, "new");
     }
