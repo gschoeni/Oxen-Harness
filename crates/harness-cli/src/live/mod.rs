@@ -1194,6 +1194,7 @@ mod tests {
         l.idle_key(key(KeyCode::Char('y')), 0);
         let notice = l.notice.clone().unwrap_or_default();
         assert!(notice.contains("copied 11 characters"), "{notice:?}");
+        assert_eq!(crate::screen::copied().as_deref(), Some("hello world"));
     }
 
     #[test]

@@ -944,6 +944,7 @@ fn highlight(row: &str, left: usize, right: usize) -> String {
 
 /// Put `text` on the clipboard, the system's own or, over SSH, the one at the
 /// other end, which only the terminal can reach.
+#[cfg(not(test))]
 pub(crate) fn copy(text: &str) {
     use base64::Engine;
     let remote = std::env::var_os("SSH_CONNECTION").is_some();
@@ -955,6 +956,24 @@ pub(crate) fn copy(text: &str) {
         let _ = write!(out, "\x1b]52;c;{encoded}\x07");
         let _ = out.flush();
     }
+}
+
+/// Tests copy into here. The real clipboard belongs to whoever runs them,
+/// and a test writing to it would replace what they had copied.
+#[cfg(test)]
+pub(crate) fn copy(text: &str) {
+    COPIED.with(|copied| *copied.borrow_mut() = Some(text.to_string()));
+}
+
+#[cfg(test)]
+thread_local! {
+    static COPIED: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// What the last copy on this thread was.
+#[cfg(test)]
+pub(crate) fn copied() -> Option<String> {
+    COPIED.with(|copied| copied.borrow().clone())
 }
 
 #[cfg(test)]
