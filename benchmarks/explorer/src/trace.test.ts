@@ -120,3 +120,19 @@ test('all offline run summaries preserve every call without inventing assistant 
     expect(data.calls.every((c) => !c.output && !c.args)).toBe(true)
   }
 })
+
+test('matches withheld tool names while still requiring the recorded step and tool category', () => {
+  const input = recording()
+  const hidden: Step[] = [[3, 'other', '', 'Tool error', 5], ...calls.slice(1)]
+  const first = input.steps[2].tool_calls![0]
+  const parse = () => parseRecording(JSON.stringify(input), run, hidden)
+  expect(parse).toThrow(/match/)
+  for (const name of ['retrieve_original', 'shell', 'private-helper']) {
+    first.function_name = name
+    const raw = parse()
+    expect(buildTrace(hidden, raw).calls[0].tool).toBe(name)
+    expect(buildTrace(hidden).calls[0].tool).toBe('other')
+  }
+  input.steps[2].step_id = 21
+  expect(parse).toThrow(/match/)
+})

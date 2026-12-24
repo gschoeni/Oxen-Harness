@@ -162,7 +162,7 @@ export function Timeline({ calls, jump }: { calls: Call[]; jump: (n: number) => 
         <button
           key={i}
           className={c.issue ? 'error' : c.edit ? 'edit' : ''}
-          title={c.number + '. ' + toolNames[c.tool] + ' · ' + c.result}
+          title={c.number + '. ' + (toolNames[c.tool] ?? c.tool) + ' · ' + c.result}
           aria-label={'Go to tool call ' + c.number}
           tabIndex={i === cursor ? 0 : -1}
           onFocus={() => setCursor(i)}

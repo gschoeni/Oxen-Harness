@@ -11,16 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 MODEL = "deepseek-ai/DeepSeek-V4.1-Flash"
 SUITES = ("deep-swe", "terminal-bench-2.1")
-TOOLS = {
-    "run_shell",
-    "read_file",
-    "edit_file",
-    "write_file",
-    "find_files",
-    "search_files",
-    "kill_task",
-    "task_output",
-}
+TOOLS = set(json.loads((ROOT / "src/toolNames.json").read_text()))
 # Only these reviewed pilot filenames can cross from a private trace to the web app.
 FILES = {
     "CHANGELOG.md",

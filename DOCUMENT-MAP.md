@@ -128,6 +128,7 @@ oxen-harness/
 - `benchmarks/explorer/vite.config.mjs` — portable report builds and loopback access to eval summaries and known recordings.
 - `benchmarks/explorer/src/Results.tsx` — suite coverage, per-task grades, export and matched comparison.
 - `benchmarks/explorer/src/Reports.tsx` — automatic updates and run history.
+- `benchmarks/explorer/src/toolNames.json` — shared list of tool names allowed in portable summaries and their display labels.
 - `benchmarks/explorer/src/{trace.ts,trace.test.ts}` — match ATIF recordings and group messages with tool results.
 - `benchmarks/explorer/src/{TraceDialog.tsx,TraceTools.tsx,trace.css}` — conversation, tool inspection and JSON navigation.
 - `benchmarks/explorer/smoke.mjs` — offline Chromium checks of the production build.

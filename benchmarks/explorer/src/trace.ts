@@ -1,4 +1,13 @@
 import { failed, snapshot, type Run, type Step } from './stats'
+import publishedTools from './toolNames.json'
+
+export const toolNames: Record<string, string> = Object.assign(
+  Object.create(null),
+  publishedTools,
+  {
+    other: 'Other tool',
+  },
+)
 
 // Reviewed summaries of the private verifier reports. Tie each to a recording,
 // since attempts at the same task failed for different reasons.
@@ -94,7 +103,11 @@ export function parseRecording(
       throw invalid
     for (const call of step.tool_calls ?? []) {
       const entry = expected[index++]
-      if (!entry || step.step_id !== entry[0] || call?.function_name !== entry[1]) throw mismatch
+      if (typeof call?.function_name !== 'string' || !call.function_name) throw invalid
+      // The portable trace deliberately withholds unreviewed names. Compare
+      // the same public category before showing the private recording.
+      const tool = Object.hasOwn(publishedTools, call.function_name) ? call.function_name : 'other'
+      if (!entry || step.step_id !== entry[0] || tool !== entry[1]) throw mismatch
       if (
         typeof call.tool_call_id !== 'string' ||
         !call.arguments ||
@@ -151,6 +164,7 @@ export function buildTrace(steps: Step[], recording?: Recording) {
     // IDs are scoped to one model response, and parallel results can arrive out of order.
     for (const raw of step.tool_calls ?? []) {
       const call = calls[index++]
+      call.tool = raw.function_name
       call.id = raw.tool_call_id
       call.args = raw.arguments
       call.output = step.observation?.results.find((r) => r.source_call_id === call.id)?.content
@@ -160,16 +174,6 @@ export function buildTrace(steps: Step[], recording?: Recording) {
   return { messages, calls }
 }
 
-export const toolNames: Record<string, string> = {
-  run_shell: 'Run shell',
-  read_file: 'Read file',
-  write_file: 'Write file',
-  edit_file: 'Edit file',
-  find_files: 'Find files',
-  search_files: 'Search files',
-  task_output: 'Task output',
-  kill_task: 'Stop task',
-}
 export function matches(call: Call, query: string) {
   if (!query.trim()) return true
   return [

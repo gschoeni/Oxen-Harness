@@ -1,0 +1,10 @@
+{
+  "run_shell": "Run shell",
+  "read_file": "Read file",
+  "write_file": "Write file",
+  "edit_file": "Edit file",
+  "find_files": "Find files",
+  "search_files": "Search files",
+  "task_output": "Task output",
+  "kill_task": "Stop task"
+}
