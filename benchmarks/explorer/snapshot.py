@@ -2,9 +2,10 @@
 
 import argparse
 import csv
+import gzip
 import json
 import re
-from collections import Counter
+from collections import defaultdict
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -180,7 +181,67 @@ def traces(jobs, ids):
     return out
 
 
-def build(folder):
+def released_trials(path, catalog, info, tasks):
+    # The release export includes reused attempts that the trajectory
+    # search index may omit. Validate every cell before replacing a snapshot.
+    records = defaultdict(dict)
+    extra, links = [], {}
+    with gzip.open(path, "rt", newline="") as f:
+        for r in csv.DictReader(f):
+            harness = r["harness"]
+            if (
+                harness not in info
+                or r["model"] != MODEL
+                or r["effort"] != "low"
+                or r["verdict"] == "infra-excluded"
+            ):
+                continue
+            task = r["benchmark"] + "/" + r["task"]
+            group = records[harness, task]
+            if (
+                r["attempt"] in group
+                or r["verdict"] not in ("pass", "fail")
+                or r["cost_known"] != "yes"
+            ):
+                raise ValueError(f"Unexpected scored attempt for {harness} on {task}")
+            passed = int(r["verdict"] == "pass")
+            prompt, cached, output = [
+                int(r[k]) for k in ("input_tokens", "cached_tokens", "output_tokens")
+            ]
+            if not 0 <= cached <= prompt or output < 0:
+                raise ValueError(f"Invalid usage for {harness} on {task}")
+            # Exact nanodollars at the same prices as report.Trial.usd.
+            group[r["attempt"]] = (
+                passed,
+                (prompt - cached) * 130 + cached * 2 + output * 590,
+            )
+            if task in tasks:
+                key = r["trial"]
+                if key in links:
+                    raise ValueError(f"Duplicate public trial {key}")
+                extra.append([harness, key, task, passed, prompt, cached, output])
+                links[key] = [r["run_id"], int(r["calls"]), r["harness_version"]]
+    cells = {}
+    for harness, stats in info.items():
+        rows = []
+        for t in catalog:
+            group = records[harness, t["suite"] + "/" + t["task"]]
+            if set(group) != {"1", "2", "3"}:
+                raise ValueError(
+                    f"Incomplete public coverage for {harness} on {t['task']}"
+                )
+            rows.append([sum(values) for values in zip(*group.values())])
+        if (
+            sum(r[0] for r in rows) != stats["passes"]
+            or len(rows) * 3 != stats["count"]
+        ):
+            raise ValueError(f"Board totals disagree for {harness}")
+        cells[harness] = rows
+    return cells, extra, links
+
+
+def build(folder, release):
+
     board = read(folder / "board.json")
     metadata = folder / "board/hlb/data"
     benches = read(metadata / "benchmarks.json")["benchmarks"]
@@ -201,9 +262,7 @@ def build(folder):
             pilot.extend(r for r in csv.DictReader(file) if r["reward"])
     local = {"oxen", "candidate", "wire-probe", "short-prompt", "repeat"}
     ids = {r["trial"] for r in pilot if r["harness"] in local}
-    peers = {r["trial"] for r in pilot if r["harness"] not in local}
     tasks = {r["task"] for r in pilot}
-    names = {r["harness"] for r in pilot}
     official = board["leaderboard"][MODEL]["stages"]["full"]["efforts"]["low"][
         "harnesses"
     ]
@@ -223,52 +282,13 @@ def build(folder):
             "tokens": row["tokens_per_trial"],
             "rank": row["rank"],
         }
-    # Preserve the original peer selection. For additional harnesses use up to
-    # three most recent scored attempts per task, breaking ties by trial ID.
-    counts = Counter()
-    extra = []
-    links = {}
-    for r in sorted(
-        read(folder / "more.json"),
-        key=lambda r: (r["trial_run"], r["trial"]),
-        reverse=True,
-    ):
-        h = r["board_harness"]
-        task = r["benchmark"] + "/" + r["task"]
-        key = r["trial"]
-        if (
-            h not in info
-            or task not in tasks
-            or r["model"] != MODEL
-            or r["stage"] != "full"
-            or r["outcome"] not in {"pass", "fail"}
-        ):
-            continue
-        if h in names and key not in peers:
-            continue
-        if h not in names:
-            if counts[h, task] >= 3:
-                continue
-            counts[h, task] += 1
-            extra.append(
-                [
-                    h,
-                    key,
-                    task,
-                    int(r["outcome"] == "pass"),
-                    r["tok_input"],
-                    r["tok_cached"],
-                    r["tok_output"],
-                ]
-            )
-        links[key] = [r["trial_run"], r["n_calls"], r["harness_version"]]
-    if not peers.issubset(links):
-        raise ValueError("Missing public pilot trials")
+    cells, extra, links = released_trials(release, catalog, info, tasks)
     return {
         "date": board["generated_at"][:10],
         "version": board["version"],
         "info": info,
         "catalog": catalog,
+        "cells": cells,
         "extra": extra,
         "links": links,
         "traces": traces(folder / "jobs", ids),
@@ -278,7 +298,9 @@ def build(folder):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path)
-    snapshot = build(parser.parse_args().folder)
+    parser.add_argument("release", type=Path, help="Official results/trials.csv.gz")
+    args = parser.parse_args()
+    snapshot = build(args.folder, args.release)
     (ROOT / "src/snapshot.json").write_text(
         json.dumps(snapshot, separators=(",", ":")) + "\n"
     )

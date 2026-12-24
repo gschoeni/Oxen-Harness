@@ -1,6 +1,7 @@
 import { expect, test } from 'vitest'
 import {
   installReports,
+  suiteResults,
   latestBuild,
   name,
   previous,
@@ -91,7 +92,7 @@ test('reproduces the matched pilot, including task and suite weighting', () => {
   expect(oxen).toMatchObject({ score: 0.75, passes: 13, count: 14 })
   expect(oxen.cost).toBeCloseTo(0.04389499783, 9)
   expect(oxen.output).toBeCloseTo(51908.875)
-  expect(rows.find((r) => r.id === 'goose')?.score).toBeCloseTo(0.79166667)
+  expect(rows.find((r) => r.id === 'goose')?.score).toBeCloseTo(0.75)
   expect(summary('oxen', 'all').cost).toBeCloseTo(0.1316326018, 9)
   expect(summary('candidate', 'deep-swe').score).toBe(0.5)
   expect(summary('candidate', 'terminal-bench-2.1').score).toBe(1)
@@ -118,22 +119,22 @@ test('ranks the fresh build alone and counts three new trials per task', () => {
   }
 })
 
-test('breaks the repeat run’s score tie with Copilot CLI by reference cost', () => {
+test('breaks the repeat run’s score tie with Claude Code by reference cost', () => {
   const rows = standings(rank('all'), false)
   const oxen = rows.find((r) => r.id === 'repeat')!
-  const copilot = rows.find((r) => r.id === 'copilot-cli')!
-  expect(oxen).toMatchObject({ place: 7, passes: 17, count: 18 })
+  const claude = rows.find((r) => r.id === 'claude-code')!
+  expect(oxen).toMatchObject({ place: 8, passes: 17, count: 18 })
   expect(oxen.score).toBeCloseTo(11 / 12, 10)
   expect(oxen.cost).toBeCloseTo(0.05257993208, 9)
-  expect(oxen.score).toBe(copilot.score)
-  expect(copilot.cost).toBeLessThan(oxen.cost)
-  expect(copilot.place).toBe(6)
+  expect(oxen.score).toBe(claude.score)
+  expect(claude.cost).toBeLessThan(oxen.cost)
+  expect(claude.place).toBe(7)
 })
 
 test('excludes incomplete experiments and never treats missing grades as failures', () => {
   expect(local).toHaveLength(66)
   expect(snapshot.catalog).toHaveLength(195)
-  expect(runs.filter((r) => r.id === 'claude-code')).toHaveLength(15)
+  expect(runs.filter((r) => r.id === 'claude-code')).toHaveLength(18)
   expect(snapshot.catalog.filter((t) => t.light)).toHaveLength(137)
   expect(new Set(runs.map((r) => r.key)).size).toBe(runs.length)
   for (const r of local) expect(snapshot.traces[r.key].steps.length).toBeGreaterThan(0)
@@ -175,7 +176,7 @@ test('drill-downs partition the exact trials counted by a bar, even at decimal b
 })
 
 test('all matched rows link to a local trace or a public trial', () => {
-  expect(Object.keys(snapshot.links)).toHaveLength(437)
+  expect(Object.keys(snapshot.links)).toHaveLength(450)
   for (const r of runs) {
     expect(Boolean(snapshot.traces[r.key])).not.toBe(Boolean(snapshot.links[r.key]))
     expect(r.uncached).toBeGreaterThanOrEqual(0)
@@ -196,7 +197,7 @@ test('labels public ties and keeps them separate from local ranks', () => {
 test('finds the largest absolute shortfall for the selected metric, in the right direction', () => {
   const missed = breakdown('goose', 'all', 'score', 'candidate').worst
   expect(missed?.task).toBe('httpx-streaming-json-iteration')
-  expect(missed?.difference).toBe(0.5)
+  expect(missed?.difference).toBeCloseTo(1 / 3)
   expect(breakdown('goose', 'terminal-bench-2.1', 'score', 'candidate').worst).toBeUndefined()
   expect(breakdown('goose', 'all', 'output', 'candidate').worst?.task).toBe(
     'tomlkit-toml-table-converters',
@@ -204,4 +205,50 @@ test('finds the largest absolute shortfall for the selected metric, in the right
   expect(breakdown('goose', 'terminal-bench-2.1', 'output', 'candidate').worst?.task).toBe(
     'regex-log',
   )
+})
+
+test('uses all three scored attempts per public task, including reused trials', () => {
+  expect(summary('crush', 'all')).toMatchObject({ passes: 18, count: 18 })
+  for (const [id, peer] of Object.entries(snapshot.info)) {
+    const cells = snapshot.cells[id]
+    expect(cells).toHaveLength(195)
+    expect(cells.reduce((sum, [passes]) => sum + passes, 0)).toBe(peer.passes)
+    expect(summary(id, 'all').count).toBe(18)
+  }
+})
+
+test('suite results compare only graded tasks and never change pilot rankings', () => {
+  const t = snapshot.catalog.find((t) => t.task === 'abs-stepped-slices')!
+  const report: HarborReport = {
+    id: 'harbor-01020304050607080910',
+    kind: 'harbor',
+    at: Date.UTC(2027, 0),
+    comparable: false,
+    batch: {
+      attempts: 1,
+      excluded: ['dna-insert'],
+      pending: ['abs-module-cache-flags'],
+      ungraded: ['adaptive-rejection-sampler'],
+    },
+    summary: { scored: 1, passes: 0, ungraded: 1 },
+    rows: [['abs-stepped-slices__abc', 'deep-swe/abs-stepped-slices', 0, 90, 20, 12]],
+    traces: { 'abs-stepped-slices__abc': { rounds: 2, checks: [], steps: [], interrupted: false } },
+  }
+  try {
+    installReports([report])
+    const view = suiteResults(report, 'all')
+    expect(view.tasks).toHaveLength(195)
+    expect(view.graded).toBe(1)
+    expect(view.table).toHaveLength(26)
+    expect(view.table.find((r) => r.id === report.id)).toMatchObject({ score: 0, count: 1 })
+    expect(view.table.find((r) => r.id === 'crush')?.score).toBe(
+      snapshot.cells.crush[snapshot.catalog.indexOf(t)][0] / 3,
+    )
+    expect(view.tasks.filter((t) => t.status === 'Ungraded')).toHaveLength(1)
+    expect(suiteResults(report, 'terminal-bench-2.1').table).toHaveLength(0)
+    expect(local.find((r) => r.key === 'abs-stepped-slices__abc')?.score).toBe(0)
+    expect(latestBuild).toBe('repeat')
+  } finally {
+    installReports([])
+  }
 })

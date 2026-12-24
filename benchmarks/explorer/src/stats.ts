@@ -52,6 +52,7 @@ export const snapshot: {
   catalog: Task[]
   info: Record<string, BoardEntry>
   links: Record<string, [string, number, string]>
+  cells: Record<string, [passes: number, nanodollars: number][]>
   extra: Row[]
   traces: Record<string, Trace>
 } = JSON.parse(data)
@@ -125,7 +126,9 @@ const pilot = [repeatCsv, csv]
   .flatMap((text) => text.trim().split(/\r?\n/).slice(1))
   .flatMap((line) => {
     const [id, key, path, reward, input, cached, output] = line.split(',')
-    return reward ? [trial([id, key, path, +reward, +input, +cached, +output])] : []
+    return reward && Object.hasOwn(pilotNames, id)
+      ? [trial([id, key, path, +reward, +input, +cached, +output])]
+      : []
   })
 const initialRuns = [...pilot, ...snapshot.extra.map(trial)]
 const initialTraces = snapshot.traces
@@ -137,6 +140,7 @@ export interface HarborReport {
   id: string
   at: number
   comparable: boolean
+  batch?: { attempts: number; excluded: string[]; pending: string[]; ungraded: string[] }
   summary: { scored: number; passes: number; ungraded: number }
   rows: [string, string, number, number, number, number][]
   traces: Record<string, Trace>
@@ -176,8 +180,8 @@ function matched(r: HarborReport) {
 // Reserve trials for complete reports before merging overlapping subsets.
 export function installReports(reports: Report[]) {
   const matches = reports
-    .filter((r): r is HarborReport => r.kind === 'harbor' && r.comparable)
-    .map((report) => ({ report, complete: matched(report) }))
+    .filter((r): r is HarborReport => r.kind === 'harbor' && (r.comparable || !!r.batch))
+    .map((report) => ({ report, complete: !report.batch && matched(report) }))
     .sort(
       (a, b) =>
         Number(b.complete) - Number(a.complete) ||
@@ -198,7 +202,9 @@ export function installReports(reports: Report[]) {
       if (
         seen.has(r.key) ||
         !summaries[r.key] ||
-        !tasks.some((t) => t.suite === r.suite && t.task === r.task)
+        !(report.batch ? snapshot.catalog : tasks).some(
+          (t) => t.suite === r.suite && t.task === r.task,
+        )
       )
         continue
       seen.add(r.key)
@@ -206,7 +212,7 @@ export function installReports(reports: Report[]) {
       group.push(r)
     }
     if (!group.length) continue
-    names[id] = 'Oxen · ' + runDate(at)
+    names[id] = (report.batch ? 'Suite · ' : 'Oxen · ') + runDate(at)
     additions.push(...group)
     if (complete && group.length === rows.length) builds.push(id)
   }
@@ -230,6 +236,7 @@ export function installReports(reports: Report[]) {
   return reports.filter(
     (r) =>
       r.kind === 'eval' ||
+      r.batch ||
       names[r.id] ||
       r.summary.ungraded ||
       !r.rows.length ||
@@ -353,4 +360,58 @@ export function breakdown(other: string, suite: Suite, metric: Metric, build: Bu
     .sort((a, b) => b.difference - a.difference)
     .at(0)
   return { rows, worst }
+}
+
+// Compare peers on precisely the tasks Oxen has graded. A task contributes
+// once within a suite, regardless of how many attempts have finished.
+export function suiteResults(report: HarborReport | undefined, suite: Suite) {
+  const batch = report?.batch
+  const items = local.filter((r) => r.id === report?.id && inSuite(suite, r))
+  const tasks = snapshot.catalog
+    .map((task, index) => {
+      const trials = items.filter((r) => r.task === task.task)
+      const passes = trials.filter((r) => r.score).length
+      const status = batch?.excluded.includes(task.task)
+        ? 'Excluded'
+        : batch?.pending.includes(task.task)
+          ? 'In progress'
+          : batch?.ungraded.includes(task.task)
+            ? 'Ungraded'
+            : !trials.length
+              ? 'Queued'
+              : !passes
+                ? 'Failed'
+                : passes === trials.length
+                  ? 'Passed'
+                  : 'Mixed'
+      return { ...task, index, trials, passes, status }
+    })
+    .filter((t) => inSuite(suite, t))
+  const scored = tasks.filter((t) => t.trials.length)
+  const groups = [...new Set(scored.map((t) => t.suite))].map((s) =>
+    scored.filter((t) => t.suite === s),
+  )
+  const macro = (value: (t: (typeof tasks)[number]) => number) =>
+    mean(groups.map((group) => mean(group.map(value))))
+  const table =
+    report && scored.length
+      ? [report.id, ...Object.keys(snapshot.info)]
+          .map((id) => {
+            const own = id === report.id
+            const cells = snapshot.cells[id]
+            const score = macro((t) => (own ? t.passes / t.trials.length : cells[t.index][0] / 3))
+            const cost = macro((t) =>
+              own ? mean(t.trials.map((r) => r.cost)) : cells[t.index][1] / 3e9,
+            )
+            return { id, score, cost, count: own ? items.length : scored.length * 3 }
+          })
+          .sort((a, b) => Math.round((b.score - a.score) * 1e10) || a.cost - b.cost)
+      : []
+  return {
+    tasks,
+    table,
+    graded: scored.length,
+    passes: items.filter((r) => r.score).length,
+    count: items.length,
+  }
 }

@@ -29,7 +29,19 @@ async function entries(dir) {
 
 // Build and preview share this boundary. Never copy a whole source object
 // into a static asset, even if a newer reporter adds debug fields.
-function portableReport({ id, at, kind, comparable, summary, rows, traces }) {
+function portableReport({ id, at, kind, comparable, summary, rows, traces, batch }, catalog) {
+  let scope
+  if (batch) {
+    const { attempts, excluded, pending, ungraded } = batch
+    if (
+      ![1, 3].includes(attempts) ||
+      ![excluded, pending, ungraded].every(
+        (list) => Array.isArray(list) && list.every((task) => catalog.has(task)),
+      )
+    )
+      throw new Error('Invalid suite metadata')
+    scope = { attempts, excluded, pending, ungraded }
+  }
   const { scored, passes, ungraded } = summary
   const count = (n) => Number.isSafeInteger(n) && n >= 0
   if (![scored, passes, ungraded].every(count) || passes > scored)
@@ -67,14 +79,15 @@ function portableReport({ id, at, kind, comparable, summary, rows, traces }) {
     id,
     at,
     kind,
-    comparable: comparable === true,
+    comparable: comparable === true && !scope,
+    batch: scope,
     summary: { scored, passes, ungraded },
     rows: trials,
     traces: activity,
   }
 }
 
-async function reports(folder, kind) {
+async function reports(folder, kind, catalog) {
   const pattern = kind === 'eval' ? /^eval-\d+-\d+\.json$/ : /^harbor-[a-f0-9]{20}\.json$/
   const files = (await entries(folder)).filter((f) => f.isFile() && pattern.test(f.name))
   return Promise.all(
@@ -82,7 +95,7 @@ async function reports(folder, kind) {
       const r = JSON.parse(await readFile(join(folder, f.name), 'utf8'))
       if (r.id + '.json' !== f.name || r.kind !== kind || !Number.isSafeInteger(r.at) || !r.summary)
         throw new Error('Invalid Oxen Bench report ' + f.name)
-      return kind === 'harbor' ? portableReport(r) : r
+      return kind === 'harbor' ? portableReport(r, catalog) : r
     }),
   )
 }
@@ -109,18 +122,21 @@ async function recording(roots, key) {
   return found ? readFile(found) : 204
 }
 
-export default defineConfig(({ mode }) => {
+export default defineConfig(async ({ mode }) => {
+  const snapshot = JSON.parse(
+    await readFile(new URL('./src/snapshot.json', import.meta.url), 'utf8'),
+  )
+  const catalog = new Set(snapshot.catalog.map((t) => t.task))
   const env = loadEnv(mode, process.cwd(), ['OXEN_BENCH_', 'OXEN_HARNESS_DIR'])
   const jobs = [env.OXEN_BENCH_JOBS, join(harbor, 'jobs'), join(harbor, '../../jobs')].filter(
     Boolean,
   )
   const shared = env.OXEN_BENCH_DIR || join(harbor, 'runs')
   const local = join(env.OXEN_HARNESS_DIR || join(homedir(), '.oxen-harness'), 'bench')
-  const portable = () => reports(shared, 'harbor')
+  const portable = () => reports(shared, 'harbor', catalog)
 
   async function connect({ middlewares }) {
-    const snapshot = await readFile(new URL('./src/snapshot.json', import.meta.url), 'utf8')
-    const known = new Set(Object.keys(JSON.parse(snapshot).traces))
+    const known = new Set(Object.keys(snapshot.traces))
     middlewares.use('/' + feed, async (req, res) => {
       try {
         const runs = await portable()

@@ -224,9 +224,9 @@ test('explore the built app without a network connection', async (t) => {
   await choose('Build', 'candidate')
   assert.equal(await page.locator('.run-list button').count(), 1)
   await button('Public archive').click()
-  assert.equal(await page.locator('.run-list a').count(), 437)
+  assert.equal(await page.locator('.run-list a').count(), 450)
   await choose('Harness', 'goose')
-  assert.equal(await page.locator('.run-list a').count(), 17)
+  assert.equal(await page.locator('.run-list a').count(), 18)
   assert.match(
     await page.locator('.run-list a').first().getAttribute('href'),
     /^https:\/\/harness-hub-traj-analyser\.hf\.space\/api\/trajectory\?/,
@@ -267,6 +267,32 @@ test('explore the built app without a network connection', async (t) => {
     .filter({ hasText: /^100[.]0%/ })
     .waitFor()
   assert.equal(await run.inputValue(), fresh)
+  await navigate('Results')
+  await page.getByText('No suite results yet').waitFor()
+  const batch = JSON.parse(publicFeed)[0]
+  batch.id = 'harbor-56780000000000000000'
+  batch.rows = [['abs-stepped-slices__demo', 'deep-swe/abs-stepped-slices', 0, 12, 3, 5]]
+  batch.summary = { scored: 1, passes: 0, ungraded: 1 }
+  batch.traces = { 'abs-stepped-slices__demo': Object.values(batch.traces)[0] }
+  batch.comparable = false
+  batch.batch = {
+    attempts: 1,
+    excluded: ['dna-insert'],
+    pending: ['abs-module-cache-flags'],
+    ungraded: ['adaptive-rejection-sampler'],
+  }
+  await writeFile(join(process.env.OXEN_BENCH_DIR, batch.id + '.json'), JSON.stringify(batch))
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await page.getByText('1 of 195 tasks graded').waitFor()
+  await button('Compare harnesses').click()
+  assert.equal(await page.locator('.comparison-line').count(), 26)
+  await button('Task results').click()
+  await page.getByRole('button', { name: /Abs stepped slices/i }).click()
+  await dialog.getByText('Summary only', { exact: true }).waitFor()
+  await close()
+  assert(await page.evaluate(() => document.body.scrollWidth <= innerWidth))
+  await choose('Result status', 'Ungraded')
+  assert.equal(await page.locator('.suite-item').count(), 1)
   assert.deepEqual(errors, [])
 })
 

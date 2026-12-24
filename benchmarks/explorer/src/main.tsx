@@ -23,6 +23,7 @@ import '@fontsource-variable/inter'
 import { Breakdown, Distribution, Leaders, Pareto } from './Charts'
 import { Board, Harness, RunList, TaskDetail, Tasks, Traces } from './Explore'
 import { ReportHistory, watchReports } from './Reports'
+import { Results, resultCsv } from './Results'
 import { Terrain } from './Terrain'
 import { Delta, Dialog, Pick } from './ui'
 import {
@@ -40,6 +41,8 @@ import {
   snapshot,
   suites,
   summary,
+  suiteResults,
+  type HarborReport,
   usd,
   type Build,
   type Report,
@@ -53,6 +56,7 @@ const TraceDialog = lazy(() => import('./TraceDialog'))
 
 const pages = [
   { key: 'overview', label: 'Overview', title: 'Benchmark overview', icon: LayoutGrid },
+  { key: 'results', label: 'Results', title: 'Suite results', icon: ChartNoAxesColumn },
   { key: 'tasks', label: 'Tasks', title: 'Task library', icon: ListChecks },
   { key: 'traces', label: 'Traces', title: 'Trace explorer', icon: Activity },
   { key: 'leaderboard', label: 'Leaderboard', title: 'Leaderboard', icon: Trophy },
@@ -75,7 +79,14 @@ function linkedTrial(): Detail[] {
 function Method() {
   return (
     <>
-      <h3>Matched pilot</h3>
+      <h3>Suite results</h3>
+      <p>
+        Results shows the local evaluation across the 195-task catalog. The matched comparison
+        includes only tasks with at least one graded attempt. Queued tasks, exclusions and ungraded
+        attempts contribute no score. The public release uses three grades per task. A partial
+        result has no official rank.
+      </p>
+      <h3>Six-task pilot</h3>
       <p>
         Oxen and 25 public harnesses attempted the same six tasks on DeepSeek V4.1 Flash at low
         effort. This small local comparison is exploratory. Oxen has no official score.
@@ -95,7 +106,7 @@ function Method() {
       <p>
         The public board uses full-suite scores and costs from the published snapshot. The public
         board assigns shared ranks when the bootstrap interval for the score difference includes
-        zero. Matched results use up to three graded attempts per task from the trajectory archive.
+        zero. Matched comparisons use three scored attempts per public task from the release export.
         The snapshot contains redacted tool activity. Open an original recording locally to see the
         full conversation, inputs and results.
       </p>
@@ -266,6 +277,11 @@ function App({ reports, error }: { reports: Report[]; error: boolean }) {
   const setBuild = (id: Build) => choose(id === latestBuild ? undefined : id)
   const runDate = reports.find((r) => r.id === build)?.at ?? snapshot.date + 'T00:00:00'
   const [suite, setSuite] = useState<Suite>('all')
+  const isSuite = page.key === 'results'
+  const batches = reports.filter((r): r is HarborReport => r.kind === 'harbor' && !!r.batch)
+  const [batchId, setBatchId] = useState<string>()
+  const batch = batches.find((r) => r.id === batchId) ?? batches[0]
+  const progress = useMemo(() => suiteResults(batch, suite), [batch, suite])
   const [publicBoard, setPublic] = useState(false)
   const official = page.key === 'leaderboard' && publicBoard
   const [stack, update] = useState<Detail[]>(linkedTrial)
@@ -293,16 +309,20 @@ function App({ reports, error }: { reports: Report[]; error: boolean }) {
   }, [])
   const rows = useMemo(() => rank(suite, build), [suite, build, reports])
   const results = useMemo(() => standings(rows, official), [rows, official])
-  const exportName = official
-    ? 'public'
-    : (build === latestBuild ? 'latest' : build === previous[latestBuild] ? 'previous' : build) +
-      '-' +
-      suite
+  const exportName = isSuite
+    ? 'results-' + suite
+    : official
+      ? 'public'
+      : (build === latestBuild ? 'latest' : build === previous[latestBuild] ? 'previous' : build) +
+        '-' +
+        suite
   const data = local.filter((r) => r.id === build && inSuite(suite, r))
-  const csv = [
-    'rank,harness,pass_rate,cost_per_trial,graded_trials',
-    ...results.map((r) => [r.place, name(r.id), r.score, r.cost, r.count].join(',')),
-  ].join('\n')
+  const csv = isSuite
+    ? resultCsv(progress)
+    : [
+        'rank,harness,pass_rate,cost_per_trial,graded_trials',
+        ...results.map((r) => [r.place, name(r.id), r.score, r.cost, r.count].join(',')),
+      ].join('\n')
   return (
     <>
       <header>
@@ -329,8 +349,12 @@ function App({ reports, error }: { reports: Report[]; error: boolean }) {
             </button>
             <a
               className="export"
-              aria-label="Export leaderboard CSV"
-              title={'Download ' + (official ? 'public' : 'matched') + ' leaderboard CSV'}
+              aria-label={isSuite ? 'Export results CSV' : 'Export leaderboard CSV'}
+              title={
+                isSuite
+                  ? 'Download task results'
+                  : 'Download ' + (official ? 'public' : 'matched') + ' leaderboard CSV'
+              }
               href={'data:text/csv;charset=utf-8,' + encodeURIComponent(csv)}
               download={'oxen-bench-' + exportName + '.csv'}
             >
@@ -352,11 +376,25 @@ function App({ reports, error }: { reports: Report[]; error: boolean }) {
             <h1>{page.title}</h1>
             <span className="pilot">
               <i />
-              {official ? 'Public board' : 'Local pilot'}
+              {isSuite
+                ? 'Local evaluation'
+                : official
+                  ? 'Public board'
+                  : page.key === 'traces'
+                    ? 'All runs'
+                    : 'Six-task pilot'}
             </span>
           </div>
           <div className="context">
-            {!official && page.key !== 'traces' && (
+            {isSuite && batches.length > 1 && batch && (
+              <Pick
+                label="Evaluation batch"
+                value={batch.id}
+                onChange={(id) => setBatchId(id === batches[0].id ? undefined : id)}
+                options={Object.fromEntries(batches.map((r) => [r.id, name(r.id)]))}
+              />
+            )}
+            {!official && !isSuite && page.key !== 'traces' && (
               <Pick
                 icon={<GitBranch size={16} />}
                 label="Oxen run"
@@ -389,18 +427,25 @@ function App({ reports, error }: { reports: Report[]; error: boolean }) {
             </span>
             <span>
               <CalendarDays />
-              {new Date(official ? snapshot.date + 'T00:00:00' : runDate).toLocaleDateString(
-                'en-US',
-                {
-                  month: 'short',
-                  day: 'numeric',
-                  year: 'numeric',
-                },
-              )}
+              {new Date(
+                isSuite && batch ? batch.at : official ? snapshot.date + 'T00:00:00' : runDate,
+              ).toLocaleDateString('en-US', {
+                month: 'short',
+                day: 'numeric',
+                year: 'numeric',
+              })}
             </span>
           </div>
         </div>
-        {page.key === 'overview' ? (
+        {isSuite ? (
+          <Results
+            report={batch}
+            view={progress}
+            inspect={(items) =>
+              items.length === 1 ? inspectRun(items[0]) : show({ kind: 'Selected trials', items })
+            }
+          />
+        ) : page.key === 'overview' ? (
           <>
             <Metrics
               build={build}
@@ -432,7 +477,7 @@ function App({ reports, error }: { reports: Report[]; error: boolean }) {
         )}
         <footer>
           <span>
-            {official ? 'Public leaderboard snapshot' : 'Oxen local pilot · Unofficial results'}
+            {official ? 'Public leaderboard snapshot' : 'Oxen Bench · Unofficial results'}
           </span>
           <button onClick={() => show({ kind: 'Methodology' })}>
             Data & methodology <ArrowUpRight size={14} />
@@ -462,9 +507,11 @@ function App({ reports, error }: { reports: Report[]; error: boolean }) {
                 <ReportHistory
                   reports={reports}
                   select={(id) => {
-                    setBuild(id)
+                    const selected = batches.find((r) => r.id === id)
+                    if (selected) setBatchId(selected === batches[0] ? undefined : id)
+                    else setBuild(id)
                     update([])
-                    location.hash = 'overview'
+                    location.hash = selected ? 'results' : 'overview'
                   }}
                 />
               ) : sheet.kind === 'Compare runs' ? (

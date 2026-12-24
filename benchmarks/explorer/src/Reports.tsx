@@ -88,6 +88,19 @@ export function ReportHistory({
         update the leaderboard.
       </p>
       {reports.map((r) => {
+        if (r.kind === 'harbor' && r.batch)
+          return (
+            <button className="report-row" key={r.id} onClick={() => select(r.id)}>
+              <span>
+                <strong>Suite results</strong>
+                <small>{runDate(r.at)}</small>
+              </span>
+              <b>
+                {r.summary.passes}/{r.summary.scored} passed
+              </b>
+              <ChevronRight size={16} />
+            </button>
+          )
         if (buildLabels[r.id])
           return <MatchedRun key={r.id} id={r.id} date={runDate(r.at)} select={select} />
         const native = r.kind === 'eval'

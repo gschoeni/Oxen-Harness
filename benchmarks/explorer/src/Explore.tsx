@@ -56,7 +56,7 @@ function TaskIcon({ id }: { id: string }) {
     </div>
   )
 }
-function SearchBox({
+export function SearchBox({
   value,
   change,
   placeholder,
@@ -81,7 +81,7 @@ function SearchBox({
 function empty(count: number) {
   return count === 0 && <p className="empty">No matches. Try a different search or filter.</p>
 }
-function Segments({
+export function Segments({
   labels,
   choice,
   change,
@@ -335,7 +335,7 @@ export function RunList({ items, inspectRun }: { items: Run[] } & Pick<Selectors
 }
 const taskOptions = {
   all: 'All tasks',
-  ...Object.fromEntries(tasks.map((t) => [t.task, title(t.task)])),
+  ...Object.fromEntries(snapshot.catalog.map((t) => [t.task, title(t.task)])),
 }
 export function Traces({ suite, inspectRun }: { suite: Suite } & Pick<Selectors, 'inspectRun'>) {
   const [query, search] = useState('')
@@ -419,7 +419,7 @@ export function Traces({ suite, inspectRun }: { suite: Suite } & Pick<Selectors,
             onChange={setTask}
             options={Object.fromEntries(
               Object.entries(taskOptions).filter(
-                ([k]) => k === 'all' || tasks.some((t) => inSuite(suite, t) && t.task === k),
+                ([k]) => k === 'all' || source.some((t) => inSuite(suite, t) && t.task === k),
               ),
             )}
           />

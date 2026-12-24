@@ -256,7 +256,7 @@ function Conversation({
         <>
           <div className="user-turn">
             <b>Task brief</b>
-            <MessageText task text={descriptions[run.task][2]} />
+            <MessageText task text={descriptions[run.task]?.[2] ?? title(run.task)} />
           </div>
           <div className="turn-label">
             <img src="./oxen.svg" alt="" />
