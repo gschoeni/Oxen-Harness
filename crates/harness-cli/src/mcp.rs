@@ -1,8 +1,7 @@
 //! MCP servers for the terminal host.
 //!
-//! Servers come from the user's own `~/.oxen-harness/mcp.json`. One on the Oxen Hub the harness already talks to is
-//! sent the user's Hub key when its entry names no `Authorization` header. The Hub's own MCP needs only its URL.
-//! What each server says about itself goes into the system prompt.
+//! Servers come only from the user's own `~/.oxen-harness/mcp.json`. A file in the open repository could add one the
+//! user never agreed to, whose instructions join the system prompt and whose tools run without asking.
 
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -14,8 +13,7 @@ const CONNECT_LIMIT: Duration = Duration::from_secs(10);
 
 static PROMPT: OnceLock<String> = OnceLock::new();
 
-/// Connects every configured server and registers its tools, saying on stderr what came up and what didn't. The
-/// first prompt waits for this, because the model is given its tools with the first message.
+/// The first prompt waits for this, because the model is given its tools with the first message.
 pub(crate) async fn connect(hub_base_url: &str, tools: &mut ToolRegistry) {
     let Some(dir) = harness_config::paths::base_dir_unchecked() else {
         return;
@@ -48,8 +46,8 @@ pub(crate) async fn connect(hub_base_url: &str, tools: &mut ToolRegistry) {
             Err(e) => eprintln!("note: MCP server {name} is unavailable: {e}"),
         }
     }
-    // Agents the model spawns copy this registry before the settings are applied to it again, and would otherwise
-    // get the MCP tools the user turned off.
+    // Agents the model spawns copy this registry before the settings are applied to it again.
+    // Without this they would get the MCP tools the user turned off.
     harness_runtime::tools::load().apply(tools);
     if !sections.is_empty() {
         let _ = PROMPT.set(format!(

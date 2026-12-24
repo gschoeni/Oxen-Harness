@@ -1,12 +1,10 @@
 //! Tools from MCP servers, reached over the protocol's streamable HTTP transport.
 //!
-//! A server is listed by URL and headers in the user's `mcp.json`. The host connects to all of them at startup with
-//! [`connect_all`], and every tool a server lists becomes an [`McpTool`] named `mcp__<server>__<tool>`, as Claude
-//! Code names them. A prompt written for one reads the same in the other.
+//! Tools are named `mcp__<server>__<tool>` to match Claude Code, which lets a prompt written for one work in the
+//! other.
 //!
-//! Each tool call is one JSON-RPC request answered on its own response, as plain JSON or as an event stream that
-//! the server closes once the answer is sent. Server-sent notifications on that stream (progress, logs) are
-//! skipped: the agent waits for the result either way.
+//! An answer can come at the end of an event stream, after progress and log messages. The stream is read whole and
+//! those are skipped, because the server closes it once the answer is sent and the agent waits for that either way.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
@@ -35,9 +33,8 @@ pub struct McpConfig {
     pub servers: BTreeMap<String, McpServer>,
 }
 
-/// The shape of Claude Code's `.mcp.json` (`mcpServers`, with a `type` the harness ignores), whose entries can be
-/// copied over as they are. Each entry is read on its own, because some of those servers run as commands, which
-/// this client can't reach, and one of them must not take the others down with it.
+/// This matches Claude Code's `.mcp.json`, whose entries can be copied over as they are. Each is read on its own,
+/// because some run as commands, which this client can't reach, and one of those must not take the others down.
 #[derive(Deserialize)]
 struct ConfigFile {
     #[serde(default, alias = "mcpServers")]
@@ -47,15 +44,12 @@ struct ConfigFile {
 #[derive(Debug, Clone, Deserialize)]
 pub struct McpServer {
     pub url: String,
-    /// Sent with every request.
     #[serde(default)]
     pub headers: BTreeMap<String, String>,
 }
 
 impl McpConfig {
-    /// The servers in the file at `path`, with a line for each one skipped, or for the whole file when it can't be
-    /// read. Having no file is the ordinary case and says nothing. `${NAME}` in a header is replaced by that
-    /// environment variable, which lets a key stay out of the file.
+    /// The strings are notes for the user. A missing file gets none, because not having one is the ordinary case.
     pub fn load(path: &Path) -> (Self, Vec<String>) {
         let mut config = Self::default();
         let text = match std::fs::read_to_string(path) {
@@ -98,9 +92,8 @@ impl McpServer {
     }
 }
 
-/// Whether two URLs name the same scheme, host, and port. They go through the parser that sends the request,
-/// because reading the host any other way can disagree with it: `http://hub.oxen.ai:x@evil.example` goes to
-/// `evil.example`, and a key meant for the Hub would go there too.
+/// This decides who gets the user's Hub key. Both URLs go through the parser that sends the request, because reading
+/// the host any other way can disagree with it: `http://hub.oxen.ai:x@evil.example` goes to `evil.example`.
 pub fn same_origin(a: &str, b: &str) -> bool {
     match (reqwest::Url::parse(a), reqwest::Url::parse(b)) {
         (Ok(a), Ok(b)) => a.origin() == b.origin(),
@@ -108,16 +101,13 @@ pub fn same_origin(a: &str, b: &str) -> bool {
     }
 }
 
-/// A connected server: its tools, and what it says about itself in `initialize`, which belongs in the system
-/// prompt (the Hub's tells the model that written files wait for the next render).
 pub struct Connected {
     pub tools: Vec<Arc<dyn Tool>>,
     pub instructions: Option<String>,
 }
 
-/// Connects to every server at once, returning each one's tools or the reason it couldn't be reached. `limit` covers
-/// a server's whole setup, since one that answers every request slowly holds up startup as much as one that never
-/// answers.
+/// `limit` covers a server's whole setup, since one that answers every request slowly holds up startup as much as one
+/// that never answers.
 pub async fn connect_all(
     config: &McpConfig,
     limit: Duration,
@@ -161,8 +151,8 @@ async fn connect(name: &str, server: &McpServer) -> Result<Connected, String> {
                 tools.push(Arc::new(tool));
             }
         }
-        // The protocol ends the list by leaving the cursor out. An empty cursor, or one seen before, would otherwise
-        // have this asking for pages forever.
+        // The protocol ends the list by leaving the cursor out. Following an empty cursor, or one seen before,
+        // would ask for pages until the time limit and lose the server's tools.
         let next = page.get("nextCursor").and_then(Value::as_str);
         match next.filter(|c| !c.is_empty()) {
             Some(cursor) if cursors.insert(cursor.to_owned()) => params = json!({"cursor": cursor}),
@@ -189,7 +179,6 @@ struct Client {
     reopening: Mutex<()>,
 }
 
-/// What `initialize` settled: the id the server gave this session, if it gives them out, and the protocol version.
 #[derive(Clone)]
 struct Session {
     id: Option<String>,
@@ -210,8 +199,8 @@ struct Reply {
     session: Option<String>,
 }
 
-/// Why a request failed. A server that no longer has the session a request named (it expired, or the server
-/// restarted) answers 404, and the protocol's cure is a new session; anything else goes back to the model.
+/// A server that no longer has the session a request named answers 404, and the protocol's cure is a new session.
+/// Any other failure goes back to the model.
 enum Failure {
     SessionGone(String),
     Other(String),
@@ -246,9 +235,9 @@ impl Client {
         })
     }
 
-    /// Starts a new session, returning what the server says about itself. The old session stays in place until the
-    /// new one is ready. A call that starts in between then fails the way a dropped session does and is sent again.
-    /// Without any session id the server would refuse it with an error that isn't retried.
+    /// The old session stays in place until the new one is ready. A call that starts in between then fails the way a
+    /// dropped session does and is sent again. Without any session id the server would refuse it with an error that
+    /// isn't retried.
     async fn open(&self) -> Result<Value, String> {
         let mut session = Session::unopened();
         let reply = self
@@ -279,7 +268,6 @@ impl Client {
         Ok(init)
     }
 
-    /// Posts one JSON-RPC message in `session`. A notification has no answer.
     async fn send(
         &self,
         message: &Value,
@@ -356,12 +344,12 @@ impl Client {
         })
     }
 
-    /// One request, sent again in a new session if the server had dropped the old one.
     async fn call(&self, method: &str, params: Value, timeout: Duration) -> Result<Value, String> {
         match self.request(method, params.clone(), timeout).await {
             Err(Failure::SessionGone(gone)) => {
                 {
-                    // Calls that ran at the same time all find the session gone; the first opens the new one.
+                    // Calls running at the same time all find the session gone.
+                    // Only the first should open a new one.
                     let _first = self.reopening.lock().await;
                     let current = self.session.lock().await.id.clone();
                     if current.as_deref() == Some(gone.as_str()) {
@@ -407,8 +395,7 @@ fn result(method: &str, reply: Option<Value>) -> Result<Value, Failure> {
     Ok(reply.get("result").cloned().unwrap_or(Value::Null))
 }
 
-/// The JSON messages in an event stream's text: events are separated by a blank line, and an event's `data:`
-/// lines join into one message.
+/// The event stream format lets one message span several `data:` lines.
 fn events(body: &str) -> Vec<Value> {
     body.replace("\r\n", "\n")
         .split("\n\n")
@@ -423,8 +410,8 @@ fn events(body: &str) -> Vec<Value> {
         .collect()
 }
 
-/// `value` with each `${NAME}` filled in from the environment. One that isn't set is an error, since a header sent
-/// without its key only gets the request refused, with nothing to say why.
+/// An unset variable is an error, since a header sent without its key only gets the request refused, with nothing to
+/// say why.
 fn expand(value: &str) -> Result<String, String> {
     let mut out = String::new();
     let mut rest = value;
@@ -442,7 +429,6 @@ fn expand(value: &str) -> Result<String, String> {
     Ok(out + rest)
 }
 
-/// `mcp__<server>__<tool>`, with any character tool names can't carry turned into `_`.
 pub fn tool_name(server: &str, tool: &str) -> String {
     let clean = |s: &str| -> String {
         s.chars()
@@ -539,8 +525,7 @@ impl Tool for McpTool {
     }
 }
 
-/// A tool result as text for the transcript. Pictures and sound arrive as data the chat can't carry. Each becomes
-/// a line naming what came back.
+/// Pictures and sound arrive as data the chat can't carry, which is why each becomes a line naming what came back.
 fn render(result: &Value) -> String {
     let parts: Vec<String> = result
         .get("content")
@@ -598,11 +583,9 @@ mod tests {
         agent: Option<String>,
     }
 
-    /// A server for one test: answers each JSON-RPC request with `reply(method, params)`, on an event stream when
-    /// `stream` is set. Each `initialize` opens session `s-<n>`, and a request in any other session gets the 404 the
-    /// Hub sends for a session it no longer has, or a 400 when it names none.
-    /// It answers one request per connection and says so with `connection: close`, since a client that reused a
-    /// closed connection would fail its next request at random.
+    /// A request in a session this server no longer has gets the 404 the Hub sends for one.
+    /// Each connection serves one request and says so with `connection: close`, since a client that reused a closed
+    /// connection would fail its next request at random.
     #[derive(Clone, Default)]
     struct Fake {
         url: String,
