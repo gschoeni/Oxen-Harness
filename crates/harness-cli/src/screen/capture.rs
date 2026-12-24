@@ -25,12 +25,13 @@ const POLL_MS: i64 = 20;
 
 pub(super) struct Capture {
     stdout: OwnedFd,
+    stderr: OwnedFd,
     done: Arc<AtomicBool>,
     reader: JoinHandle<Option<Vec<String>>>,
 }
 
 impl Capture {
-    /// Take over stdout. `make_room` is written to the real terminal ahead of
+    /// Take over stdout and stderr. `make_room` is written to the real terminal ahead of
     /// the first output, so nothing moves for a command that prints nothing.
     pub(super) fn begin(cols: u16, rows: u16, make_room: String) -> io::Result<Self> {
         io::stdout().flush()?;
@@ -52,19 +53,23 @@ impl Capture {
         let finished = done.clone();
         let reader =
             std::thread::spawn(move || relay(master, terminal, cols, &make_room, &finished));
+        let stderr = rustix::io::fcntl_dupfd_cloexec(rustix::stdio::stderr(), 3)?;
         rustix::stdio::dup2_stdout(&slave)?;
+        rustix::stdio::dup2_stderr(&slave)?;
         Ok(Self {
             stdout,
+            stderr,
             done,
             reader,
         })
     }
 
-    /// Give stdout back. Returns the lines left on the terminal, or nothing
+    /// Give them back. Returns the lines left on the terminal, or nothing
     /// if it was never touched.
     pub(super) fn end(self) -> Option<Vec<String>> {
         let _ = io::stdout().flush();
         let _ = rustix::stdio::dup2_stdout(&self.stdout);
+        let _ = rustix::stdio::dup2_stderr(&self.stderr);
         self.done.store(true, Ordering::Release);
         self.reader.join().unwrap_or_default()
     }

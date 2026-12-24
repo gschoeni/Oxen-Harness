@@ -8,12 +8,15 @@
 #[cfg(unix)]
 mod capture;
 pub(crate) mod doc;
+#[cfg(unix)]
+mod logs;
 mod writing;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::Write;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -55,7 +58,14 @@ pub(crate) struct Session(());
 impl Session {
     /// Take the terminal over. `opening` stands above the first message.
     pub(crate) fn open(ui: &Ui, store: &Arc<HistoryStore>, session: &str, opening: &str) -> Self {
-        let screen = Screen::new(ui.clone(), store.clone(), session, opening);
+        let mut screen = Screen::new(ui.clone(), store.clone(), session, opening);
+        #[cfg(unix)]
+        {
+            screen.logs = logs::Logs::begin().ok();
+            if let Ok(out) = rustix::io::fcntl_dupfd_cloexec(rustix::stdio::stdout(), 3) {
+                let _ = TERMINAL.set(out.into());
+            }
+        }
         CURRENT.with(|c| *c.borrow_mut() = Some(Rc::new(RefCell::new(screen))));
         leave_before_panicking();
         #[cfg(unix)]
@@ -74,6 +84,8 @@ impl Drop for Session {
         let Some(screen) = CURRENT.with(|c| c.borrow_mut().take()) else {
             return;
         };
+        #[cfg(unix)]
+        logs::end();
         let mut out = std::io::stdout();
         let _ = write!(out, "{LEAVE}");
         let mut screen = screen.borrow_mut();
@@ -84,17 +96,50 @@ impl Drop for Session {
     }
 }
 
+/// The terminal itself, whatever stdout is at the moment.
+#[cfg(unix)]
+static TERMINAL: std::sync::OnceLock<std::fs::File> = std::sync::OnceLock::new();
+
+static INTERRUPTS_TAKEN: AtomicBool = AtomicBool::new(false);
+
+/// Held by a command that has its own use for Ctrl-C. During any other one it
+/// ends the program, as it does outside the harness's own screen.
+pub(crate) struct TakesInterrupts(());
+
+impl TakesInterrupts {
+    pub(crate) fn new() -> Self {
+        INTERRUPTS_TAKEN.store(true, Ordering::Relaxed);
+        Self(())
+    }
+}
+
+impl Drop for TakesInterrupts {
+    fn drop(&mut self) {
+        INTERRUPTS_TAKEN.store(false, Ordering::Relaxed);
+    }
+}
+
 /// Being killed runs no destructors, and a shell can't be used from the
 /// alternate screen with the mouse still reported to whoever is there.
 #[cfg(unix)]
 fn leave_when_killed() {
     use tokio::signal::unix::{signal, SignalKind};
-    for (kind, code) in [(SignalKind::terminate(), 143), (SignalKind::hangup(), 129)] {
+    let signals = [
+        (SignalKind::terminate(), 143),
+        (SignalKind::hangup(), 129),
+        (SignalKind::interrupt(), 130),
+    ];
+    for (kind, code) in signals {
         let Ok(mut killed) = signal(kind) else {
             continue;
         };
         tokio::spawn(async move {
-            killed.recv().await;
+            loop {
+                killed.recv().await;
+                if code != 130 || !INTERRUPTS_TAKEN.load(Ordering::Relaxed) {
+                    break;
+                }
+            }
             give_up_terminal();
             std::process::exit(code);
         });
@@ -102,8 +147,21 @@ fn leave_when_killed() {
 }
 
 fn give_up_terminal() {
+    const RESTORE: &str = "\x1b[r\x1b[?2004l\x1b[?25h";
+    #[cfg(unix)]
+    {
+        logs::end();
+        // Stdout may be a running command's capture, whose bytes reach the
+        // terminal through a thread that stops with the process, so this writes
+        // to the terminal itself.
+        if let Some(mut terminal) = TERMINAL.get() {
+            let _ = write!(terminal, "{LEAVE}{RESTORE}");
+            let _ = crossterm::terminal::disable_raw_mode();
+            return;
+        }
+    }
     let mut out = std::io::stdout();
-    let _ = write!(out, "{LEAVE}\x1b[r\x1b[?2004l\x1b[?25h");
+    let _ = write!(out, "{LEAVE}{RESTORE}");
     let _ = out.flush();
     let _ = crossterm::terminal::disable_raw_mode();
 }
@@ -343,6 +401,8 @@ pub(crate) struct Screen {
     dragged: bool,
     #[cfg(unix)]
     printing: Option<capture::Capture>,
+    #[cfg(unix)]
+    logs: Option<logs::Logs>,
 }
 
 impl Screen {
@@ -364,6 +424,8 @@ impl Screen {
             dragged: false,
             #[cfg(unix)]
             printing: None,
+            #[cfg(unix)]
+            logs: None,
         };
         screen.sync();
         screen
@@ -411,6 +473,10 @@ impl Screen {
     pub(crate) fn sync(&mut self) {
         if self.views[0].sync(&self.store) {
             self.writing.stored();
+        }
+        #[cfg(unix)]
+        for line in self.logs.iter().flat_map(logs::Logs::take) {
+            self.views[0].doc.log(&line);
         }
         let store = self.store.clone();
         let top = self.views.len() - 1;

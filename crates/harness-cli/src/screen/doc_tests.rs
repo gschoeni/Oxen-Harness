@@ -313,3 +313,29 @@ fn a_commands_output_folds_at_the_conversation_level_and_a_warning_does_not() {
     assert!(!has(&mut doc, "last row"));
     assert!(has(&mut doc, "the connection dropped"));
 }
+
+#[test]
+fn a_log_line_is_a_step_and_never_part_of_the_conversation() {
+    let mut doc = doc(Detail::Steps, 60);
+    doc.log("\u{1b}[33m WARN\u{1b}[0m checkpoint: gave up");
+    assert!(
+        has(&mut doc, "▸ log   WARN checkpoint: gave up"),
+        "{:?}",
+        text(&mut doc)
+    );
+    doc.set_detail(Detail::Talk);
+    assert!(!has(&mut doc, "gave up"));
+}
+
+#[test]
+fn the_banner_leaves_the_conversation_level_once_there_is_one() {
+    let mut doc = Doc::new(Ui::plain(), Detail::Talk);
+    doc.resize(60, 20);
+    doc.note(vec!["BANNER".into(); 10]);
+    assert!(has(&mut doc, "BANNER"));
+    doc.reload(conversation());
+    assert!(!has(&mut doc, "BANNER"));
+    doc.set_detail(Detail::Steps);
+    doc.resize(60, 40);
+    assert!(has(&mut doc, "BANNER"));
+}

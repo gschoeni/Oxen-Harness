@@ -66,6 +66,12 @@ const QUESTION_ROWS: usize = 4;
 /// Parts above every real one, so a notice sorts after the message it followed.
 const NOTE_PART: u32 = 1 << 30;
 
+/// What stands above the first message.
+const OPENING: ItemId = ItemId {
+    seq: -1,
+    part: NOTE_PART,
+};
+
 #[derive(Debug, Clone, PartialEq)]
 enum Body {
     System(String),
@@ -83,6 +89,8 @@ enum Body {
     Agent(AgentLink),
     /// Something the harness printed, like a warning or a command's output.
     Note(Vec<String>),
+    /// Something the harness logged.
+    Log(String),
 }
 
 /// An agent started by a `spawn_agents` call, and where its own conversation is.
@@ -157,7 +165,8 @@ pub(crate) struct Doc {
     stored: HashMap<i64, StoredMessage>,
     last_seq: i64,
     turn: usize,
-    notes: Vec<(i64, Vec<String>)>,
+    /// What was said here that no message holds, and the message it followed.
+    asides: Vec<(i64, Body)>,
     pub(crate) detail: Detail,
     folds: HashMap<ItemId, Fold>,
     /// Turns whose steps were opened while only the conversation shows.
@@ -183,7 +192,7 @@ impl Doc {
             stored: HashMap::new(),
             last_seq: -1,
             turn: 0,
-            notes: Vec::new(),
+            asides: Vec::new(),
             detail,
             folds: HashMap::new(),
             opened_turns: HashSet::new(),
@@ -207,9 +216,8 @@ impl Doc {
 
     /// Carry over the notices from a conversation this one takes over from.
     pub(crate) fn keep_notes_of(&mut self, other: &Doc) {
-        let notes: Vec<_> = other.notes.iter().map(|(_, lines)| lines.clone()).collect();
-        for lines in notes {
-            self.note(lines);
+        for (_, body) in &other.asides {
+            self.aside(body.clone());
         }
     }
 
@@ -225,16 +233,16 @@ impl Doc {
         self.last_seq = -1;
         self.turn = 0;
         let last = messages.last().map_or(-1, |m| m.seq);
-        self.notes.retain(|(after, _)| *after <= last);
-        let mut notes = std::mem::take(&mut self.notes).into_iter().peekable();
+        self.asides.retain(|(after, _)| *after <= last);
+        let mut asides = std::mem::take(&mut self.asides).into_iter().peekable();
         for message in messages {
-            while let Some((_, lines)) = notes.next_if(|(after, _)| *after < message.seq) {
-                self.note(lines);
+            while let Some((_, body)) = asides.next_if(|(after, _)| *after < message.seq) {
+                self.aside(body);
             }
             self.append(message);
         }
-        for (_, lines) in notes {
-            self.note(lines);
+        for (_, body) in asides {
+            self.aside(body);
         }
     }
 
@@ -324,17 +332,28 @@ impl Doc {
 
     /// Show something the harness has to say, after everything so far.
     pub(crate) fn note(&mut self, lines: Vec<String>) {
-        let part = NOTE_PART + self.notes.len() as u32;
+        self.aside(Body::Note(lines));
+    }
+
+    pub(crate) fn log(&mut self, line: &str) {
+        let line = plain(line);
+        if !line.trim().is_empty() {
+            self.aside(Body::Log(line));
+        }
+    }
+
+    fn aside(&mut self, body: Body) {
+        let part = NOTE_PART + self.asides.len() as u32;
         self.items.push(Item {
             id: ItemId {
                 seq: self.last_seq,
                 part,
             },
             turn: self.turn,
-            body: Body::Note(lines.clone()),
+            body: body.clone(),
             answer: false,
         });
-        self.notes.push((self.last_seq, lines));
+        self.asides.push((self.last_seq, body));
     }
 
     /// The prompts of every agent a call started, with the call's item.
@@ -439,6 +458,9 @@ impl Doc {
     // --- what shows ---------------------------------------------------------
 
     fn shows(&self, item: &Item) -> bool {
+        if self.detail == Detail::Talk && item.id == OPENING && self.turn > 0 {
+            return false;
+        }
         if self.detail != Detail::Talk || self.opened_turns.contains(&item.turn) {
             return true;
         }
@@ -558,6 +580,8 @@ impl Doc {
             }
             Body::System(text) => self.folding("instructions", text, open, width),
             Body::Told(text) => self.folding("harness", text, open, width),
+            Body::Log(line) if !open => vec![self.header("▸", "log", line, "", width)],
+            Body::Log(line) => self.folding("log", line, open, width),
             Body::Note(lines) if !open => {
                 let said = lines.iter().map(|l| plain(l));
                 let said = said.map(|l| l.trim().to_string()).find(|l| !l.is_empty());
@@ -1055,11 +1079,7 @@ impl Doc {
     pub(crate) fn all_rows(&mut self) -> Vec<String> {
         let blocks = self.blocks();
         let mut out = Vec::new();
-        let opening = ItemId {
-            seq: -1,
-            part: NOTE_PART,
-        };
-        for block in blocks.into_iter().filter(|b| b.id != opening) {
+        for block in blocks.into_iter().filter(|b| b.id != OPENING) {
             if block.spaced {
                 out.push(String::new());
             }
@@ -1180,9 +1200,12 @@ fn readable_args(name: &str, args: &str) -> String {
 
 fn item_text(item: &Item) -> String {
     match &item.body {
-        Body::System(t) | Body::User(t) | Body::Told(t) | Body::Say(t) | Body::Thought(t) => {
-            t.clone()
-        }
+        Body::System(t)
+        | Body::User(t)
+        | Body::Told(t)
+        | Body::Say(t)
+        | Body::Thought(t)
+        | Body::Log(t) => t.clone(),
         Body::Call {
             name, args, result, ..
         } => {
