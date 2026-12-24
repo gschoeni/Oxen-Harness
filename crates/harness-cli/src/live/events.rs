@@ -492,6 +492,8 @@ impl Live {
     /// blank rows. Drawn before the rows exist, it spills over the meter and
     /// composer.
     pub(super) fn print_image(&mut self, placed: &crate::graphics::Placed) {
+        // Its rows are rewritten one by one as the conversation scrolls, which
+        // a picture spanning several of them doesn't survive.
         if self.owns_screen() {
             return;
         }

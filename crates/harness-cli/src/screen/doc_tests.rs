@@ -389,3 +389,16 @@ fn the_banner_leaves_the_conversation_level_once_there_is_one() {
     doc.resize(60, 40);
     assert!(has(&mut doc, "BANNER"));
 }
+
+#[test]
+fn an_image_says_where_it_is() {
+    let image = |url: &str| json!({"type": "image_url", "image_url": {"url": url}});
+    let path = ".oxen-harness/attachments/ox.png";
+    let content = json!([{"type": "text", "text": "look"}, image(path),
+                         image("data:image/png;base64,AAAA")]);
+    let mut doc = Doc::new(Ui::plain(), Detail::Steps);
+    doc.resize(60, 20);
+    doc.append(stored(0, json!({"role": "user", "content": content})));
+    let wanted = ["  ❯ look", &format!("    [image: {path}]"), "    [image]"];
+    assert_eq!(text(&mut doc), wanted);
+}

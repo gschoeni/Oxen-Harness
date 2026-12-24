@@ -512,12 +512,13 @@ Drop a screenshot onto the terminal, paste one with **Ctrl+V**, or type
 `@shot.png`, and it becomes an `[Image #1]` chip in the composer (Backspace
 removes the whole chip). At send time the image is shrunk to a 1568 px
 longest edge (tiny icons are grown to 200 px, which some providers insist
-on), the echo says what went — `shot.png (1568×882, from 4000×2250)` — and on
-a terminal that draws pictures (kitty, Ghostty, WezTerm, iTerm2) a thumbnail
-appears under it. The same goes for images the agent produces or reads:
-`read_file` on a PNG hands the model the picture instead of bytes, and the
-terminal shows it inline after `🖼 image attached for the model`. Set
-`OXEN_HARNESS_IMAGES=off` to keep pictures out of the transcript. Copying a
+on), and the echo says what went — `shot.png (1568×882, from 4000×2250)`. For
+images the agent reads, `read_file` on a PNG hands the model the picture
+instead of bytes, after `🖼 image attached for the model`. The harness's own
+screen doesn't draw pictures yet and shows where each one is saved. With
+`--inline`, a terminal that draws pictures (kitty, Ghostty, WezTerm, iTerm2)
+shows the ones you attach and the ones the agent makes or reads. Set
+`OXEN_HARNESS_IMAGES=off` to keep them out of the transcript. Copying a
 file in Finder and pasting attaches the file, not Finder's icon. Links in
 replies are clickable where the terminal supports it, and **Ctrl+G** opens the
 draft in `$EDITOR`.
@@ -548,8 +549,8 @@ a stronger model, and saves everything under `generations/` in the project
   every call.
 - **Seeing it.** The desktop shows each generation in the chat and in a
   Gallery dock (a Midjourney-style feed of the project's media, with
-  use-as-reference, open, and copy-prompt). The terminal draws images inline
-  (kitty, ghostty, WezTerm, iTerm2) and `/gallery` opens a picker over past
+  use-as-reference, open, and copy-prompt). With `--inline`, the terminal
+  draws images (kitty, ghostty, WezTerm, iTerm2), and `/gallery` opens a picker over past
   generations to open one or stage it as a reference chip. Videos render in
   the background and their result is delivered to the agent when done.
 - **From the terminal to the desktop.** `oxen-harness ui <dir> --gallery`

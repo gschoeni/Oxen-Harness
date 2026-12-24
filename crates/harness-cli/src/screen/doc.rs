@@ -1450,13 +1450,22 @@ fn content_text(content: Option<&Value>) -> String {
         Some(Value::Array(parts)) => {
             let part = |p: &Value| match p.get("type").and_then(Value::as_str) {
                 Some("text") => p.get("text").and_then(Value::as_str).map(str::to_string),
-                Some("image_url") => Some("[image]".to_string()),
+                Some("image_url") => Some(image_text(p)),
                 Some(other) => Some(format!("[{other}]")),
                 None => None,
             };
             parts.iter().filter_map(part).collect::<Vec<_>>().join("\n")
         }
         _ => String::new(),
+    }
+}
+
+/// Where an image is, for opening it, since this screen doesn't draw them.
+fn image_text(part: &Value) -> String {
+    let at = part.pointer("/image_url/url").and_then(Value::as_str);
+    match at.filter(|at| !at.starts_with("data:")) {
+        Some(at) => format!("[image: {at}]"),
+        None => "[image]".into(),
     }
 }
 
