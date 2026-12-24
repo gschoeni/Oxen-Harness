@@ -30,12 +30,18 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 // The longest name OpenAI-style tool definitions accept.
 const MAX_NAME: usize = 64;
 
-/// The servers an `mcp.json` lists. Claude Code's `.mcp.json` shape (`mcpServers`, with a `type` the harness
-/// ignores) reads the same.
-#[derive(Debug, Default, Clone, Deserialize)]
+#[derive(Debug, Default, Clone)]
 pub struct McpConfig {
-    #[serde(default, alias = "mcpServers")]
     pub servers: BTreeMap<String, McpServer>,
+}
+
+/// The shape of Claude Code's `.mcp.json` (`mcpServers`, with a `type` the harness ignores), whose entries can be
+/// copied over as they are. Each entry is read on its own, because some of those servers run as commands, which
+/// this client can't reach, and one of them must not take the others down with it.
+#[derive(Deserialize)]
+struct ConfigFile {
+    #[serde(default, alias = "mcpServers")]
+    servers: BTreeMap<String, Value>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -51,20 +57,20 @@ impl McpConfig {
     /// read. Having no file is the ordinary case and says nothing. `${NAME}` in a header is replaced by that
     /// environment variable, which lets a key stay out of the file.
     pub fn load(path: &Path) -> (Self, Vec<String>) {
+        let mut config = Self::default();
         let text = match std::fs::read_to_string(path) {
             Ok(text) => text,
-            Err(e) if e.kind() == ErrorKind::NotFound => return (Self::default(), Vec::new()),
-            Err(e) => return (Self::default(), vec![format!("{}: {e}", path.display())]),
+            Err(e) if e.kind() == ErrorKind::NotFound => return (config, Vec::new()),
+            Err(e) => return (config, vec![format!("{}: {e}", path.display())]),
         };
-        let file = match serde_json::from_str::<Self>(&text) {
+        let file = match serde_json::from_str::<ConfigFile>(&text) {
             Ok(file) => file,
-            Err(e) => return (Self::default(), vec![format!("{}: {e}", path.display())]),
+            Err(e) => return (config, vec![format!("{}: {e}", path.display())]),
         };
-        let mut config = Self::default();
         let mut problems = Vec::new();
-        for (name, mut server) in file.servers {
-            match server.fill_headers() {
-                Ok(()) => {
+        for (name, entry) in file.servers {
+            match McpServer::from_entry(entry) {
+                Ok(server) => {
                     config.servers.insert(name, server);
                 }
                 Err(e) => problems.push(format!("{}: server {name} skipped: {e}", path.display())),
@@ -75,11 +81,20 @@ impl McpConfig {
 }
 
 impl McpServer {
-    fn fill_headers(&mut self) -> Result<(), String> {
-        for value in self.headers.values_mut() {
+    fn from_entry(entry: Value) -> Result<Self, String> {
+        let command = entry.get("command").is_some();
+        let mut server: Self = serde_json::from_value(entry).map_err(|e| {
+            if command {
+                "it runs as a local command, and only servers reached over HTTP are supported"
+                    .to_string()
+            } else {
+                e.to_string()
+            }
+        })?;
+        for value in server.headers.values_mut() {
             *value = expand(value)?;
         }
-        Ok(())
+        Ok(server)
     }
 }
 
@@ -905,7 +920,8 @@ mod tests {
             &path,
             r#"{"mcpServers": {
                 "oxen": {"type": "http", "url": "https://hub.oxen.ai/mcp", "headers": {"X-Key": "is ${PATH}!"}},
-                "docs": {"url": "https://example.com/mcp", "headers": {"X-Key": "Bearer ${MCP_NEVER_SET}"}}}}"#,
+                "docs": {"url": "https://example.com/mcp", "headers": {"X-Key": "Bearer ${MCP_NEVER_SET}"}},
+                "files": {"command": "npx", "args": ["files"]}}}"#,
         )
         .unwrap();
         let (config, problems) = McpConfig::load(&path);
@@ -916,7 +932,8 @@ mod tests {
             oxen.headers["X-Key"],
             format!("is {}!", std::env::var("PATH").unwrap())
         );
-        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert_eq!(problems.len(), 2, "{problems:?}");
         assert!(problems[0].ends_with("docs skipped: environment variable MCP_NEVER_SET isn't set"));
+        assert!(problems[1].contains("files skipped: it runs as a local command"));
     }
 }
