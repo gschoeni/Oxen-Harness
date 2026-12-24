@@ -136,7 +136,10 @@ fn format_answers(questions: &[Question], answers: &[QuestionAnswer]) -> String 
                 .enumerate()
                 .map(|(n, o)| format!("{}. {}", n + 1, o.label))
                 .collect();
-            out.push_str(&format!("  The options were shown numbered: {}\n", shown.join(", ")));
+            out.push_str(&format!(
+                "  The options were shown numbered: {}\n",
+                shown.join(", ")
+            ));
         }
         let picked: Vec<String> = a
             .selected
@@ -282,7 +285,10 @@ mod tests {
 
     #[async_trait]
     impl QuestionAsker for TypedAsker {
-        async fn ask(&self, questions: &[Question]) -> Result<Option<Vec<QuestionAnswer>>, ToolError> {
+        async fn ask(
+            &self,
+            questions: &[Question],
+        ) -> Result<Option<Vec<QuestionAnswer>>, ToolError> {
             Ok(Some(vec![QuestionAnswer {
                 header: questions[0].header.clone(),
                 question: questions[0].question.clone(),

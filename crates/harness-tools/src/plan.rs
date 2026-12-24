@@ -254,7 +254,10 @@ mod tests {
             .unwrap();
         assert!(out.contains("1/2 done"), "out: {out}");
         assert!(out.contains("[x] Research"), "out: {out}");
-        assert!(out.contains("[>] Build\n") || out.ends_with("[>] Build"), "out: {out}");
+        assert!(
+            out.contains("[>] Build\n") || out.ends_with("[>] Build"),
+            "out: {out}"
+        );
     }
 
     #[test]
