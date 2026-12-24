@@ -1,9 +1,9 @@
 //! A conversation as a document to look through: every message taken apart
 //! into items that fold, laid out into rows for a window of any size.
 //!
-//! The items come from the history store, which is what the model is sent, so
-//! what shows here is what the model saw. Nothing in this file touches the
-//! terminal.
+//! The items come from the history store, which keeps every message as it was
+//! stored. What the model is sent can be shorter, once older turns have been
+//! summarized or old results cut. Nothing in this file touches the terminal.
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -721,7 +721,7 @@ impl Doc {
         let stored = self.stored.get(&item.id.seq);
         let json = stored.and_then(|s| serde_json::to_string_pretty(&s.message).ok());
         let title = format!("message {}", item.id.seq);
-        let mut rows = vec![self.header("▾", &title, "as it was sent", "", width)];
+        let mut rows = vec![self.header("▾", &title, "as it was stored", "", width)];
         let lines = wrap_exact(&json.unwrap_or_default(), width - 6);
         rows.extend(gutter(&self.ui, lines, "│", |l| self.ui.code(l)));
         rows

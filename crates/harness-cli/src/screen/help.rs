@@ -49,7 +49,7 @@ const WALKING: Keys = &[
     ("Enter", "open or fold it, or go into an agent"),
     ("1 2 3", "the conversation, its steps, everything"),
     ("/ then n N", "find text, then the next or previous match"),
-    ("r", "show a message as it was sent to the model"),
+    ("r", "show a message as it was stored"),
     ("y", "copy it"),
     ("Esc", "back to writing"),
 ];
