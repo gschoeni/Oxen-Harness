@@ -59,7 +59,7 @@ Keep benchmark notes separate from personal and project memories.
 
 ## Decision rule
 
-Use [aggregate local trace review](../README.md#review-real-usage-alongside-benchmarks)
+Use [aggregate local trace review](../benchmarks/README.md#review-real-usage-alongside-benchmarks)
 to find recurring problems and the exposed pilot for development. Compare
 the baseline, each candidate and their combination on the same fixtures.
 Include unchanged-harness retries at the same total budget. Charge for

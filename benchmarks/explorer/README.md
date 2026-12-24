@@ -51,7 +51,7 @@ run stays selected. **Latest run** follows new matched batches.
   for teammates. Their checkout will pick it up without the original
   jobs, a Python environment or a snapshot rebuild. For a shared folder
   set `OXEN_BENCH_DIR` to the same absolute path in the reporter and server.
-- [Editing and workflow evaluations](../../README.md#measure-editing-reliability)
+- [Editing and workflow evaluations](../README.md#measure-editing-reliability)
   from this checkout save summaries in `~/.oxen-harness/bench/`. The local
   server uses the same `OXEN_HARNESS_DIR` override as the CLI. These
   evaluations have their own grading and stay in local history.

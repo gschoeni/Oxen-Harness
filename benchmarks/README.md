@@ -2,9 +2,12 @@
 
 [View results](#view-results) · [Build the harness](#build-the-harness) · [Run the benchmark](#run-the-benchmark) · [Resume or rebuild a report](#resume-or-rebuild-a-report) · [Build a results site](#build-a-results-site)
 
-Start at the repository root. To explore existing results you only need
-Node and npm. Running new trials also requires Rust, Python, Docker, internet
+Start at the repository root. The dashboard needs only Node and npm.
+Terminal-Bench and DeepSWE also require Rust, Python, Docker, internet
 access and Oxen.ai credits. Nothing here submits a score.
+
+With just the Oxen CLI, you can [run editing and workflow evaluations](#measure-editing-reliability)
+or [compare benchmarks with real usage](#review-real-usage-alongside-benchmarks).
 
 ## View results
 
@@ -222,3 +225,94 @@ Reference cost reprices usage at $0.13 per million uncached input tokens,
 $0.002 per million cached tokens and $0.59 per million output tokens.
 The page uses these rates for all comparisons. The budget meter estimates
 provider spend at $0.39, $0.0091 and $1.56 respectively.
+
+## Measure editing reliability
+
+Run `oxen-harness eval` to list 30 built-in tasks offline. Start with one
+task before running the full set. **Hosted runs use credits.** With the
+default three attempts, `--run all` starts 90 independent trials.
+Completed runs save an aggregate to `~/.oxen-harness/bench/` (or
+`$OXEN_HARNESS_DIR/bench/`), including runs with failed grades. Keep
+the JSONL output for per-attempt analysis.
+
+```sh
+oxen-harness eval --run inclusive-bound --attempts 3
+oxen-harness --model MODEL eval --run all --effort medium > results.jsonl
+oxen-harness --model MODEL eval --suite workflows --run all --attempts 2 > workflows.jsonl
+oxen-harness --model MODEL eval --draft-model CHEAPER_MODEL --run all > routed.jsonl
+```
+
+The separate `workflows` suite adds four projects covering symbol lookup,
+an API rename with decoys, a test failure report and widely separated
+configuration changes. Run `oxen-harness eval --suite workflows` to browse.
+
+Every attempt starts with a fresh temporary directory, in-memory history
+and six file tools. There is no shell, no user extension and no execution
+of generated code. The grader checks exact file contents, including
+whitespace, line endings, missing files and unintended edits. This measures
+precise editing on small fixtures. Equivalent rewrites can fail the check.
+
+Keep the model, effort and attempt count fixed when comparing revisions.
+The JSON Lines output records the run settings, each attempt and a summary.
+Compare tasks solved first try (`first_passes`), at least once (`any_passes`)
+and every try (`all_passes`). Inspect time, tokens, tool sequence, errors,
+repeated reads, compactions and stop reason per attempt. Attempts have a
+12-round limit per turn, a shared 60,000-token budget and a 180-second
+timeout. With `--draft-model`, a normally completed draft that fails
+grading gets a single repair turn on the primary model. The agent gets
+only the verdict. Both turns count toward cost, rounds and elapsed time.
+See `escalated` per trial and `escalations` in the summary. A timeout
+counts as a failure. A failed check makes the command exit nonzero after
+writing the summary.
+
+`passed` counts attempts that leave the correct files. `completed_passes`
+counts those that also finish normally. On a failed grade, `mismatch`
+distinguishes a missing or extra file, an unrelated edit and the first
+line differing from the required contents. This diagnostic stays out of
+the model request. Check `stops` for repeated tool
+loops, budget limits and timeouts. The summary also totals elapsed time,
+prompt and completion tokens, cache reads and writes, repeated file reads
+and tool errors across all attempts.
+
+Estimated cost per passing attempt uses cached Oxen Hub rates and includes
+summary calls and failed attempts. The estimate is `null` for local and
+custom endpoints, missing model or tier rates, incomplete usage after a
+timeout or zero passes. The first row shows the selected model's rate.
+
+## Review real usage alongside benchmarks
+
+`trace analyze` reads the local request log and native conversations in
+SQLite for a rolling window (10 days by default). Redirect the JSON to save
+a snapshot. Use `--session ID` for one conversation. No model is needed.
+
+```sh
+oxen-harness trace analyze --days 7
+oxen-harness trace analyze --baseline before.jsonl --benchmark after.jsonl
+oxen-harness --model MODEL trace analyze --days 10 --benchmark after.jsonl --review
+```
+
+Provide complete `eval` output including the summary, even for failing
+runs. A pair needs the same primary model, reasoning effort, suite, task IDs
+and attempt numbers. The draft policy may differ. Watch completed passes,
+regressions and cost per completed pass alongside total cost. Each trial
+is a fresh sample, so repeat comparisons before changing defaults.
+
+`--review` makes a tool-free model call for ranked experiments and regression
+tests. **Hosted reviews use credits.** The model receives aggregate counts,
+timings, token totals and cost estimates with fixed categories. Prompts,
+paths, commands, outputs, session IDs, unknown tool names, task IDs and
+benchmark free text stay local. No suggestions are applied automatically.
+
+Request groups count each call once, with idle gaps of at least five minutes
+taking precedence. Input without a cache hit includes cache writes.
+`warm_misses` counts append-only requests with over 20,000 input tokens
+and less than 20% cached after a gap under five minutes. It excludes retries,
+tool changes and changes of model, tier or effort. `between_hits` counts
+those surrounded by two requests with at least 80% cached. These are
+diagnostic leads. Stable input cannot guarantee a provider cache hit.
+`malformed_lines` counts unparseable lines in the scanned log, including
+those that cannot be dated. Missing sources appear as `null`. Tool result
+sizes count stored JSON bytes. Overlap measures requested lines for reads
+with explicit limits up to 2,000 between potential mutations in one turn.
+A shell exit can be an expected probe. Edit error categories use known
+diagnostic wording. Treat both as leads to reproduce.
