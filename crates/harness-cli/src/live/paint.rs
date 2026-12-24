@@ -124,7 +124,9 @@ impl Live {
             queue_lines.push(self.queue_footer(box_w));
         }
         let meter_lines = self.meter_lines();
-        let divider = vec![self.ui.dim(&"─".repeat(self.cols as usize)); DIVIDER_ROWS];
+        let cols = self.cols as usize;
+        let screen = self.screen.as_ref().map(|s| s.borrow());
+        let divider = vec![self.ui.dim(&"─".repeat(cols)); DIVIDER_ROWS];
 
         // Every section above is bounded (the queue plan caps against `rows`,
         // the composer windows to MAX_INPUT_ROWS), but a running fleet's lanes
@@ -137,7 +139,8 @@ impl Live {
         let mut sections = vec![Section::blank(SectionKind::Spacer, SPACER_ROWS)];
         // The staged-Ctrl-C acknowledgement sits on the very bottom row, under
         // the input, so the ways out are read where the eye already is.
-        let mut composer_lines = self.composer_box_lines();
+        let bar = screen.as_ref().and_then(|s| s.bar(cols));
+        let mut composer_lines = bar.unwrap_or_else(|| self.composer_box_lines());
         composer_lines.extend(self.notice.iter().cloned());
         let composer = Section::new(SectionKind::Composer, composer_lines);
         let fixed = (SPACER_ROWS
@@ -157,7 +160,11 @@ impl Live {
         // The command-output card gets what the fleet and media left; a card
         // that doesn't fit shows its newest rows.
         let card_budget = media_budget.saturating_sub(media_lines.len());
-        let mut card_lines = self.tool_card_lines();
+        // On its own screen the card belongs to the conversation.
+        let mut card_lines = match screen {
+            Some(_) => Vec::new(),
+            None => self.tool_card_lines(),
+        };
         if card_lines.len() > card_budget {
             card_lines.drain(..card_lines.len() - card_budget);
         }
@@ -229,7 +236,7 @@ impl Live {
         let Some(follow) = self.follow else {
             return;
         };
-        if self.suspended() {
+        if self.suspended() || self.owns_screen() {
             return;
         }
         let extra = if self.spinner.is_some() {
@@ -248,6 +255,10 @@ impl Live {
             return;
         }
         let plan = self.pinned_plan();
+        if self.owns_screen() {
+            self.paint_screen(&plan, force_region);
+            return;
+        }
         let new_bottom = self.region_target(&plan, force_region);
         // The spinner's breathing rows need a region three rows tall.
         self.region.set_padded(new_bottom >= 3);

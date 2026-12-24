@@ -1,0 +1,788 @@
+//! The harness's own screen, which holds the whole conversation and scrolls,
+//! folds, and searches it.
+//!
+//! The terminal's alternate screen is held for the whole session. A
+//! [`Screen`] outlives the per-turn [`Live`](crate::live) layouts that draw
+//! it, since the conversation, and where in it the reader is, must too.
+
+#[cfg(unix)]
+mod capture;
+pub(crate) mod doc;
+mod writing;
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::io::Write;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use harness_store::{ChildSession, HistoryStore};
+
+use crate::theme::Ui;
+use doc::{AgentLink, Detail, Doc, ItemId, Row};
+pub(crate) use writing::Writing;
+
+/// Alternate screen, with clicks, drags, and the wheel reported to us.
+const ENTER: &str = "\x1b[?1049h\x1b[?1002h\x1b[?1006h";
+const LEAVE: &str = "\x1b[?1006l\x1b[?1002l\x1b[?1049l";
+pub(crate) const MOUSE_ON: &str = "\x1b[?1002h\x1b[?1006h";
+pub(crate) const MOUSE_OFF: &str = "\x1b[?1006l\x1b[?1002l";
+
+const WHEEL_ROWS: isize = 3;
+
+/// How often to look for news from agents, whose messages are stored without
+/// any event reaching this conversation.
+const AGENT_NEWS: Duration = Duration::from_millis(400);
+
+/// How much of a thought shows while it is being written, when thoughts are
+/// otherwise folded.
+const THOUGHT_TAIL_ROWS: usize = 6;
+
+thread_local! {
+    static CURRENT: RefCell<Option<Rc<RefCell<Screen>>>> = const { RefCell::new(None) };
+}
+
+/// The screen this session draws on, when it has its own.
+pub(crate) fn current() -> Option<Rc<RefCell<Screen>>> {
+    CURRENT.with(|c| c.borrow().clone())
+}
+
+/// Gives the terminal back when the session ends, however it ends.
+pub(crate) struct Session(());
+
+impl Session {
+    /// Take the terminal over. `opening` stands above the first message.
+    pub(crate) fn open(ui: &Ui, store: &Arc<HistoryStore>, session: &str, opening: &str) -> Self {
+        let screen = Screen::new(ui.clone(), store.clone(), session, opening);
+        CURRENT.with(|c| *c.borrow_mut() = Some(Rc::new(RefCell::new(screen))));
+        leave_before_panicking();
+        #[cfg(unix)]
+        leave_when_killed();
+        let mut out = std::io::stdout();
+        let _ = write!(out, "{ENTER}\x1b[2J\x1b[H");
+        let _ = out.flush();
+        hand_over(String::new());
+        Self(())
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        take_back();
+        let Some(screen) = CURRENT.with(|c| c.borrow_mut().take()) else {
+            return;
+        };
+        let mut out = std::io::stdout();
+        let _ = write!(out, "{LEAVE}");
+        let mut screen = screen.borrow_mut();
+        for row in screen.parting_rows() {
+            let _ = writeln!(out, "{row}");
+        }
+        let _ = out.flush();
+    }
+}
+
+/// Being killed runs no destructors, and a shell can't be used from the
+/// alternate screen with the mouse still reported to whoever is there.
+#[cfg(unix)]
+fn leave_when_killed() {
+    use tokio::signal::unix::{signal, SignalKind};
+    for (kind, code) in [(SignalKind::terminate(), 143), (SignalKind::hangup(), 129)] {
+        let Ok(mut killed) = signal(kind) else {
+            continue;
+        };
+        tokio::spawn(async move {
+            killed.recv().await;
+            give_up_terminal();
+            std::process::exit(code);
+        });
+    }
+}
+
+fn give_up_terminal() {
+    let mut out = std::io::stdout();
+    let _ = write!(out, "{LEAVE}\x1b[r\x1b[?2004l\x1b[?25h");
+    let _ = out.flush();
+    let _ = crossterm::terminal::disable_raw_mode();
+}
+
+/// A panic's message would otherwise be printed on the alternate screen and
+/// disappear with it.
+fn leave_before_panicking() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let report = std::panic::take_hook();
+        let drawing = std::thread::current().id();
+        std::panic::set_hook(Box::new(move |info| {
+            if std::thread::current().id() == drawing {
+                give_up_terminal();
+            }
+            report(info);
+        }));
+    });
+}
+
+/// Let whatever runs next print to the terminal, after the conversation.
+/// `make_room` readies the terminal for it, once it prints something.
+pub(crate) fn hand_over(make_room: String) {
+    let Some(screen) = current() else { return };
+    let (cols, rows) = crossterm::terminal::size().unwrap_or((80, 24));
+    #[cfg(unix)]
+    {
+        let make_room = format!("{MOUSE_OFF}{make_room}");
+        screen.borrow_mut().printing = capture::Capture::begin(cols, rows, make_room).ok();
+    }
+    #[cfg(not(unix))]
+    let _ = (screen, cols, rows, make_room);
+}
+
+/// Take the terminal back, keeping what was printed as part of the conversation.
+pub(crate) fn take_back() {
+    let Some(screen) = current() else { return };
+    #[cfg(unix)]
+    {
+        let printing = screen.borrow_mut().printing.take();
+        if let Some(lines) = printing.and_then(capture::Capture::end) {
+            // Only now, because a terminal may blank the alternate screen when
+            // asked for it twice, which would flash before every reply.
+            enter();
+            if !lines.is_empty() {
+                screen.borrow_mut().note(lines);
+            }
+        }
+    }
+    screen.borrow_mut().sync();
+}
+
+fn enter() {
+    let mut out = std::io::stdout();
+    let _ = write!(out, "{ENTER}");
+    let _ = out.flush();
+}
+
+/// Run something that needs the terminal itself, like an editor.
+pub(crate) fn lend<T>(run: impl FnOnce() -> T) -> T {
+    if current().is_none() {
+        return run();
+    }
+    take_back();
+    let mut out = std::io::stdout();
+    let _ = write!(out, "{MOUSE_OFF}\x1b[?25h");
+    let _ = out.flush();
+    let result = run();
+    enter();
+    hand_over(String::new());
+    result
+}
+
+/// One conversation being looked at.
+struct View {
+    doc: Doc,
+    session: String,
+    title: Option<String>,
+    agents: HashMap<ItemId, Vec<AgentLink>>,
+    checked: Instant,
+}
+
+impl View {
+    fn new(ui: Ui, detail: Detail, session: &str, title: Option<String>) -> Self {
+        Self {
+            doc: Doc::new(ui, detail),
+            session: session.to_string(),
+            title,
+            agents: HashMap::new(),
+            checked: Instant::now() - AGENT_NEWS,
+        }
+    }
+
+    /// Bring in what was stored since the last look. Returns whether anything
+    /// was. A rewind takes messages away, and then the whole thing is reread.
+    fn sync(&mut self, store: &HistoryStore) -> bool {
+        let last = self.doc.last_seq();
+        let Ok(mut news) = store.stored_messages_after(&self.session, last - 1) else {
+            return false;
+        };
+        if last >= 0 {
+            if !news.first().is_some_and(|m| self.doc.ends_with(m)) {
+                let Ok(all) = store.stored_messages_after(&self.session, -1) else {
+                    return false;
+                };
+                self.doc.reload(all);
+                self.agents.clear();
+                self.checked = Instant::now() - AGENT_NEWS;
+                return true;
+            }
+            news.remove(0);
+        }
+        let any = !news.is_empty();
+        for message in news {
+            self.doc.append(message);
+        }
+        any
+    }
+
+    fn sync_agents(&mut self, store: &HistoryStore) {
+        if self.checked.elapsed() < AGENT_NEWS {
+            return;
+        }
+        self.checked = Instant::now();
+        let tasks = self.doc.agent_tasks();
+        if tasks.is_empty() || !self.has_agent_news(&tasks) {
+            return;
+        }
+        let Ok(children) = store.child_sessions(&self.session) else {
+            return;
+        };
+        let mut children: Vec<Option<ChildSession>> = children.into_iter().map(Some).collect();
+        let mut links: HashMap<ItemId, Vec<AgentLink>> = HashMap::new();
+        for (call, name, prompt) in tasks {
+            let child = children
+                .iter_mut()
+                .find(|c| c.as_ref().is_some_and(|c| was_asked(c, &prompt)))
+                .and_then(Option::take);
+            let Some(child) = child else { continue };
+            let state = if has_replied(&child) {
+                "done"
+            } else if self.doc.finished(call) {
+                "no final reply"
+            } else {
+                "working"
+            };
+            links.entry(call).or_default().push(AgentLink {
+                session: child.id,
+                name,
+                messages: child.messages,
+                state,
+            });
+        }
+        for (call, agents) in links {
+            if self.agents.get(&call) != Some(&agents) {
+                self.doc.link_agents(call, agents.clone());
+                self.agents.insert(call, agents);
+            }
+        }
+    }
+
+    fn has_agent_news(&self, tasks: &[(ItemId, String, String)]) -> bool {
+        let settled = |call: &ItemId| {
+            let known = self.agents.get(call);
+            known.is_some_and(|a| a.iter().all(|a| a.state == "done"))
+        };
+        !tasks.iter().all(|(call, _, _)| settled(call))
+    }
+}
+
+fn was_asked(child: &ChildSession, prompt: &str) -> bool {
+    let asked = child.first_prompt.as_ref();
+    let asked = asked.and_then(|m| m.get("content")?.as_str());
+    asked.is_some_and(|asked| asked.trim_start().starts_with(prompt.trim()))
+}
+
+fn has_replied(child: &ChildSession) -> bool {
+    child.last_message.as_ref().is_some_and(|m| {
+        let calls = m.get("tool_calls").and_then(|c| c.as_array());
+        m.get("role").and_then(|r| r.as_str()) == Some("assistant")
+            && calls.is_none_or(|c| c.is_empty())
+    })
+}
+
+/// What the keyboard is for right now.
+#[derive(Debug, Clone, PartialEq)]
+enum Focus {
+    Composer,
+    Browse,
+    Find(String),
+}
+
+/// What became of a key or a click.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Outcome {
+    /// Someone else's.
+    Ignored,
+    Handled,
+    Copied(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Selection {
+    /// As (row, column) in the window.
+    from: (usize, usize),
+    to: (usize, usize),
+}
+
+impl Selection {
+    /// The columns of `row` it covers.
+    fn columns(&self, row: usize) -> Option<(usize, usize)> {
+        let (start, end) = if self.from <= self.to {
+            (self.from, self.to)
+        } else {
+            (self.to, self.from)
+        };
+        (start.0..=end.0).contains(&row).then(|| {
+            let left = if row == start.0 { start.1 } else { 0 };
+            let right = if row == end.0 { end.1 + 1 } else { usize::MAX };
+            (left, right)
+        })
+    }
+}
+
+pub(crate) struct Screen {
+    ui: Ui,
+    store: Arc<HistoryStore>,
+    /// The conversation, then each agent looked into from there.
+    views: Vec<View>,
+    focus: Focus,
+    /// What the model is writing, until it is stored.
+    pub(crate) writing: Writing,
+    /// The window as last drawn, for telling what a click landed on.
+    shown: Vec<Row>,
+    below: usize,
+    selection: Option<Selection>,
+    dragged: bool,
+    #[cfg(unix)]
+    printing: Option<capture::Capture>,
+}
+
+impl Screen {
+    pub(crate) fn new(ui: Ui, store: Arc<HistoryStore>, session: &str, opening: &str) -> Self {
+        let mut view = View::new(ui.clone(), Detail::default(), session, None);
+        if !opening.trim().is_empty() {
+            let lines = opening.trim_end().lines().map(str::to_string);
+            view.doc.note(lines.collect());
+        }
+        let mut screen = Self {
+            ui,
+            store,
+            views: vec![view],
+            focus: Focus::Composer,
+            writing: Writing::default(),
+            shown: Vec::new(),
+            below: 0,
+            selection: None,
+            dragged: false,
+            #[cfg(unix)]
+            printing: None,
+        };
+        screen.sync();
+        screen
+    }
+
+    fn view(&mut self) -> &mut View {
+        let last = self.views.len() - 1;
+        &mut self.views[last]
+    }
+
+    fn doc(&mut self) -> &mut Doc {
+        &mut self.view().doc
+    }
+
+    /// Follow the session the prompt is on now, which `/resume` and `/fork` change.
+    pub(crate) fn follow_session(&mut self, session: &str) {
+        if self.views[0].session == session {
+            return;
+        }
+        let detail = self.views[0].doc.detail;
+        let mut view = View::new(self.ui.clone(), detail, session, None);
+        view.doc.keep_notes_of(&self.views[0].doc);
+        self.views = vec![view];
+        self.focus = Focus::Composer;
+        self.sync();
+    }
+
+    pub(crate) fn set_ui(&mut self, ui: &Ui) {
+        self.ui = ui.clone();
+        for view in &mut self.views {
+            view.doc.set_ui(ui.clone());
+        }
+    }
+
+    /// Back to the newest message of the main conversation.
+    pub(crate) fn show_end(&mut self) {
+        self.write_again();
+    }
+
+    pub(crate) fn note(&mut self, lines: Vec<String>) {
+        self.sync();
+        self.views[0].doc.note(lines);
+    }
+
+    pub(crate) fn sync(&mut self) {
+        if self.views[0].sync(&self.store) {
+            self.writing.stored();
+        }
+        let store = self.store.clone();
+        let top = self.views.len() - 1;
+        if top > 0 {
+            self.views[top].sync(&store);
+        }
+        self.views[top].sync_agents(&store);
+    }
+
+    /// Whether something can change here with no event to say so.
+    pub(crate) fn needs_ticks(&self) -> bool {
+        let top = &self.views[self.views.len() - 1];
+        self.views.len() > 1 || top.agents.values().flatten().any(|a| a.state == "working")
+    }
+
+    // --- drawing ------------------------------------------------------------
+
+    /// The rows of the conversation's window. `activity` goes under whatever
+    /// is being written, like a running command's output or the spinner.
+    pub(crate) fn frame(&mut self, cols: usize, rows: usize, activity: Vec<String>) -> Vec<String> {
+        let detail = self.views[0].doc.detail;
+        let mut live = Vec::new();
+        if self.views.len() == 1 {
+            if let Some(asked) = &self.writing.asked {
+                live.push(String::new());
+                live.extend(self.views[0].doc.unsaved_prompt(asked));
+            }
+            let thought = match detail {
+                Detail::Talk => 0,
+                Detail::Steps => THOUGHT_TAIL_ROWS,
+                Detail::All => usize::MAX,
+            };
+            live.extend(self.writing.rows(&self.ui, cols, thought));
+            live.extend(activity);
+        }
+        let browsing = self.focus != Focus::Composer;
+        let doc = self.doc();
+        if !browsing {
+            doc.cursor = None;
+        }
+        doc.resize(cols, rows);
+        doc.set_live(live);
+        let (window, below) = doc.window();
+        self.below = below;
+        let mut drawn: Vec<String> = window.iter().map(|r| r.text.clone()).collect();
+        if let Some(selection) = self.selection.filter(|_| self.dragged) {
+            for (n, row) in drawn.iter_mut().enumerate() {
+                if let Some((left, right)) = selection.columns(n) {
+                    *row = highlight(row, left, right);
+                }
+            }
+        }
+        self.shown = window;
+        drawn
+    }
+
+    /// The rule between the conversation and the composer, which says where you are.
+    pub(crate) fn rule(&self, cols: usize) -> String {
+        let top = &self.views[self.views.len() - 1];
+        let mut left = String::new();
+        if let Some(title) = &top.title {
+            left = format!(" agent {} ", crate::width::fit(title, cols / 3));
+        }
+        let mut right = format!(" {} ", top.doc.detail.name());
+        if !top.doc.following() && self.below > 0 {
+            right = format!(" ↓ {} more ─{right}", self.below);
+        }
+        let used = crate::width::str_width(&left) + crate::width::str_width(&right) + 2;
+        let line = "─".repeat(cols.saturating_sub(used));
+        format!(
+            "{}{}{}{}{}",
+            self.ui.dim("─"),
+            self.ui.accent(&left),
+            self.ui.dim(&line),
+            self.ui.brown(&right),
+            self.ui.dim("─")
+        )
+    }
+
+    /// What stands in the composer's place while the keys move through the
+    /// conversation.
+    pub(crate) fn bar(&self, cols: usize) -> Option<Vec<String>> {
+        let ui = &self.ui;
+        let top = &self.views[self.views.len() - 1];
+        let keys = |pairs: &[(&str, &str)]| {
+            let pair = |(key, what): &(&str, &str)| format!("{} {}", ui.accent(key), ui.dim(what));
+            pairs.iter().map(pair).collect::<Vec<_>>().join("  ")
+        };
+        let (at, of) = top.doc.matches();
+        let line = match &self.focus {
+            Focus::Composer => return None,
+            Focus::Find(text) => {
+                let count = match (text.is_empty(), of) {
+                    (true, _) => String::new(),
+                    (_, 0) => "nothing found".to_string(),
+                    _ => format!("{at} of {of}"),
+                };
+                format!(
+                    "{} {}{}  {}",
+                    ui.accent("find"),
+                    ui.cream(text),
+                    "\x1b[7m \x1b[27m",
+                    ui.dim(&count)
+                )
+            }
+            Focus::Browse if !top.doc.query().is_empty() => {
+                let found = format!("{at} of {of} ");
+                let keys = keys(&[("n", "next"), ("N", "previous"), ("esc", "done")]);
+                format!("{}{keys}", ui.cream(&found))
+            }
+            Focus::Browse => {
+                let back = if self.views.len() > 1 {
+                    "leave"
+                } else {
+                    "write"
+                };
+                keys(&[
+                    ("↑↓", "move"),
+                    ("enter", "open"),
+                    ("[ ]", "questions"),
+                    ("/", "find"),
+                    ("1 2 3", "detail"),
+                    ("r", "raw"),
+                    ("y", "copy"),
+                    ("esc", back),
+                ])
+            }
+        };
+        let line = doc::wrap_drawn(&line, cols.saturating_sub(4).max(20));
+        Some(line.into_iter().map(|l| format!("  {l}")).collect())
+    }
+
+    /// The conversation as it stands, for the terminal to keep.
+    fn parting_rows(&mut self) -> Vec<String> {
+        let (cols, _) = crossterm::terminal::size().unwrap_or((80, 24));
+        self.views.truncate(1);
+        self.views[0].doc.resize(cols as usize, 1);
+        self.views[0].doc.all_rows()
+    }
+
+    // --- keys ---------------------------------------------------------------
+
+    /// `typing` is whether the composer has anything in it, or any other use
+    /// for the keys that move.
+    pub(crate) fn key(&mut self, key: KeyEvent, typing: bool) -> Outcome {
+        self.selection = None;
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
+        let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+        match key.code {
+            KeyCode::PageUp => self.page(false),
+            KeyCode::PageDown => self.page(true),
+            KeyCode::Up if shift => self.doc().scroll_by(-1),
+            KeyCode::Down if shift => self.doc().scroll_by(1),
+            KeyCode::Home if ctrl => self.doc().scroll_to_start(),
+            KeyCode::End if ctrl || (!typing && self.focus == Focus::Composer) => {
+                self.doc().scroll_to_end();
+            }
+            KeyCode::Char('o') if ctrl && !alt => {
+                let next = self.doc().detail.next();
+                self.doc().set_detail(next);
+            }
+            _ if self.focus == Focus::Composer => match key.code {
+                KeyCode::Tab if !typing && !ctrl && !alt => {
+                    self.focus = Focus::Browse;
+                    self.doc().start_browsing(true);
+                }
+                _ => return Outcome::Ignored,
+            },
+            _ if ctrl || alt => return Outcome::Ignored,
+            code => return self.browse(code),
+        }
+        Outcome::Handled
+    }
+
+    fn page(&mut self, down: bool) {
+        self.doc().scroll_page(down);
+        if self.focus == Focus::Browse {
+            self.doc().start_browsing(down);
+        }
+    }
+
+    fn browse(&mut self, code: KeyCode) -> Outcome {
+        if let Focus::Find(text) = &self.focus {
+            let mut text = text.clone();
+            match code {
+                KeyCode::Esc => {
+                    self.doc().set_query("");
+                    self.focus = Focus::Browse;
+                    return Outcome::Handled;
+                }
+                KeyCode::Enter if text.is_empty() => {
+                    self.focus = Focus::Browse;
+                    return Outcome::Handled;
+                }
+                KeyCode::Enter => {
+                    self.focus = Focus::Browse;
+                    return Outcome::Handled;
+                }
+                KeyCode::Up => self.doc().step_match(false),
+                KeyCode::Down => self.doc().step_match(true),
+                KeyCode::Backspace => {
+                    text.pop();
+                    self.doc().set_query(&text);
+                }
+                KeyCode::Char(c) => {
+                    text.push(c);
+                    self.doc().set_query(&text);
+                    // Keep to the match it is on while that still matches.
+                    if self.doc().matches().0 == 0 {
+                        self.doc().step_match(false);
+                    }
+                }
+                _ => {}
+            }
+            self.focus = Focus::Find(text);
+            return Outcome::Handled;
+        }
+        match code {
+            KeyCode::Esc if !self.doc().query().is_empty() => self.doc().set_query(""),
+            KeyCode::Esc if self.views.len() > 1 => self.leave_agent(),
+            KeyCode::Esc | KeyCode::Tab | KeyCode::Char('i' | 'q') => self.write_again(),
+            KeyCode::Up | KeyCode::Char('k') => self.doc().step(false),
+            KeyCode::Down | KeyCode::Char('j') => self.doc().step(true),
+            KeyCode::Left | KeyCode::Char('h') => self.doc().set_open(false),
+            KeyCode::Right | KeyCode::Char('l') => self.open(true),
+            KeyCode::Enter | KeyCode::Char(' ') => self.open(false),
+            KeyCode::Char('[') => self.doc().step_turn(false),
+            KeyCode::Char(']') => self.doc().step_turn(true),
+            KeyCode::Home | KeyCode::Char('g') => self.doc().step_to_edge(false),
+            KeyCode::End | KeyCode::Char('G') => self.doc().step_to_edge(true),
+            KeyCode::Char('1') => self.doc().set_detail(Detail::Talk),
+            KeyCode::Char('2') => self.doc().set_detail(Detail::Steps),
+            KeyCode::Char('3') => self.doc().set_detail(Detail::All),
+            KeyCode::Char('/') => self.focus = Focus::Find(String::new()),
+            KeyCode::Char('n') => self.doc().step_match(true),
+            KeyCode::Char('N') => self.doc().step_match(false),
+            KeyCode::Char('r') => self.doc().toggle_raw(),
+            KeyCode::Char('y') => {
+                if let Some(text) = self.doc().copy_text() {
+                    return Outcome::Copied(text);
+                }
+            }
+            _ => {}
+        }
+        Outcome::Handled
+    }
+
+    fn write_again(&mut self) {
+        self.views.truncate(1);
+        self.focus = Focus::Composer;
+        self.doc().set_query("");
+        self.doc().scroll_to_end();
+    }
+
+    /// Open what the cursor is on, or fold it back unless `only_open`.
+    fn open(&mut self, only_open: bool) {
+        if let Some(agent) = self.doc().agent_at_cursor() {
+            self.enter_agent(agent);
+        } else if only_open {
+            self.doc().set_open(true);
+        } else {
+            self.doc().toggle();
+        }
+    }
+
+    fn enter_agent(&mut self, agent: AgentLink) {
+        let detail = self.doc().detail;
+        let view = View::new(self.ui.clone(), detail, &agent.session, Some(agent.name));
+        self.views.push(view);
+        self.focus = Focus::Browse;
+        self.sync();
+        self.doc().start_browsing(true);
+    }
+
+    fn leave_agent(&mut self) {
+        self.views.pop();
+        self.sync();
+    }
+
+    // --- mouse --------------------------------------------------------------
+
+    pub(crate) fn mouse(&mut self, mouse: MouseEvent) -> Outcome {
+        let at = (mouse.row as usize, mouse.column as usize);
+        let inside = at.0 < self.shown.len();
+        match mouse.kind {
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+                self.selection = None;
+                let down = mouse.kind == MouseEventKind::ScrollDown;
+                let rows = if down { WHEEL_ROWS } else { -WHEEL_ROWS };
+                self.doc().scroll_by(rows);
+            }
+            MouseEventKind::Down(MouseButton::Left) => {
+                self.selection = inside.then_some(Selection { from: at, to: at });
+                self.dragged = false;
+            }
+            MouseEventKind::Drag(MouseButton::Left) => {
+                let last = self.shown.len().saturating_sub(1);
+                let Some(selection) = self.selection.as_mut() else {
+                    return Outcome::Ignored;
+                };
+                selection.to = (at.0.min(last), at.1);
+                self.dragged |= selection.to != selection.from;
+            }
+            MouseEventKind::Up(MouseButton::Left) => {
+                let Some(selection) = self.selection else {
+                    return Outcome::Ignored;
+                };
+                if self.dragged {
+                    return Outcome::Copied(self.selected(selection));
+                }
+                self.selection = None;
+                self.click(at.0);
+            }
+            _ => return Outcome::Ignored,
+        }
+        Outcome::Handled
+    }
+
+    fn click(&mut self, row: usize) {
+        let Some(id) = self.shown.get(row).and_then(|r| r.item) else {
+            return;
+        };
+        self.doc().point_at(id);
+        self.open(false);
+    }
+
+    fn selected(&self, selection: Selection) -> String {
+        let rows = self.shown.iter().enumerate().filter_map(|(n, row)| {
+            let (left, right) = selection.columns(n)?;
+            let text = doc::plain(&row.text);
+            Some(cells(&text, left, right).trim_end().to_string())
+        });
+        rows.collect::<Vec<_>>().join("\n")
+    }
+}
+
+fn cells(text: &str, left: usize, right: usize) -> String {
+    let mut at = 0;
+    let within = |c: &char| {
+        let here = at;
+        at += unicode_width::UnicodeWidthChar::width(*c).unwrap_or(0);
+        (left..right).contains(&here)
+    };
+    text.chars().filter(within).collect()
+}
+
+/// A row with the columns from `left` to `right` reversed. The row loses its
+/// colors while selected, since they can start and end anywhere inside.
+fn highlight(row: &str, left: usize, right: usize) -> String {
+    let text = doc::plain(row);
+    let before = cells(&text, 0, left);
+    let inside = cells(&text, left, right);
+    let after = cells(&text, right, usize::MAX);
+    format!("{before}\x1b[7m{inside}\x1b[27m{after}")
+}
+
+/// Put `text` on the clipboard, the system's own or, over SSH, the one at the
+/// other end, which only the terminal can reach.
+pub(crate) fn copy(text: &str) {
+    use base64::Engine;
+    let remote = std::env::var_os("SSH_CONNECTION").is_some();
+    let copied = !remote
+        && arboard::Clipboard::new().is_ok_and(|mut c| c.set_text(text.to_string()).is_ok());
+    if !copied {
+        let encoded = base64::engine::general_purpose::STANDARD.encode(text);
+        let mut out = std::io::stdout();
+        let _ = write!(out, "\x1b]52;c;{encoded}\x07");
+        let _ = out.flush();
+    }
+}
+
+#[cfg(test)]
+#[path = "screen_tests.rs"]
+mod tests;

@@ -355,10 +355,21 @@ const KEY_HELP: &[(&str, &str)] = &[
         "Esc",
         "cancel the running turn · Esc Esc at idle: rewind picker",
     ),
-    ("Ctrl+O", "expand the last tool result in full"),
+    (
+        "Ctrl+O",
+        "show more or less: the conversation, its steps, everything",
+    ),
+    (
+        "Tab",
+        "with nothing typed: walk the conversation · Enter opens · / finds · Esc back",
+    ),
+    (
+        "PgUp PgDn",
+        "scroll, as the wheel does · End returns to the newest",
+    ),
     ("Ctrl+G", "edit the draft in $EDITOR"),
     ("@path", "complete a workspace path to mention it"),
-    ("Tab", "complete a /command or its argument"),
+    ("/… Tab", "complete a /command or its argument"),
     (
         "/resume",
         "pick up an earlier trail · /fork copies · /rewind goes back",

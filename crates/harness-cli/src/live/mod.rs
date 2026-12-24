@@ -54,6 +54,7 @@ mod events;
 mod keys;
 mod layout;
 mod lease;
+mod owned;
 mod paint;
 mod pinned;
 mod region;
@@ -72,7 +73,9 @@ mod vt_tests;
 pub(crate) use card::summarize_result;
 pub(crate) use turn::{read_idle, run_prompt, tool_target, Idle};
 
+use std::cell::RefCell;
 use std::io::Write;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -301,6 +304,11 @@ struct Live {
     /// Ctrl-C's "again leaves · d labels" options. Cleared on any other key so
     /// it never lingers past the moment it applies to.
     notice: Option<String>,
+    /// The conversation's own window, when the harness has the whole screen.
+    screen: Option<Rc<RefCell<crate::screen::Screen>>>,
+    /// The rows on screen as last drawn, when it does.
+    drawn: Vec<String>,
+    drawn_at: Option<std::time::Instant>,
 }
 
 impl Live {
@@ -310,12 +318,24 @@ impl Live {
     /// output instead of re-opening a void under it.
     fn new(ui: Ui, cols: u16, rows: u16) -> Self {
         let mut live = Self::with_sink(ui, cols, rows, Sink::stdout());
+        if let Some(screen) = crate::screen::current() {
+            live.use_screen(screen);
+            return live;
+        }
         if CONVERSATION_STARTED.load(Ordering::Relaxed) {
             if let Some(row) = live.out.probe_cursor_row() {
                 live.follow_from(row);
             }
         }
         live
+    }
+
+    /// Draw on the harness's own screen. The scroll region and everything
+    /// written into it stay silent from here on.
+    fn use_screen(&mut self, screen: Rc<RefCell<crate::screen::Screen>>) {
+        screen.borrow_mut().set_ui(&self.ui);
+        self.region.set_muted(true);
+        self.screen = Some(screen);
     }
 
     /// Mark the conversation as begun: every layout from here on follows it
@@ -374,6 +394,9 @@ impl Live {
             results: std::collections::VecDeque::new(),
             last_write: events::LastWrite::Blank,
             notice: None,
+            screen: None,
+            drawn: Vec::new(),
+            drawn_at: None,
         }
     }
 
@@ -403,6 +426,9 @@ impl Live {
     /// what it wrote and put the tail back — the one place the lift → write →
     /// grow → redraw order lives.
     pub(super) fn with_tail_lifted(&mut self, write: impl FnOnce(&mut Self)) {
+        if self.owns_screen() {
+            return;
+        }
         let synced = !self.suspended() && self.region.has_tail() && !self.in_frame;
         if synced {
             let _ = write!(self.out, "{}", crate::ansi::SYNC_BEGIN);
@@ -793,6 +819,9 @@ impl Live {
         if key.kind != KeyEventKind::Press {
             return KeyAction::None;
         }
+        if let Some(action) = self.screen_key(key) {
+            return action;
+        }
         // Fleet lane switching (↑/↓ from an empty box, Esc while watching,
         // alt+digits) outranks composing — but only while a fleet is actually
         // on screen.
@@ -1073,6 +1102,14 @@ impl Live {
         self.set_title(TitleState::Waiting);
         self.bell();
         self.region.set_muted(true);
+        if self.owns_screen() {
+            // Scroll to the end, so the picker sits under the newest message.
+            if let Some(screen) = &self.screen {
+                screen.borrow_mut().show_end();
+            }
+            self.render();
+            let _ = write!(self.out, "{}", crate::screen::MOUSE_OFF);
+        }
         self.suspension = Some(ScreenSuspension::begin(
             self.out.clone(),
             paused,
@@ -1090,6 +1127,14 @@ impl Live {
             return;
         };
         let out = self.out.clone();
+        if self.owns_screen() {
+            lease.reclaim(|| None);
+            let _ = write!(self.out, "{}", crate::screen::MOUSE_ON);
+            self.refresh_title();
+            self.begin_thinking();
+            self.render_forcing_region();
+            return;
+        }
         let row = lease.reclaim(|| out.probe_cursor_row());
         self.region.set_muted(false);
         self.refresh_title();

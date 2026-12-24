@@ -909,6 +909,7 @@ dependencies = [
  "harness-update",
  "image",
  "png 0.17.16",
+ "rustix 1.1.4",
  "rustyline",
  "serde_json",
  "syntect",

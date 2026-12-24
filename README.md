@@ -447,11 +447,28 @@ collapses to a `[Paste #1, +240 lines]` chip that expands on send. Type `@`
 and a few letters to complete a workspace path (`look at @src/ma` → `@src/main.rs`),
 and `/help` lists every key.
 
-While a shell command runs, its last few lines of output stream in a card
+The whole conversation stays in reach, at three levels of detail. **Ctrl+O**
+moves between them:
+
+- **conversation** is what you said and what the agent answered.
+- **steps** adds one line for each thought, tool call, and agent on the way.
+- **everything** opens them all.
+
+Scroll with the wheel or **PgUp**/**PgDn**, even while a reply is streaming:
+what you are reading stays where it is. **Tab** on an empty composer moves the
+keys into the conversation. From there **↑**/**↓** walk it, **Enter** opens or
+folds the item you are on (an agent opens as a whole conversation of its own),
+**[** and **]** jump between your messages, **/** finds text even inside
+folded steps, **r** shows the stored JSON, **y** copies, and **Esc** goes back
+to writing. Clicking folds too, and dragging copies. When you leave, the
+conversation is printed into your terminal at the level it was showing.
+
+`--inline` (or `OXEN_HARNESS_INLINE=1`) prints the conversation straight into
+the terminal's scrollback, where Ctrl+O opens the last tool result.
+
+While a shell command runs, its last few lines of output stream
 under the conversation, so a build or a test run is visibly working instead
-of hiding behind a spinner. When it ends the card seals into one line —
-`└─ exit_code: 0 (+42 lines · ctrl+o expands)` — and **Ctrl+O** prints the
-full result. The meter above the prompt shows the git branch, the permission
+of hiding behind a spinner. The meter above the prompt shows the git branch, the permission
 mode, an elapsed timer while a turn runs, and the context fill; the terminal
 title reads `🐂 ⠋ project` while working and `🐂 ! project` when a question
 is waiting for you, and the bell rings when a turn ends.
