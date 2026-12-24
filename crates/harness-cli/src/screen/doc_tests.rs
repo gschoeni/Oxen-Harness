@@ -134,6 +134,18 @@ fn a_fold_lasts_until_the_level_changes() {
 }
 
 #[test]
+fn what_was_said_never_folds() {
+    let mut doc = doc(Detail::Steps, 40);
+    doc.step_to_edge(true);
+    doc.toggle();
+    assert!(!has(&mut doc, "▸ said"), "{:?}", text(&mut doc));
+    doc.step(false);
+    doc.toggle();
+    assert!(!has(&mut doc, "▸ you"), "{:?}", text(&mut doc));
+    assert!(has(&mut doc, "Any time."));
+}
+
+#[test]
 fn opening_an_answer_shows_the_steps_behind_it() {
     let mut doc = doc(Detail::Talk, 40);
     doc.step_to_edge(false);

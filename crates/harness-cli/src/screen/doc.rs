@@ -112,10 +112,15 @@ struct Item {
 }
 
 impl Item {
-    /// Whether it is part of the conversation itself, shown in full unless
-    /// folded by hand.
+    /// Whether it is part of the conversation itself.
     fn is_talk(&self) -> bool {
         matches!(self.body, Body::User(_) | Body::Say(_) | Body::Note(_))
+    }
+
+    /// What you or the model said never folds, because folding it hides the
+    /// conversation itself. An agent opens into its own conversation instead.
+    fn can_fold(&self) -> bool {
+        !matches!(self.body, Body::User(_) | Body::Say(_) | Body::Agent(_))
     }
 }
 
@@ -584,7 +589,7 @@ impl Doc {
         }
         let open = fold == Fold::Open;
         match &item.body {
-            Body::User(text) if open => {
+            Body::User(text) => {
                 let lines = wrap_plain(text, width - 4);
                 let first = format!("  {} ", ui.accent("❯"));
                 // Bold makes a question easy to find and a pasted page hard to read.
@@ -594,13 +599,11 @@ impl Doc {
                     false => ui.cream(l),
                 })
             }
-            Body::User(text) => vec![self.header("▸", "you", text, "", width)],
-            Body::Say(text) if open => {
+            Body::Say(text) => {
                 let mark = if hides { ui.accent("▸") } else { " ".into() };
                 let rows = markdown_rows(ui, text, width - 4);
                 prefixed(rows, &format!("  {mark} "), "    ", str::to_string)
             }
-            Body::Say(text) => vec![self.header("▸", "said", text, "", width)],
             Body::Thought(text) => {
                 let size = amount(text);
                 if !open {
@@ -1091,7 +1094,7 @@ impl Doc {
             self.opened_turns.insert(item.turn);
         } else if !open && item.answer && self.opened_turns.contains(&item.turn) {
             self.opened_turns.remove(&item.turn);
-        } else if !matches!(item.body, Body::Agent(_)) {
+        } else if item.can_fold() {
             let fold = if open { Fold::Open } else { Fold::Closed };
             self.folds.insert(item.id, fold);
         }
