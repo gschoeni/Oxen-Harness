@@ -173,6 +173,31 @@ fn new_messages_move_the_window_only_when_it_is_at_the_end() {
 }
 
 #[test]
+fn a_reply_taller_than_the_window_can_be_scrolled_while_it_is_written() {
+    let mut doc = Doc::new(Ui::plain(), Detail::All);
+    doc.resize(60, 6);
+    doc.reload(long_conversation(3));
+    let thought = |rows: usize| {
+        (0..rows)
+            .map(|n| format!("thinking {n}"))
+            .collect::<Vec<_>>()
+    };
+    doc.set_live(thought(20));
+    doc.scroll_by(-3);
+    assert!(!doc.following());
+    let read = text(&mut doc);
+    doc.set_live(thought(40));
+    assert_eq!(text(&mut doc), read);
+
+    let stored_thought =
+        json!({"role": "assistant", "content": "", "reasoning_content": thought(40).join("\n")});
+    doc.append(stored(6, stored_thought));
+    doc.set_live(Vec::new());
+    assert!(!doc.following());
+    assert!(has(&mut doc, "thinking 12"), "{:?}", text(&mut doc));
+}
+
+#[test]
 fn the_reading_position_survives_a_resize_and_folds_above_it() {
     let mut doc = Doc::new(Ui::plain(), Detail::Steps);
     doc.resize(60, 6);

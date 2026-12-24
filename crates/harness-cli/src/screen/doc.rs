@@ -135,6 +135,11 @@ enum Scroll {
     /// `row` rows into an item, wherever that item ends up. Anchoring to the
     /// item keeps the reading position still while things fold above it.
     At { id: ItemId, row: usize },
+    /// `row` rows below the item `after`, in the reply still being written.
+    /// That reply has no item to anchor to until it is stored.
+    /// It only grows at its end, which makes a count from where it starts
+    /// hold the reader still while it is written.
+    Live { after: Option<ItemId>, row: usize },
 }
 
 /// One row of the window.
@@ -163,6 +168,23 @@ struct Block {
 impl Block {
     fn height(&self) -> usize {
         self.rows.len() + usize::from(self.spaced)
+    }
+}
+
+fn anchor_at(blocks: &[Block], top: usize) -> Scroll {
+    let mut at = 0;
+    for block in blocks {
+        if top < at + block.height() {
+            return Scroll::At {
+                id: block.id,
+                row: top - at,
+            };
+        }
+        at += block.height();
+    }
+    Scroll::Live {
+        after: blocks.last().map(|b| b.id),
+        row: top - at,
     }
 }
 
@@ -765,24 +787,37 @@ impl Doc {
     fn top_of(&mut self, blocks: &[Block]) -> (usize, usize) {
         let total = blocks.iter().map(Block::height).sum::<usize>() + self.live.len();
         let furthest = total.saturating_sub(self.height);
-        let Scroll::At { id, row } = self.scroll else {
-            return (furthest, total);
-        };
-        // The item may have folded away: its nearest earlier neighbour stands in.
-        let mut at = 0;
-        let mut top = 0;
-        for block in blocks {
-            if block.id > id {
-                break;
+        let top = match self.scroll {
+            Scroll::Tail => return (furthest, total),
+            Scroll::At { id, row } => {
+                // The item may have folded away, and then its nearest earlier
+                // neighbour stands in.
+                let mut at = 0;
+                let mut top = 0;
+                for block in blocks {
+                    if block.id > id {
+                        break;
+                    }
+                    top = at
+                        + if block.id == id {
+                            row.min(block.height() - 1)
+                        } else {
+                            0
+                        };
+                    at += block.height();
+                }
+                top
             }
-            top = at
-                + if block.id == id {
-                    row.min(block.height() - 1)
-                } else {
-                    0
-                };
-            at += block.height();
-        }
+            Scroll::Live { after, row } => {
+                let start: usize = blocks
+                    .iter()
+                    .take_while(|b| after.is_some_and(|after| b.id <= after))
+                    .map(Block::height)
+                    .sum();
+                self.scroll = anchor_at(blocks, start + row);
+                start + row
+            }
+        };
         if top >= furthest {
             self.scroll = Scroll::Tail;
             return (furthest, total);
@@ -890,17 +925,7 @@ impl Doc {
             self.scroll = Scroll::Tail;
             return;
         }
-        let mut at = 0;
-        for block in blocks {
-            if top < at + block.height() {
-                self.scroll = Scroll::At {
-                    id: block.id,
-                    row: top - at,
-                };
-                return;
-            }
-            at += block.height();
-        }
+        self.scroll = anchor_at(blocks, top);
     }
 
     pub(crate) fn scroll_by(&mut self, rows: isize) {
