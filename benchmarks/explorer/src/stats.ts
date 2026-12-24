@@ -371,6 +371,7 @@ export function suiteResults(report: HarborReport | undefined, suite: Suite) {
     .map((task, index) => {
       const trials = items.filter((r) => r.task === task.task)
       const passes = trials.filter((r) => r.score).length
+      const interrupted = trials.filter((r) => snapshot.traces[r.key].interrupted).length
       const status = batch?.excluded.includes(task.task)
         ? 'Excluded'
         : batch?.pending.includes(task.task)
@@ -384,7 +385,7 @@ export function suiteResults(report: HarborReport | undefined, suite: Suite) {
                 : passes === trials.length
                   ? 'Passed'
                   : 'Mixed'
-      return { ...task, index, trials, passes, status }
+      return { ...task, index, trials, passes, status, interrupted }
     })
     .filter((t) => inSuite(suite, t))
   const scored = tasks.filter((t) => t.trials.length)
@@ -411,6 +412,7 @@ export function suiteResults(report: HarborReport | undefined, suite: Suite) {
     tasks,
     table,
     graded: scored.length,
+    output: scored.length ? macro((t) => mean(t.trials.map((r) => r.output))) : undefined,
     passes: items.filter((r) => r.score).length,
     count: items.length,
   }

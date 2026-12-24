@@ -232,13 +232,18 @@ test('suite results compare only graded tasks and never change pilot rankings', 
     },
     summary: { scored: 1, passes: 0, ungraded: 1 },
     rows: [['abs-stepped-slices__abc', 'deep-swe/abs-stepped-slices', 0, 90, 20, 12]],
-    traces: { 'abs-stepped-slices__abc': { rounds: 2, checks: [], steps: [], interrupted: false } },
+    traces: { 'abs-stepped-slices__abc': { rounds: 2, checks: [], steps: [], interrupted: true } },
   }
   try {
     installReports([report])
     const view = suiteResults(report, 'all')
     expect(view.tasks).toHaveLength(195)
     expect(view.graded).toBe(1)
+    expect(view.tasks.find((r) => r.task === t.task)).toMatchObject({
+      status: 'Failed',
+      interrupted: 1,
+    })
+    expect(view.output).toBe(12)
     expect(view.table).toHaveLength(26)
     expect(view.table.find((r) => r.id === report.id)).toMatchObject({ score: 0, count: 1 })
     expect(view.table.find((r) => r.id === 'crush')?.score).toBe(

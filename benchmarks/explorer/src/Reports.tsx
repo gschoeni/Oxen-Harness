@@ -84,8 +84,8 @@ export function ReportHistory({
   return (
     <>
       <p className="muted">
-        Completed evaluations appear here automatically. Only matched runs covering all six tasks
-        update the leaderboard.
+        Suite evaluations open in Results as grades arrive. Only matched runs covering all six pilot
+        tasks update the pilot leaderboard.
       </p>
       {reports.map((r) => {
         if (r.kind === 'harbor' && r.batch)

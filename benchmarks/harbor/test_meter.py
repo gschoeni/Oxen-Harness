@@ -66,3 +66,13 @@ class MeterTests(unittest.TestCase):
         self.assertEqual(charge(429, None), 0)
         self.assertEqual(charge(502, None), 1)
         self.assertEqual(charge(200, None), 1)
+
+    def test_rejected_credential_blocks_future_requests_and_new_jobs(self):
+        for code in [401, 402, 403]:
+            with TemporaryDirectory() as tmp:
+                ledger = Ledger(Path(tmp) / "meter.jsonl", 8)
+                self.assertTrue(ledger.reserve("a"))
+                ledger.finish("a", code, 0)
+                self.assertIn(str(code), ledger.stop_reason)
+                self.assertFalse(ledger.reserve("b"))
+                self.assertEqual(ledger.spent, 0)

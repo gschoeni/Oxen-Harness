@@ -28,7 +28,7 @@ and no dialog is open.
 - **Task results** shows the grade and attempt count. Filter by status or
   suite. Open a graded task to inspect the conversation, tool calls, verifier
   and JSON. Full messages require the local recording. **Export** downloads
-  a CSV for the selected suite.
+  a CSV for the selected suite, including interruption counts.
 - **Compare harnesses** recomputes every peer on tasks with an Oxen grade.
   Peers have three attempts per task. During a run, Oxen may have fewer.
   The comparison is provisional and local.
@@ -156,6 +156,9 @@ before a new experiment if prices have changed.
 After an interruption, activate the same virtual environment, restore the
 same binary, key, paths, budget and batch ID, then repeat the **run command
 only**. Existing job directories are skipped, including failed grades.
+The runner checks the binary SHA-256, source revisions, model, task list and
+attempt count on resume. Keep the private `<batch>.config.json` with the ledger.
+Provider authentication or credit errors stop new work.
 A second controller cannot hold the same batch lock. Never reset the
 ledger to resume. Only one controller should write a given report.
 

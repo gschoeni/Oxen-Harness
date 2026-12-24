@@ -274,6 +274,7 @@ test('explore the built app without a network connection', async (t) => {
   batch.rows = [['abs-stepped-slices__demo', 'deep-swe/abs-stepped-slices', 0, 12, 3, 5]]
   batch.summary = { scored: 1, passes: 0, ungraded: 1 }
   batch.traces = { 'abs-stepped-slices__demo': Object.values(batch.traces)[0] }
+  batch.traces['abs-stepped-slices__demo'].interrupted = true
   batch.comparable = false
   batch.batch = {
     attempts: 1,
@@ -283,7 +284,15 @@ test('explore the built app without a network connection', async (t) => {
   }
   await writeFile(join(process.env.OXEN_BENCH_DIR, batch.id + '.json'), JSON.stringify(batch))
   await page.evaluate(() => window.dispatchEvent(new Event('focus')))
-  await page.getByText('1 of 195 tasks graded').waitFor()
+  await page.getByText('1 of 194 eligible tasks graded').waitFor()
+  await page
+    .locator('.suite-item')
+    .getByText(/1 interrupted/)
+    .waitFor()
+  const csv = decodeURIComponent(
+    await page.getByRole('link', { name: 'Export results CSV' }).getAttribute('href'),
+  )
+  assert.match(csv, /deep-swe,abs-stepped-slices,Failed,1,0,1,/)
   await button('Compare harnesses').click()
   assert.equal(await page.locator('.comparison-line').count(), 26)
   await button('Task results').click()

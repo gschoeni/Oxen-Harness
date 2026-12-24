@@ -1,9 +1,17 @@
 import { useState } from 'react'
-import { CheckCircle2, ArrowUpRight, ChevronRight, ListChecks, Layers3, Coins } from 'lucide-react'
+import {
+  CheckCircle2,
+  ArrowUpRight,
+  ChevronRight,
+  ListChecks,
+  TextCursorInput,
+  Coins,
+} from 'lucide-react'
 import { Segments, SearchBox } from './Explore'
 import { Pick, Avatar } from './ui'
 import {
   name,
+  compact,
   usd,
   percent,
   suites,
@@ -24,7 +32,7 @@ function taskName(id: string) {
 
 export function resultCsv(view: View) {
   return [
-    'suite,task,status,graded,passed,reference_usd',
+    'suite,task,status,graded,passed,interrupted,total_reference_usd',
     ...view.tasks.map((t) =>
       [
         t.suite,
@@ -32,6 +40,7 @@ export function resultCsv(view: View) {
         t.status,
         t.trials.length,
         t.passes,
+        t.interrupted,
         t.trials.length ? t.trials.reduce((n, r) => n + r.cost, 0).toFixed(8) : '',
       ].join(','),
     ),
@@ -79,7 +88,7 @@ export function Results({
       <section className="card suite-progress">
         <div className="split wrap">
           <h2>
-            {graded} of {tasks.length} tasks graded
+            {graded} of {tasks.length - excluded} eligible tasks graded
           </h2>
           <span className="muted">Updated {runDate(report.at)}</span>
         </div>
@@ -119,16 +128,16 @@ export function Results({
         <div>
           <span>
             <Coins />
-            Cost per trial
+            Reference cost / trial
           </span>
           <strong>{oxen ? usd(oxen.cost) : '—'}</strong>
         </div>
         <div>
           <span>
-            <Layers3 />
-            Matched tasks
+            <TextCursorInput />
+            Output tokens / trial
           </span>
-          <strong>{graded}</strong>
+          <strong>{view.output === undefined ? '—' : compact(Math.round(view.output))}</strong>
         </div>
       </section>
       <div className="toolbar suite-tools">
@@ -191,6 +200,7 @@ export function Results({
                     <b>{taskName(t.task)}</b>
                     <small>
                       {suites[t.suite]} · {t.tag}
+                      {t.interrupted > 0 && <span> · {t.interrupted} interrupted</span>}
                     </small>
                   </span>
                   {t.trials.length > 0 && (

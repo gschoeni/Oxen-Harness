@@ -36,6 +36,8 @@ def estimate(usage):
     prompt = usage.get("prompt_tokens")
     output = usage.get("completion_tokens")
     details = usage.get("prompt_tokens_details") or {}
+    if not isinstance(details, dict):
+        return RESERVE
     cached = details.get("cached_tokens", usage.get("prompt_cache_hit_tokens", 0))
     if (
         not all(type(t) is int and t >= 0 for t in (prompt, output, cached))
@@ -67,7 +69,7 @@ class Ledger:
             if path.exists()
             else 0
         )
-        self.exhausted = threading.Event()
+        self.stop_reason = None
 
     def _record(self, label, code, amount):
         with self.path.open("a") as f:
@@ -76,8 +78,10 @@ class Ledger:
 
     def reserve(self, label):
         with self.lock:
+            if self.stop_reason:
+                return False
             if self.spent + RESERVE > self.limit:
-                self.exhausted.set()
+                self.stop_reason = "Stopped at the spending limit."
                 return False
             self._record(label, "reserved", RESERVE)
             return True
@@ -85,6 +89,8 @@ class Ledger:
     def finish(self, label, status, amount):
         with self.lock:
             self._record(label, status, amount - RESERVE)
+            if status in {401, 402, 403}:
+                self.stop_reason = f"Oxen.ai rejected a request (HTTP {status}). Check credentials and credits."
 
 
 @contextmanager

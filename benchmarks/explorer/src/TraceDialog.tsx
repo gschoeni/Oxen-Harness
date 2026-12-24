@@ -93,7 +93,8 @@ function useRecording(run: Run) {
 }
 
 function Verdict({ run }: { run: Run }) {
-  const [added, addedTotal, existing, existingTotal] = snapshot.traces[run.key].checks
+  const { checks, interrupted } = snapshot.traces[run.key]
+  const [added, addedTotal, existing, existingTotal] = checks
   const Icon = run.score ? CircleCheck : CircleAlert
   return (
     <section className="verdict">
@@ -101,6 +102,7 @@ function Verdict({ run }: { run: Run }) {
         <Icon size={16} className={run.score ? 'positive' : 'negative'} />
         Verifier
       </strong>
+      {interrupted && <p>The agent was interrupted. The verifier still returned a grade.</p>}
       {added !== null && (
         <p>
           {added}/{addedTotal} new checks and {existing}/{existingTotal} existing checks passed.

@@ -15,6 +15,11 @@ from statistics import mean
 from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT.parent))
+try:
+    from explorer.snapshot import trace_summary
+finally:
+    sys.path.pop(0)
 
 
 class Trial(NamedTuple):
@@ -101,12 +106,6 @@ def read_csv(path):
 
 def update_bench(jobs):
     """One idempotent, portable report per set of trials, independent of input order."""
-    sys.path.insert(0, str(ROOT.parent))
-    try:
-        from explorer.snapshot import trace_summary
-    finally:
-        sys.path.pop(0)
-
     known = {r.task for r in read_csv(ROOT / "pilot.csv")}
     rows, traces = [], {}
     finished = []

@@ -159,3 +159,31 @@ class SuiteTests(unittest.TestCase):
                 env.get("DOCKER_DEFAULT_PLATFORM"),
                 None if host == "127.0.0.1" else "linux/amd64",
             )
+
+    def test_refresh_reuses_summaries_until_recording_changes(self):
+        self.finish(reward=1)
+        trial = self.jobs / "samplea1_abs-stepped-slices/abs-stepped-slices__trial1"
+        recording = trial / "agent/trajectory.json"
+        recording.parent.mkdir()
+        recording.write_text('{"steps": []}')
+        with patch("suite.trace_summary", wraps=suite.trace_summary) as summarize:
+            suite.publish(self.jobs, "sample", 3)
+            suite.publish(self.jobs, "sample", 3)
+            self.assertEqual(summarize.call_count, 1)
+            recording.write_text('{"steps":[{"source":"agent"}]}')
+            report = suite.publish(self.jobs, "sample", 3)
+            self.assertEqual(summarize.call_count, 2)
+            self.assertEqual(report["traces"][trial.name]["rounds"], 1)
+
+    def test_resume_rejects_reset_ledger_or_different_binary(self):
+        exe = self.jobs / "oxen-harness"
+        exe.write_bytes(b"build one")
+        suite.check_batch(self.jobs, "sample", exe, 3)
+        self.finish()
+        with self.assertRaisesRegex(ValueError, "ledger"):
+            suite.check_batch(self.jobs, "sample", exe, 3)
+        (self.jobs / "sample.jsonl").write_text('{"charge":0.03}\n')
+        suite.check_batch(self.jobs, "sample", exe, 3)
+        exe.write_bytes(b"build two")
+        with self.assertRaisesRegex(ValueError, "different"):
+            suite.check_batch(self.jobs, "sample", exe, 3)

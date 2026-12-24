@@ -12,12 +12,13 @@ import time
 import tomllib
 from concurrent import futures
 from datetime import datetime
-from functools import cache
+from functools import cache, lru_cache
 from pathlib import Path
 from urllib.parse import quote
 from urllib.request import urlopen
 
 import report
+from report import trace_summary
 
 ROOT = report.ROOT
 EXPLORER = ROOT.parent / "explorer"
@@ -58,11 +59,15 @@ def eligible():
     return {t: s for t, s in catalog().items() if t not in EXCLUDED}
 
 
-def job_name(batch, attempt, task):
+def validate_batch(batch):
     if not re.fullmatch("[a-z0-9-]{1,32}", batch):
         raise ValueError(
             "Choose a batch ID of up to 32 lowercase letters, digits or hyphens"
         )
+
+
+def job_name(batch, attempt, task):
+    validate_batch(batch)
     return f"{batch}a{attempt}_{task}"
 
 
@@ -78,6 +83,18 @@ def completed(job, task, suite):
     if result.get("n_total_trials") != 1 or len(paths) != 1:
         return False
     path = paths[0]
+    recording = path.parent / "agent/trajectory.json"
+    stamp = (
+        path.stat().st_mtime_ns,
+        recording.stat().st_mtime_ns if recording.is_file() else None,
+    )
+    return graded_trial(path, task, suite, stamp)
+
+
+# Hundreds of recordings can exceed a gigabyte. Retain only the redacted
+# summaries across refreshes, invalidating them if a file is replaced.
+@lru_cache(maxsize=600)
+def graded_trial(path, task, suite, stamp):
     trial = json.loads(path.read_text())
     agent = trial.get("agent_info") or {}
     metadata = (trial.get("agent_result") or {}).get("metadata") or {}
@@ -95,15 +112,14 @@ def completed(job, task, suite):
     row = report.from_result("oxen", trial)
     if row.task != f"{suite}/{task}" or row.reward is None or row.usd() is None:
         return False
-    return row, path, trial
+    return (
+        row,
+        datetime.fromisoformat(trial["finished_at"]).timestamp(),
+        trace_summary(trial, path.parent),
+    )
 
 
 def publish(jobs, batch, attempts):
-    sys.path.insert(0, str(ROOT.parent))
-    try:
-        from explorer.snapshot import trace_summary
-    finally:
-        sys.path.pop(0)
     pending, ungraded, rows, traces, times = [], [], [], {}, []
     for task, suite in eligible().items():
         for attempt in range(1, attempts + 1):
@@ -117,11 +133,11 @@ def publish(jobs, batch, attempts):
             elif data is False:
                 ungraded.append(task)
             else:
-                row, path, trial = data
+                row, finished, trace = data
                 if row.trial in traces:
                     raise ValueError(f"Duplicate Harbor trial: {row.trial}")
-                times.append(datetime.fromisoformat(trial["finished_at"]).timestamp())
-                traces[row.trial] = trace_summary(trial, path.parent)
+                times.append(finished)
+                traces[row.trial] = trace
                 rows.append(list(row[1:]))
     if not times:
         raise ValueError(f"No matching jobs for {batch} in {jobs}")
@@ -306,11 +322,38 @@ def run_one(args, attempt, task, port, token):
     return True
 
 
+def check_batch(jobs, batch, binary, attempts):
+    # The version string can be identical across different coding profiles.
+    with binary.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    config = {
+        "binary_sha256": digest,
+        "model": MODEL,
+        "attempts": attempts,
+        "sources": {s: rev for s, (_, rev) in SOURCES.items()},
+        "tasks": sorted(eligible()),
+    }
+    path = jobs / (batch + ".config.json")
+    if path.exists() and json.loads(path.read_text()) != config:
+        raise ValueError(
+            "A different build or task plan is recorded for this batch. Use the original configuration to resume."
+        )
+    if not (jobs / (batch + ".jsonl")).is_file() and any(
+        d.is_dir() for d in jobs.glob(batch + "a[123]_*")
+    ):
+        raise ValueError(
+            "Missing budget ledger for existing jobs. Restore the original .jsonl before resuming."
+        )
+    if not path.exists():
+        path.write_text(json.dumps(config, sort_keys=True) + "\n")
+
+
 def execute(args):
     import fcntl
 
     from meter import Ledger, serve
 
+    validate_batch(args.batch)
     jobs = args.jobs
     if (
         not os.environ.get("OXEN_API_KEY")
@@ -319,13 +362,16 @@ def execute(args):
         raise ValueError(
             "Set OXEN_API_KEY and OXEN_HARBOR_BINARY as described in the benchmark README"
         )
-    queue = planned(jobs, args.batch, args.attempts)
-    for _, task in queue:
-        if not (args.tasks / task / "task.toml").is_file():
-            raise ValueError(f"Prepare the task directory first. Missing {task}")
     jobs.mkdir(parents=True, exist_ok=True)
     with (jobs / (args.batch + ".lock")).open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        check_batch(
+            jobs, args.batch, Path(os.environ["OXEN_HARBOR_BINARY"]), args.attempts
+        )
+        queue = planned(jobs, args.batch, args.attempts)
+        for _, task in queue:
+            if not (args.tasks / task / "task.toml").is_file():
+                raise ValueError(f"Prepare the task directory first. Missing {task}")
         ledger = Ledger(jobs / (args.batch + ".jsonl"), args.budget_usd)
         with (
             serve(ledger) as (port, token),
@@ -334,11 +380,7 @@ def execute(args):
             pending = set()
             failed = False
             while pending or queue:
-                while (
-                    queue
-                    and len(pending) < args.workers
-                    and not ledger.exhausted.is_set()
-                ):
+                while queue and len(pending) < args.workers and not ledger.stop_reason:
                     if shutil.disk_usage(jobs).free < 16 * 1024**3:
                         raise RuntimeError(
                             "Less than 16 GiB free. Resume after making space."
@@ -352,7 +394,7 @@ def execute(args):
                 )
                 for work in done:
                     failed |= not work.result()
-                if any(jobs.glob(args.batch + "a*_*" + "/result.json")):
+                if any(d.is_dir() for d in jobs.glob(args.batch + "a[123]_*")):
                     data = publish(jobs, args.batch, args.attempts)
                     if done:
                         print(
@@ -360,9 +402,9 @@ def execute(args):
                             f"Estimated USD including reservations {ledger.spent:.3f}",
                             flush=True,
                         )
-            if ledger.exhausted.is_set():
+            if ledger.stop_reason:
                 raise RuntimeError(
-                    "Stopped at the spending limit. Existing jobs and grades were retained."
+                    f"{ledger.stop_reason} Existing jobs and grades were retained."
                 )
             if failed:
                 raise RuntimeError(
