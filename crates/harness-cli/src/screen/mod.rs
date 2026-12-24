@@ -114,6 +114,10 @@ impl TakesInterrupts {
     }
 }
 
+pub(crate) fn interrupts_taken() -> bool {
+    INTERRUPTS_TAKEN.load(Ordering::Relaxed)
+}
+
 impl Drop for TakesInterrupts {
     fn drop(&mut self) {
         INTERRUPTS_TAKEN.store(false, Ordering::Relaxed);
@@ -137,7 +141,7 @@ fn leave_when_killed() {
         tokio::spawn(async move {
             loop {
                 killed.recv().await;
-                if code != 130 || !INTERRUPTS_TAKEN.load(Ordering::Relaxed) {
+                if code != 130 || !interrupts_taken() {
                     break;
                 }
             }

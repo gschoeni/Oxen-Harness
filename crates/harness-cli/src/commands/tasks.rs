@@ -113,6 +113,7 @@ const WATCH_POLL: std::time::Duration = std::time::Duration::from_millis(400);
 /// ends or Ctrl-C detaches. Detaching only stops the following: the task
 /// keeps running, and its result still reaches the agent.
 async fn watch(registry: &harness_tools::tasks::BackgroundTasks, task: &TaskSummary, ui: &Ui) {
+    let _interrupts = crate::screen::TakesInterrupts::new();
     println!(
         "  {} {}",
         ui.brown(&format!("👁 following task {}:", task.id)),
@@ -152,5 +153,30 @@ async fn watch(registry: &harness_tools::tasks::BackgroundTasks, task: &TaskSumm
             }
             () = tokio::time::sleep(WATCH_POLL) => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn ctrl_c_belongs_to_a_watch_until_it_ends() {
+        let dir = tempfile::tempdir().unwrap();
+        let tasks = harness_tools::tasks::BackgroundTasks::new(dir.path().join("tasks"));
+        let id = tasks
+            .spawn("sleep 30", dir.path(), 1_000, &Default::default())
+            .await
+            .unwrap();
+        let task = tasks.snapshot().await.remove(0);
+        let ui = Ui::plain();
+        assert!(!crate::screen::interrupts_taken());
+        tokio::select! {
+            biased;
+            () = watch(&tasks, &task, &ui) => panic!("the task is still running"),
+            () = async { assert!(crate::screen::interrupts_taken()) } => {}
+        }
+        assert!(!crate::screen::interrupts_taken());
+        tasks.kill(id).await.unwrap();
     }
 }
