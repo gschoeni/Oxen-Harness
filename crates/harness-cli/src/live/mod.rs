@@ -3,8 +3,8 @@
 //! On an interactive terminal this replaces `rustyline`: the input is a
 //! frameless prompt area pinned to the bottom (no border characters, so
 //! terminal selections copy clean), with the themed prompt, **multi-line**
-//! editing (Alt/Shift+Enter or Ctrl-J adds a line), **history** recall (Up/Down at
-//! a line edge), and the stacked [`MessageQueue`] above it. The same box is used
+//! editing (Alt/Shift+Enter or Ctrl-J adds a line), **history** recall (Up/Down past
+//! the first or last row), and the stacked [`MessageQueue`] above it. The same box is used
 //! whether idle ([`read_idle`]) or mid-turn ([`run_prompt`]) — while the agent
 //! streams you can keep typing, and Enter stacks a follow-up onto the queue that
 //! drains when the turn finishes.
@@ -203,7 +203,7 @@ struct Live {
     suspension: Option<ScreenSuspension>,
     /// The bottom composer's edit buffer.
     composer: Composer,
-    /// Recallable input history (Up/Down at a line edge walk it).
+    /// Recallable input history (Up/Down past the first or last row walk it).
     history: History,
     /// Where keyboard focus currently sits.
     focus: Focus,
@@ -712,7 +712,7 @@ impl Live {
             return false;
         }
         let old = std::mem::replace(&mut self.composer_target, target.clone());
-        let draft = self.composer.text();
+        let draft = self.history.end_walk(self.composer.text());
         self.fleet.keep_draft(&old, &draft);
         self.composer.set_text(&self.fleet.draft(&target));
         if old != "main" && target == "main" && !draft.is_empty() {
@@ -836,14 +836,11 @@ impl Live {
                     }
                     None => {}
                 }
-                // Editing leaves history recall — keep the buffer as the draft.
-                self.history.reset();
                 self.refresh_completion();
                 KeyAction::Redraw
             }
             KeyIntent::ComposeNewline => {
                 self.composer.insert_newline();
-                self.history.reset();
                 self.refresh_completion();
                 KeyAction::Redraw
             }
@@ -866,16 +863,16 @@ impl Live {
                 if self.move_completion(-1) {
                     return KeyAction::Redraw;
                 }
-                // Move up a line if there is one; on the first line, either focus
+                // Move up a row if there is one; on the first row, either focus
                 // the queue (empty box) or recall the previous history entry.
-                if self.composer.move_up() {
-                    self.history.reset();
-                } else if self.composer.is_empty() && queue_len > 0 {
-                    self.focus = self.focus.up(queue_len);
-                } else {
-                    let draft = self.composer.text();
-                    if let Some(prev) = self.history.prev(&draft) {
-                        self.composer.set_text(&prev);
+                if !self.composer.move_row(true, self.draft_width()) {
+                    if self.composer.is_empty() && queue_len > 0 {
+                        self.focus = self.focus.up(queue_len);
+                    } else {
+                        let draft = self.composer.text();
+                        if let Some(prev) = self.history.prev(&draft) {
+                            self.composer.set_text(&prev);
+                        }
                     }
                 }
                 self.refresh_completion();
@@ -885,12 +882,12 @@ impl Live {
                 if self.move_completion(1) {
                     return KeyAction::Redraw;
                 }
-                // Move down a line if there is one; on the last line, recall the
+                // Move down a row if there is one; on the last row, recall the
                 // next history entry (eventually restoring the stashed draft).
-                if self.composer.move_down() {
-                    self.history.reset();
-                } else if let Some(next) = self.history.next() {
-                    self.composer.set_text(&next);
+                if !self.composer.move_row(false, self.draft_width()) {
+                    if let Some(next) = self.history.next(&self.composer.text()) {
+                        self.composer.set_text(&next);
+                    }
                 }
                 self.refresh_completion();
                 KeyAction::Redraw
@@ -1307,9 +1304,15 @@ mod tests {
             FleetState::new(&["scan".into(), "trace".into()], None),
         );
         l.fleet = hub;
+        l.history.push("newer");
         l.composer.set_text("main message");
+        l.handle_key(key(KeyCode::Up), 0);
         l.handle_fleet_key(&alt(KeyCode::Char('1')));
         assert_eq!(l.composer.text(), "");
+        l.composer.set_text("focus on tests");
+        l.handle_key(key(KeyCode::Down), 0);
+        let sent = l.handle_key(key(KeyCode::Enter), 0);
+        assert!(matches!(sent, KeyAction::Submit(text) if text == "focus on tests"));
         l.composer.set_text("scan direction");
         l.handle_fleet_key(&alt(KeyCode::Right));
         assert_eq!(l.composer.text(), "");
@@ -1318,6 +1321,17 @@ mod tests {
         assert_eq!(l.composer.text(), "scan direction");
         l.handle_fleet_key(&alt(KeyCode::Char('0')));
         assert_eq!(l.composer.text(), "main message");
+        l.handle_key(key(KeyCode::Up), 0);
+        l.handle_key(key(KeyCode::Down), 0);
+        l.composer.set_text("main message, edited");
+        l.handle_fleet_key(&alt(KeyCode::Char('1')));
+        l.handle_fleet_key(&alt(KeyCode::Char('0')));
+        assert_eq!(l.composer.text(), "main message, edited");
+        let recalled = l.history.prev("").expect("a sent prompt");
+        l.composer.set_text(&recalled);
+        l.handle_fleet_key(&alt(KeyCode::Char('1')));
+        l.handle_fleet_key(&alt(KeyCode::Char('0')));
+        assert_eq!(l.composer.text(), recalled);
         let hub = l.fleet.clone();
         drop(l);
         assert_eq!(hub.draft("drafts:0"), "scan direction");
@@ -1408,6 +1422,72 @@ mod tests {
         hub.clear();
         l.composer.set_text("");
         assert!(!l.handle_fleet_key(&key(KeyCode::Down)));
+    }
+
+    #[test]
+    fn down_returns_to_the_draft_after_moving_through_a_recalled_prompt() {
+        let mut l = live(80, 24);
+        l.history.push("older");
+        l.history.push("first line\nsecond line");
+        for ch in "half".chars() {
+            l.handle_key(key(KeyCode::Char(ch)), 0);
+        }
+        l.handle_key(key(KeyCode::Up), 0);
+        assert_eq!(l.composer.text(), "first line\nsecond line");
+        l.handle_key(key(KeyCode::Up), 0);
+        l.handle_key(key(KeyCode::Up), 0);
+        assert_eq!(l.composer.text(), "older");
+        l.handle_key(key(KeyCode::Down), 0);
+        assert_eq!(l.composer.text(), "first line\nsecond line");
+        l.handle_key(key(KeyCode::Down), 0);
+        assert_eq!(l.composer.text(), "half");
+    }
+
+    #[test]
+    fn typing_into_a_recalled_prompt_keeps_the_draft_and_the_edit() {
+        let mut l = live(80, 24);
+        l.history.push("older");
+        l.history.push("newer");
+        for ch in "half".chars() {
+            l.handle_key(key(KeyCode::Char(ch)), 0);
+        }
+        l.handle_key(key(KeyCode::Up), 0);
+        l.handle_key(key(KeyCode::Char('!')), 0);
+        assert_eq!(l.composer.text(), "newer!");
+        l.handle_key(key(KeyCode::Up), 0);
+        assert_eq!(l.composer.text(), "older");
+        l.handle_key(key(KeyCode::Down), 0);
+        assert_eq!(l.composer.text(), "newer!");
+        l.handle_key(key(KeyCode::Down), 0);
+        assert_eq!(l.composer.text(), "half");
+    }
+
+    #[test]
+    fn up_and_down_move_through_the_rows_a_long_line_wraps_into() {
+        let mut l = live(40, 24);
+        l.history.push("an older prompt");
+        let draft = format!("short {}", "x".repeat(20));
+        l.composer.set_text(&draft);
+        l.handle_key(key(KeyCode::Up), 0);
+        assert_eq!(l.composer.text(), draft);
+        assert_eq!(l.composer.cursor(), 5, "the end of the shorter row above");
+        l.handle_key(key(KeyCode::Down), 0);
+        assert_eq!(l.composer.cursor(), 11);
+
+        // From the top row Up recalls, and Down brings the draft back.
+        l.handle_key(key(KeyCode::Home), 0);
+        l.handle_key(key(KeyCode::Up), 0);
+        assert_eq!(l.composer.text(), "an older prompt");
+        l.handle_key(key(KeyCode::Down), 0);
+        assert_eq!(l.composer.text(), draft);
+
+        // The column holds between lines, up to the shorter one's end.
+        l.composer.set_text("hello\nhi");
+        l.handle_key(key(KeyCode::Up), 0);
+        assert_eq!(l.composer.line_col(), (0, 2));
+        l.handle_key(key(KeyCode::End), 0);
+        l.handle_key(key(KeyCode::Down), 0);
+        assert_eq!(l.composer.line_col(), (1, 2));
     }
 
     /// Esc is staged like Claude Code's: watching an agent, it steps back to
@@ -1618,7 +1698,7 @@ mod tests {
         // The composer is multi-line: a pasted snippet keeps its shape (and a
         // CRLF paste doesn't leave stray carriage returns behind).
         assert_eq!(l.composer.text(), "fn main() {\n    println!(\"hi\");\n}");
-        assert_eq!(l.composer.line_count(), 3);
+        assert_eq!(l.composer.lines().len(), 3);
     }
 
     #[test]
