@@ -19,7 +19,7 @@ const FINDING_HELP: Keys = &[
 const GETTING_AROUND: Keys = &[
     (
         "wheel, PgUp, PgDn",
-        "scroll, even while a reply is being written",
+        "scroll, even while a reply is written or a question waits",
     ),
     ("Shift+↑ Shift+↓", "scroll by one line"),
     ("Ctrl+P Ctrl+N", "go to your previous or next message"),

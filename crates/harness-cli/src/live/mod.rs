@@ -1111,19 +1111,18 @@ impl Live {
         self.set_title(TitleState::Waiting);
         self.bell();
         self.region.set_muted(true);
-        if self.owns_screen() {
+        let behind = self.screen.clone().map(|screen| {
             // Scroll to the end, so the picker sits under the newest message.
-            if let Some(screen) = &self.screen {
-                screen.borrow_mut().show_end();
-            }
+            screen.borrow_mut().show_end();
             self.render();
-            let _ = write!(self.out, "{}", crate::screen::MOUSE_OFF);
-        }
+            screen.borrow_mut().lend_to_picker(self.cols as usize)
+        });
         self.suspension = Some(ScreenSuspension::begin(
             self.out.clone(),
             paused,
             self.region_bottom,
             self.rows,
+            behind,
         ));
     }
 
@@ -1138,7 +1137,6 @@ impl Live {
         let out = self.out.clone();
         if self.owns_screen() {
             lease.reclaim(|| None);
-            let _ = write!(self.out, "{}", crate::screen::MOUSE_ON);
             self.refresh_title();
             self.begin_thinking();
             self.render_forcing_region();

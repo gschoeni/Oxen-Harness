@@ -1217,19 +1217,28 @@ impl Doc {
         }
     }
 
+    pub(crate) fn all_rows(&mut self) -> Vec<String> {
+        rows_in(self.blocks())
+    }
+
     /// Every row but the opening ones, for leaving behind in the terminal on
     /// the way out, where the opening was printed on the way in.
-    pub(crate) fn all_rows(&mut self) -> Vec<String> {
-        let blocks = self.blocks();
-        let mut out = Vec::new();
-        for block in blocks.into_iter().filter(|b| b.id != OPENING) {
-            if block.spaced {
-                out.push(String::new());
-            }
-            out.extend(block.rows.iter().cloned());
-        }
-        out
+    pub(crate) fn parting_rows(&mut self) -> Vec<String> {
+        let mut blocks = self.blocks();
+        blocks.retain(|b| b.id != OPENING);
+        rows_in(blocks)
     }
+}
+
+fn rows_in(blocks: Vec<Block>) -> Vec<String> {
+    let mut out = Vec::new();
+    for block in blocks {
+        if block.spaced {
+            out.push(String::new());
+        }
+        out.extend(block.rows.iter().cloned());
+    }
+    out
 }
 
 fn is_system(item: &Item) -> bool {

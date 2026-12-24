@@ -5,6 +5,7 @@
 //! [`Screen`] outlives the per-turn [`Live`](crate::live) layouts that draw
 //! it, since the conversation, and where in it the reader is, must too.
 
+pub(crate) mod behind;
 #[cfg(unix)]
 mod capture;
 pub(crate) mod doc;
@@ -31,7 +32,6 @@ pub(crate) use writing::Writing;
 /// Alternate screen, with clicks, drags, and the wheel reported to us.
 const ENTER: &str = "\x1b[?1049h\x1b[?1002h\x1b[?1006h";
 const LEAVE: &str = "\x1b[?1006l\x1b[?1002l\x1b[?1049l";
-pub(crate) const MOUSE_ON: &str = "\x1b[?1002h\x1b[?1006h";
 pub(crate) const MOUSE_OFF: &str = "\x1b[?1006l\x1b[?1002l";
 
 const WHEEL_ROWS: isize = 3;
@@ -473,6 +473,15 @@ impl Screen {
         self.write_again();
     }
 
+    /// Let a picker draw the conversation behind it and scroll that.
+    pub(crate) fn lend_to_picker(&mut self, cols: usize) -> behind::Lent {
+        let doc = &mut self.views[0].doc;
+        doc.resize(cols, 1);
+        let mut rows = doc.all_rows();
+        rows.push(String::new());
+        behind::lend(rows)
+    }
+
     pub(crate) fn note(&mut self, lines: Vec<String>) {
         self.sync();
         self.views[0].doc.note(lines);
@@ -657,7 +666,7 @@ impl Screen {
         let (cols, _) = crossterm::terminal::size().unwrap_or((80, 24));
         self.views.truncate(1);
         self.views[0].doc.resize(cols as usize, 1);
-        self.views[0].doc.all_rows()
+        self.views[0].doc.parting_rows()
     }
 
     // --- keys ---------------------------------------------------------------

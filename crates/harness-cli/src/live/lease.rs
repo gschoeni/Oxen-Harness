@@ -23,6 +23,8 @@ use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+use crate::screen::behind::Lent;
+
 use super::sink::Sink;
 use super::terminal::{resume_sequence, suspend_sequence};
 
@@ -30,6 +32,7 @@ pub(super) struct ScreenSuspension {
     paused: Arc<AtomicBool>,
     out: Sink,
     reclaimed: bool,
+    _behind: Option<Lent>,
 }
 
 impl ScreenSuspension {
@@ -41,6 +44,7 @@ impl ScreenSuspension {
         paused: &Arc<AtomicBool>,
         region_bottom: u16,
         rows: u16,
+        behind: Option<Lent>,
     ) -> Self {
         paused.store(true, Ordering::Relaxed);
         let mut w = out.clone();
@@ -51,6 +55,7 @@ impl ScreenSuspension {
             paused: paused.clone(),
             out,
             reclaimed: false,
+            _behind: behind,
         }
     }
 
