@@ -455,8 +455,8 @@ moves between them:
 - **steps** adds one line for each thought, tool call, and agent on the way.
 - **everything** opens them all.
 
-Scroll with the wheel or **PgUp**/**PgDn**, even while a reply is streaming:
-what you are reading stays where it is. The message being answered stays on the
+Scroll with the wheel or **PgUp**/**PgDn**, even while a reply is streaming or
+a question is waiting: what you are reading stays where it is. The message being answered stays on the
 top line, and clicking it goes there. What arrives meanwhile is counted on the
 line above the composer, and clicking that goes to the end. **Ctrl+P** and
 **Ctrl+N** jump between your messages and **Ctrl+F** finds text, even inside
@@ -469,8 +469,14 @@ copies, and **Esc** goes back to writing. Clicking folds too, dragging
 selects, and **Ctrl+C** copies the selection. When you leave, the conversation is printed into your terminal at the
 level it was showing.
 
+The terminal can't select, copy, or find in this conversation the way it does
+in its own scrollback. Dragging covers only what the window shows, and **y**
+copies a whole message. If the harness is killed, the terminal is left without
+the conversation, and `oxen-harness -c` reopens it.
+
 `--inline` (or `OXEN_HARNESS_INLINE=1`) prints the conversation straight into
-the terminal's scrollback, where Ctrl+O opens the last tool result.
+the terminal's scrollback, where Ctrl+O shows the last tool result. Windows
+always uses that view.
 
 While a shell command runs, its last few lines of output stream
 under the conversation, so a build or a test run is visibly working instead
