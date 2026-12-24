@@ -17,6 +17,53 @@ fn token(t: &str) -> AgentEvent {
     AgentEvent::Token(t.to_string())
 }
 
+#[test]
+fn ctrl_o_prints_the_last_result_until_another_conversation_is_resumed() {
+    // Results outlive a Live, and an earlier test on the same thread can leave some behind.
+    super::forget_results();
+    let ctrl_o_at_a_new_prompt = || {
+        let (mut live, handle) = capture_live(60, 24);
+        live.expand_last_result();
+        live.flush_paint();
+        rows_text(&screen(&handle, 60, 24, "")).join("\n")
+    };
+    let printed = ctrl_o_at_a_new_prompt();
+    assert!(printed.contains("nothing to expand yet"), "{printed}");
+
+    let (mut live, _) = capture_live(60, 24);
+    live.begin_turn(&[]);
+    live.on_event(
+        &AgentEvent::ToolEnd {
+            call_id: "c1".into(),
+            name: "run_shell".into(),
+            result: "exit_code: 0\nfirst\nsecond".into(),
+        },
+        &Arc::new(AtomicBool::new(false)),
+    );
+    live.finish();
+    let printed = ctrl_o_at_a_new_prompt();
+    assert!(printed.contains("│ second"), "{printed}");
+
+    let store = Arc::new(harness_store::HistoryStore::open_in_memory().unwrap());
+    let resume = |id: &str| {
+        let client = harness_llm::OxenClient::new("http://localhost", "k", "m");
+        let tools = harness_tools::ToolRegistry::new();
+        let config = harness_agent::AgentConfig::default();
+        Ok(harness_agent::Agent::new(
+            client,
+            tools,
+            store.clone(),
+            id.to_string(),
+            config,
+        )?)
+    };
+    let ctx = crate::repl_loop::ReplContext::new(&store, "", "/".as_ref(), "", &resume);
+    let id = store.create_session(&Default::default()).unwrap();
+    ctx.resume_agent(&id).unwrap();
+    let printed = ctrl_o_at_a_new_prompt();
+    assert!(printed.contains("nothing to expand yet"), "{printed}");
+}
+
 /// Spike: prove the emulator honors the sequences the live TUI is built on —
 /// DECSTBM scroll regions, absolute cursor addressing, save/restore cursor,
 /// and clear-line — before any golden test depends on them.

@@ -68,7 +68,7 @@ mod test_support;
 #[cfg(test)]
 mod vt_tests;
 
-pub(crate) use card::summarize_result;
+pub(crate) use card::{forget_results, summarize_result};
 pub(crate) use turn::{read_idle, run_prompt, tool_target, Idle};
 
 use std::io::Write;
@@ -287,8 +287,6 @@ struct Live {
     /// The running command whose output streams into the pinned card (see
     /// [`card`]); `None` between commands.
     tool_card: Option<card::ToolCard>,
-    /// The last few sealed tool results, newest last, for Ctrl+O.
-    results: std::collections::VecDeque<card::KeptResult>,
     /// What the region's last write was, so the renderer can keep exactly one
     /// blank row between a run of streamed text and the tool/notice lines
     /// around it (see [`events::LastWrite`]).
@@ -365,7 +363,6 @@ impl Live {
             turn_started: None,
             title: None,
             tool_card: None,
-            results: std::collections::VecDeque::new(),
             last_write: events::LastWrite::Blank,
             notice: None,
         }
@@ -488,11 +485,8 @@ impl Live {
     /// Ctrl+O: print the newest sealed tool result in full into the
     /// conversation, under the summary line that stood in for it.
     pub(super) fn expand_last_result(&mut self) {
-        let ui = self.ui.clone();
-        let block = match self.results.back() {
-            Some(kept) => card::expanded_block(&ui, kept, self.cols as usize),
-            None => vec![format!("  {}", ui.dim("nothing to expand yet"))],
-        };
+        let block = card::newest_block(&self.ui, self.cols as usize)
+            .unwrap_or_else(|| vec![format!("  {}", self.ui.dim("nothing to expand yet"))]);
         self.region_write(&format!("{}\n", block.join("\n")));
         self.request_paint();
     }

@@ -9,6 +9,7 @@
 //!
 //! [`AgentEvent::ToolProgress`]: harness_agent::AgentEvent::ToolProgress
 
+use std::cell::RefCell;
 use std::collections::VecDeque;
 
 use crate::theme::Ui;
@@ -17,7 +18,7 @@ use crate::width::fit;
 /// Lines of output the card keeps (and shows) at once.
 pub(super) const CARD_TAIL_LINES: usize = 8;
 /// Results kept for Ctrl+O, newest last.
-pub(super) const KEPT_RESULTS: usize = 10;
+const KEPT_RESULTS: usize = 10;
 /// The most lines Ctrl+O prints for one result.
 const EXPAND_MAX_LINES: usize = 200;
 
@@ -115,8 +116,33 @@ pub(super) struct KeptResult {
     pub(super) result: String,
 }
 
+thread_local! {
+    /// Each turn, and each prompt between turns, builds its own `Live`.
+    /// Ctrl+O has to reach a result after the turn that made it is over.
+    static RESULTS: RefCell<VecDeque<KeptResult>> = const { RefCell::new(VecDeque::new()) };
+}
+
+pub(super) fn keep_result(kept: KeptResult) {
+    RESULTS.with_borrow_mut(|results| {
+        if results.len() == KEPT_RESULTS {
+            results.pop_front();
+        }
+        results.push_back(kept);
+    });
+}
+
+pub(super) fn newest_block(ui: &Ui, cols: usize) -> Option<Vec<String>> {
+    RESULTS.with_borrow(|results| Some(expanded_block(ui, results.back()?, cols)))
+}
+
+/// The REPL calls this when it switches conversations.
+/// Otherwise Ctrl+O would show a result from the old conversation in the new one.
+pub(crate) fn forget_results() {
+    RESULTS.with_borrow_mut(VecDeque::clear);
+}
+
 /// The block Ctrl+O prints for a kept result.
-pub(super) fn expanded_block(ui: &Ui, kept: &KeptResult, cols: usize) -> Vec<String> {
+fn expanded_block(ui: &Ui, kept: &KeptResult, cols: usize) -> Vec<String> {
     let width = cols.saturating_sub(4).max(8);
     let mut out = vec![format!(
         "  {} {}",
