@@ -36,6 +36,7 @@ const GETTING_AROUND: Keys = &[
     ),
     ("click", "open or fold a step; on an agent, go into it"),
     ("drag", "select, then Ctrl+C copies it"),
+    ("click a paste", "turn it back into text you can edit"),
 ];
 
 const WALKING: Keys = &[

@@ -152,8 +152,11 @@ impl Live {
                 selection.to = to;
             }
             MouseEventKind::Up(MouseButton::Left) => {
-                if !self.draft_selection.as_ref()?.dragged {
+                let selection = self.draft_selection.as_ref()?;
+                if !selection.dragged {
+                    let clicked = selection.from.before;
                     self.draft_selection = None;
+                    self.composer.open_paste_at(clicked);
                 }
             }
             _ => return None,

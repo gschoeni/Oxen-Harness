@@ -1284,6 +1284,17 @@ mod tests {
     }
 
     #[test]
+    fn clicking_a_paste_chip_opens_it_as_text() {
+        let chip = super::composer::stage_paste("one\ntwo\nthree");
+        let mut l = drafting(&format!("see {chip} here"));
+        let see = cell(&l, "see");
+        drag(&mut l, see, see);
+        assert_eq!(l.composer.text(), format!("see {chip} here"));
+        let paste = cell(&l, "Paste");
+        drag(&mut l, paste, paste);
+        assert_eq!(l.composer.text(), "see one\ntwo\nthree here");
+    }
+    #[test]
     fn a_click_or_a_key_leaves_nothing_selected_in_the_draft() {
         use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
         let mut l = drafting("hello there");
