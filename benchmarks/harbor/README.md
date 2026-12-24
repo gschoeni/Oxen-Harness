@@ -105,3 +105,21 @@ checksums and confirm the public download, extracted executable and version.
 Run the current board's schema, install and wire checks on the exact artifact.
 Keep the package local until the pilot is satisfactory and submission is
 explicitly approved. A staged folder has no standing on the leaderboard.
+
+## December 23 suite checkpoint
+
+The [portable report](runs/harbor-5ae78f1ecd1113bc0082.json) for `bench26`
+starts with the first 12 grades and updates in place on the running machine.
+At that checkpoint Oxen passed 6/7 Terminal-Bench and 4/5 DeepSWE trials
+(82.86% with equal suite weights). Both failures count. One run stopped
+after provider overload responses. This is early coverage with several
+previously studied tasks. It gives no full-suite rank.
+
+The [suite run](../README.md#run-the-benchmark) uses three attempts on each
+eligible task, the same Linux x86-64 executable as the December repeat
+(coding profile from `bfc46a3`), Harbor 0.31.0 and the original verifiers.
+The binary SHA-256 is
+`74c13a7b55a365dc085f5b063190954cb74e84c8a25059a81562fd1587539256`.
+The first eight jobs used a temporary local launcher with the same settings.
+Concurrency fell from four to three after rate limiting. The batch ledger
+includes these early calls. Use the current report for later coverage.
