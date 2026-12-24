@@ -35,7 +35,7 @@ const GETTING_AROUND: Keys = &[
         "show more or less: the conversation, its steps, everything",
     ),
     ("click", "open or fold a step; on an agent, go into it"),
-    ("drag", "copy"),
+    ("drag", "select, then Ctrl+C copies it"),
 ];
 
 const WALKING: Keys = &[

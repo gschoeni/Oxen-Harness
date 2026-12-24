@@ -174,7 +174,7 @@ fn finding_narrows_with_each_letter() {
 }
 
 #[test]
-fn dragging_copies_exactly_what_it_covers() {
+fn dragging_highlights_and_ctrl_c_copies_exactly_what_it_covers() {
     let (store, session) = store();
     say(&store, &session, "user", "hello world");
     let mut screen = screen(&store, &session);
@@ -186,8 +186,17 @@ fn dragging_copies_exactly_what_it_covers() {
     let button = MouseButton::Left;
     screen.mouse(at(MouseEventKind::Down(button), row, left));
     screen.mouse(at(MouseEventKind::Drag(button), row, left + 4));
-    let copied = screen.mouse(at(MouseEventKind::Up(button), row, left + 4));
-    assert_eq!(copied, Outcome::Copied("world".into()));
+    let released = screen.mouse(at(MouseEventKind::Up(button), row, left + 4));
+    assert_eq!(released, Outcome::Handled);
+    let drawn = screen.frame(60, 12, Vec::new());
+    assert!(
+        drawn.iter().any(|r| r.contains("\x1b[7mworld")),
+        "{drawn:?}"
+    );
+
+    let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+    assert_eq!(screen.key(ctrl_c, false), Outcome::Copied("world".into()));
+    assert_eq!(screen.key(ctrl_c, false), Outcome::Ignored);
 }
 
 #[test]

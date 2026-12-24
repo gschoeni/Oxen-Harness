@@ -465,8 +465,8 @@ folded steps, without leaving your draft.
 **Tab** on an empty composer moves the keys into the conversation. From there
 **↑**/**↓** walk it, **Enter** opens or folds the item you are on (an agent
 opens as a whole conversation of its own), **r** shows the stored JSON, **y**
-copies, and **Esc** goes back to writing. Clicking folds too, and dragging
-copies. When you leave, the conversation is printed into your terminal at the
+copies, and **Esc** goes back to writing. Clicking folds too, dragging
+selects, and **Ctrl+C** copies the selection. When you leave, the conversation is printed into your terminal at the
 level it was showing.
 
 `--inline` (or `OXEN_HARNESS_INLINE=1`) prints the conversation straight into

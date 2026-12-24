@@ -665,10 +665,14 @@ impl Screen {
     /// `typing` is whether the composer has anything in it, or any other use
     /// for the keys that move.
     pub(crate) fn key(&mut self, key: KeyEvent, typing: bool) -> Outcome {
-        self.selection = None;
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+        // Copying clears the highlight, so the next Ctrl+C interrupts as usual.
+        let highlighted = self.selection.take().filter(|_| self.dragged);
+        if let Some(selection) = highlighted.filter(|_| ctrl && key.code == KeyCode::Char('c')) {
+            return Outcome::Copied(self.selected(selection));
+        }
         match key.code {
             KeyCode::PageUp => self.page(false),
             KeyCode::PageDown => self.page(true),
@@ -883,14 +887,13 @@ impl Screen {
                 self.dragged |= selection.to != selection.from;
             }
             MouseEventKind::Up(MouseButton::Left) => {
-                let Some(selection) = self.selection else {
+                if self.selection.is_none() {
                     return Outcome::Ignored;
-                };
-                if self.dragged {
-                    return Outcome::Copied(self.selected(selection));
                 }
-                self.selection = None;
-                self.click(at.0);
+                if !self.dragged {
+                    self.selection = None;
+                    self.click(at.0);
+                }
             }
             _ => return Outcome::Ignored,
         }
