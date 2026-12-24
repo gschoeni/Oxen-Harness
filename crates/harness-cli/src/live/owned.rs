@@ -157,7 +157,7 @@ impl Live {
         for section in &plan.sections {
             // The rule counts what is out of view, which is known only now.
             if section.kind == SectionKind::Divider {
-                let rule = screen.borrow().rule(self.cols as usize);
+                let rule = screen.borrow().rule(self.cols as usize, frame.len());
                 frame.extend(section.lines.iter().map(|_| rule.clone()));
             } else {
                 frame.extend(section.lines.iter().cloned());

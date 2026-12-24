@@ -208,3 +208,129 @@ fn clicking_a_step_opens_it() {
         "a click leaves the keyboard alone"
     );
 }
+
+/// Three questions, each with an answer longer than the window.
+fn long_chat() -> (Arc<HistoryStore>, String, Screen) {
+    let (store, session) = store();
+    for n in 1..=3 {
+        say(&store, &session, "user", &format!("question {n}"));
+        let answer: Vec<String> = (1..=20).map(|l| format!("- answer {n} line {l}")).collect();
+        say(&store, &session, "assistant", &answer.join("\n"));
+    }
+    let screen = screen(&store, &session);
+    (store, session, screen)
+}
+
+fn top(screen: &mut Screen) -> String {
+    let rows = screen.frame(60, 12, Vec::new());
+    doc::plain(&rows[0]).trim().to_string()
+}
+
+fn press_ctrl(screen: &mut Screen, key: char) {
+    let key = KeyEvent::new(KeyCode::Char(key), KeyModifiers::CONTROL);
+    assert_eq!(screen.key(key, true), Outcome::Handled);
+}
+
+fn click(screen: &mut Screen, row: u16, column: u16) {
+    screen.mouse(at(MouseEventKind::Down(MouseButton::Left), row, column));
+    screen.mouse(at(MouseEventKind::Up(MouseButton::Left), row, column));
+}
+
+#[test]
+fn the_question_being_answered_stays_on_the_top_line() {
+    let (_, _, mut screen) = long_chat();
+    assert!(top(&mut screen).starts_with("❯ question 3"));
+    assert!(top(&mut screen).ends_with("3 of 3"));
+    click(&mut screen, 0, 5);
+    let rows = rows(&mut screen);
+    assert!(rows.iter().any(|r| r.contains("answer 3 line 1")));
+    let asked = rows.iter().filter(|r| r.contains("question"));
+    assert_eq!(asked.count(), 1, "{rows:?}");
+}
+
+#[test]
+fn questions_are_a_key_apart_while_a_draft_is_open() {
+    let (_, _, mut screen) = long_chat();
+    top(&mut screen);
+    for asked in ["question 3", "question 2", "question 1", "question 1"] {
+        press_ctrl(&mut screen, 'p');
+        let rows = rows(&mut screen);
+        let shown = rows.iter().find(|r| r.contains("answer")).unwrap();
+        let n = asked.trim_start_matches("question ");
+        assert!(shown.contains(&format!("answer {n} line 1")), "{rows:?}");
+    }
+    press_ctrl(&mut screen, 'n');
+    assert!(shows(&mut screen, "answer 2 line 1"));
+    press_ctrl(&mut screen, 'n');
+    press_ctrl(&mut screen, 'n');
+    assert!(shows(&mut screen, "answer 3 line 20"));
+    assert_eq!(screen.focus, Focus::Composer);
+}
+
+#[test]
+fn what_arrives_below_a_reader_is_counted_and_a_click_away() {
+    let (store, session, mut screen) = long_chat();
+    top(&mut screen);
+    press(&mut screen, KeyCode::PageUp);
+    top(&mut screen);
+    assert!(doc::plain(&screen.rule(60, 12)).contains("more"));
+    say(&store, &session, "user", "question 4");
+    screen.sync();
+    assert!(doc::plain(&screen.rule(60, 12)).contains("↓ 1 new message "));
+    say(&store, &session, "assistant", "answer 4");
+    screen.sync();
+    assert!(!shows(&mut screen, "answer 4"));
+    let rule = doc::plain(&screen.rule(60, 12));
+    assert!(rule.contains("↓ 2 new messages"), "{rule}");
+    assert_eq!(crate::width::str_width(&rule), 60);
+    click(&mut screen, 12, 30);
+    assert!(shows(&mut screen, "answer 4"));
+    assert!(!doc::plain(&screen.rule(60, 12)).contains("new"));
+}
+
+#[test]
+fn help_opens_every_way_it_says_and_closes_to_where_you_were() {
+    let (_, _, mut screen) = long_chat();
+    top(&mut screen);
+    let opens: [&dyn Fn(&mut Screen); 4] = [
+        &|s| assert_eq!(press(s, KeyCode::Char('?')), Outcome::Handled),
+        &|s| assert_eq!(press(s, KeyCode::F(1)), Outcome::Handled),
+        &|s| {
+            s.rule(60, 12);
+            click(s, 12, 55);
+        },
+        &|s| s.show_help(),
+    ];
+    for open in opens {
+        open(&mut screen);
+        assert!(shows(&mut screen, "Getting around"));
+        press(&mut screen, KeyCode::Esc);
+        assert!(shows(&mut screen, "answer 3 line 20"));
+        assert_eq!(screen.focus, Focus::Composer);
+    }
+    // A question mark in a draft is a question mark.
+    let mark = KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE);
+    assert_eq!(screen.key(mark, true), Outcome::Ignored);
+}
+
+#[test]
+fn help_lists_every_command() {
+    let page = help::lines(&Ui::plain(), "s").join("\n");
+    for command in crate::repl::SLASH_COMMANDS {
+        assert!(page.contains(command.name), "{}", command.name);
+    }
+}
+
+#[test]
+fn finding_from_a_draft_goes_back_to_it() {
+    let (_, _, mut screen) = long_chat();
+    top(&mut screen);
+    press_ctrl(&mut screen, 'f');
+    for c in "answer 1 line 7".chars() {
+        press(&mut screen, KeyCode::Char(c));
+    }
+    assert!(shows(&mut screen, "answer 1 line 7"));
+    press(&mut screen, KeyCode::Esc);
+    assert_eq!(screen.focus, Focus::Composer);
+    assert!(shows(&mut screen, "answer 1 line 7"), "the place is kept");
+}

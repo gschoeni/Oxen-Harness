@@ -8,6 +8,7 @@
 #[cfg(unix)]
 mod capture;
 pub(crate) mod doc;
+pub(crate) mod help;
 #[cfg(unix)]
 mod logs;
 mod writing;
@@ -24,7 +25,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent,
 use harness_store::{ChildSession, HistoryStore};
 
 use crate::theme::Ui;
-use doc::{AgentLink, Detail, Doc, ItemId, Row};
+use doc::{AgentLink, Detail, Doc, ItemId, News, Row};
 pub(crate) use writing::Writing;
 
 /// Alternate screen, with clicks, drags, and the wheel reported to us.
@@ -240,6 +241,7 @@ struct View {
     doc: Doc,
     session: String,
     title: Option<String>,
+    is_help: bool,
     agents: HashMap<ItemId, Vec<AgentLink>>,
     checked: Instant,
 }
@@ -250,6 +252,7 @@ impl View {
             doc: Doc::new(ui, detail),
             session: session.to_string(),
             title,
+            is_help: false,
             agents: HashMap::new(),
             checked: Instant::now() - AGENT_NEWS,
         }
@@ -351,7 +354,8 @@ fn has_replied(child: &ChildSession) -> bool {
 enum Focus {
     Composer,
     Browse,
-    Find(String),
+    /// `true` when it was opened while writing, which is where Esc goes back.
+    Find(String, bool),
 }
 
 /// What became of a key or a click.
@@ -397,6 +401,9 @@ pub(crate) struct Screen {
     /// The window as last drawn, for telling what a click landed on.
     shown: Vec<Row>,
     below: usize,
+    /// Where the rule under the conversation was drawn, and from which column
+    /// on it offers help.
+    rule_at: std::cell::Cell<(usize, usize)>,
     selection: Option<Selection>,
     dragged: bool,
     #[cfg(unix)]
@@ -420,6 +427,7 @@ impl Screen {
             writing: Writing::default(),
             shown: Vec::new(),
             below: 0,
+            rule_at: std::cell::Cell::new((usize::MAX, 0)),
             selection: None,
             dragged: false,
             #[cfg(unix)]
@@ -534,25 +542,53 @@ impl Screen {
     }
 
     /// The rule between the conversation and the composer, which says where you are.
-    pub(crate) fn rule(&self, cols: usize) -> String {
+    pub(crate) fn rule(&self, cols: usize, row: usize) -> String {
+        use crate::width::{fit, str_width};
+        let ui = &self.ui;
         let top = &self.views[self.views.len() - 1];
-        let mut left = String::new();
-        if let Some(title) = &top.title {
-            left = format!(" agent {} ", crate::width::fit(title, cols / 3));
-        }
-        let mut right = format!(" {} ", top.doc.detail.name());
-        if !top.doc.following() && self.below > 0 {
-            right = format!(" ↓ {} more ─{right}", self.below);
-        }
-        let used = crate::width::str_width(&left) + crate::width::str_width(&right) + 2;
-        let line = "─".repeat(cols.saturating_sub(used));
+        let left = match &top.title {
+            Some(title) => format!(" {} ", fit(title, cols / 3)),
+            None => String::new(),
+        };
+        let count = |n: usize, what: &str| {
+            let s = if n == 1 { "" } else { "s" };
+            format!(" ↓ {n} new {what}{s} ")
+        };
+        let (news, down) = match top.doc.news() {
+            Some(News::Messages(n)) => (true, count(n, "message")),
+            Some(News::Steps(n)) => (true, count(n, "step")),
+            None if !top.doc.following() && self.below > 0 => {
+                (false, format!(" ↓ {} more ", self.below))
+            }
+            None => (false, String::new()),
+        };
+        let (detail, help) = match top.is_help {
+            true => (String::new(), String::new()),
+            false => (format!(" {} ", top.doc.detail.name()), " ? help ".into()),
+        };
+        let used = [&left, &down, &detail, &help].map(|s| str_width(s));
+        let line = cols.saturating_sub(used.iter().sum::<usize>() + 3);
+        self.rule_at
+            .set((row, cols.saturating_sub(str_width(&help) + 1)));
+        // What can be clicked to get to the end stands in the middle.
+        let before = (cols / 2)
+            .saturating_sub(1 + used[0] + used[1] / 2)
+            .min(line);
+        let dashes = |n: usize| ui.dim(&"─".repeat(n));
         format!(
-            "{}{}{}{}{}",
-            self.ui.dim("─"),
-            self.ui.accent(&left),
-            self.ui.dim(&line),
-            self.ui.brown(&right),
-            self.ui.dim("─")
+            "{}{}{}{}{}{}{}{}{}",
+            dashes(1),
+            ui.accent(&left),
+            dashes(before),
+            match news {
+                true => format!("\x1b[7m{}\x1b[27m", ui.accent(&down)),
+                false => ui.accent(&down),
+            },
+            dashes(line - before),
+            ui.brown(&detail),
+            dashes(1),
+            ui.dim(&help),
+            dashes(1),
         )
     }
 
@@ -568,7 +604,7 @@ impl Screen {
         let (at, of) = top.doc.matches();
         let line = match &self.focus {
             Focus::Composer => return None,
-            Focus::Find(text) => {
+            Focus::Find(text, _) => {
                 let count = match (text.is_empty(), of) {
                     (true, _) => String::new(),
                     (_, 0) => "nothing found".to_string(),
@@ -593,6 +629,12 @@ impl Screen {
                 } else {
                     "write"
                 };
+                if top.is_help {
+                    return Some(vec![format!(
+                        "  {}",
+                        keys(&[("↑↓", "scroll"), ("/", "find"), ("esc", "close")])
+                    )]);
+                }
                 keys(&[
                     ("↑↓", "move"),
                     ("enter", "open"),
@@ -601,6 +643,7 @@ impl Screen {
                     ("1 2 3", "detail"),
                     ("r", "raw"),
                     ("y", "copy"),
+                    ("?", "help"),
                     ("esc", back),
                 ])
             }
@@ -639,6 +682,17 @@ impl Screen {
                 let next = self.doc().detail.next();
                 self.doc().set_detail(next);
             }
+            KeyCode::F(1) => self.show_help(),
+            KeyCode::Char('f') if ctrl && !alt => {
+                let writing = self.focus == Focus::Composer;
+                self.doc().start_browsing(true);
+                self.focus = Focus::Find(String::new(), writing);
+            }
+            KeyCode::Char('p') if ctrl && !alt => self.question(false),
+            KeyCode::Char('n') if ctrl && !alt => self.question(true),
+            KeyCode::Char('?') if !typing && !ctrl && !alt && self.focus == Focus::Composer => {
+                self.show_help();
+            }
             _ if self.focus == Focus::Composer => match key.code {
                 KeyCode::Tab if !typing && !ctrl && !alt => {
                     self.focus = Focus::Browse;
@@ -660,12 +714,15 @@ impl Screen {
     }
 
     fn browse(&mut self, code: KeyCode) -> Outcome {
-        if let Focus::Find(text) = &self.focus {
-            let mut text = text.clone();
+        if let Focus::Find(text, writing) = &self.focus {
+            let (mut text, writing) = (text.clone(), *writing);
             match code {
                 KeyCode::Esc => {
                     self.doc().set_query("");
-                    self.focus = Focus::Browse;
+                    self.focus = match writing {
+                        true => Focus::Composer,
+                        false => Focus::Browse,
+                    };
                     return Outcome::Handled;
                 }
                 KeyCode::Enter if text.is_empty() => {
@@ -692,11 +749,15 @@ impl Screen {
                 }
                 _ => {}
             }
-            self.focus = Focus::Find(text);
+            self.focus = Focus::Find(text, writing);
             return Outcome::Handled;
         }
         match code {
             KeyCode::Esc if !self.doc().query().is_empty() => self.doc().set_query(""),
+            KeyCode::Char('?') => self.show_help(),
+            KeyCode::Esc | KeyCode::Char('q') if self.view().is_help => self.leave_help(),
+            KeyCode::Up | KeyCode::Char('k') if self.view().is_help => self.doc().scroll_by(-1),
+            KeyCode::Down | KeyCode::Char('j') if self.view().is_help => self.doc().scroll_by(1),
             KeyCode::Esc if self.views.len() > 1 => self.leave_agent(),
             KeyCode::Esc | KeyCode::Tab | KeyCode::Char('i' | 'q') => self.write_again(),
             KeyCode::Up | KeyCode::Char('k') => self.doc().step(false),
@@ -711,7 +772,7 @@ impl Screen {
             KeyCode::Char('1') => self.doc().set_detail(Detail::Talk),
             KeyCode::Char('2') => self.doc().set_detail(Detail::Steps),
             KeyCode::Char('3') => self.doc().set_detail(Detail::All),
-            KeyCode::Char('/') => self.focus = Focus::Find(String::new()),
+            KeyCode::Char('/') => self.focus = Focus::Find(String::new(), false),
             KeyCode::Char('n') => self.doc().step_match(true),
             KeyCode::Char('N') => self.doc().step_match(false),
             KeyCode::Char('r') => self.doc().toggle_raw(),
@@ -723,6 +784,35 @@ impl Screen {
             _ => {}
         }
         Outcome::Handled
+    }
+
+    /// Jump between what was asked, with the keys staying where they are.
+    fn question(&mut self, down: bool) {
+        self.doc().go_to_question(down);
+        if self.focus == Focus::Browse {
+            self.doc().start_browsing(false);
+        }
+    }
+
+    /// Every key and command, over the conversation until it is closed.
+    pub(crate) fn show_help(&mut self) {
+        if self.view().is_help {
+            return;
+        }
+        let session = self.views[0].session.clone();
+        let mut view = View::new(self.ui.clone(), Detail::All, "", Some("help".into()));
+        view.is_help = true;
+        view.doc.note(help::lines(&self.ui, &session));
+        view.doc.scroll_to_start();
+        self.views.push(view);
+        self.focus = Focus::Browse;
+    }
+
+    fn leave_help(&mut self) {
+        self.views.pop();
+        if self.views.len() == 1 {
+            self.focus = Focus::Composer;
+        }
     }
 
     fn write_again(&mut self) {
@@ -745,7 +835,12 @@ impl Screen {
 
     fn enter_agent(&mut self, agent: AgentLink) {
         let detail = self.doc().detail;
-        let view = View::new(self.ui.clone(), detail, &agent.session, Some(agent.name));
+        let view = View::new(
+            self.ui.clone(),
+            detail,
+            &agent.session,
+            Some(format!("agent {}", agent.name)),
+        );
         self.views.push(view);
         self.focus = Focus::Browse;
         self.sync();
@@ -772,6 +867,12 @@ impl Screen {
             MouseEventKind::Down(MouseButton::Left) => {
                 self.selection = inside.then_some(Selection { from: at, to: at });
                 self.dragged = false;
+                let (rule, help) = self.rule_at.get();
+                if at.0 == rule && at.1 >= help && !self.view().is_help {
+                    self.show_help();
+                } else if at.0 == rule {
+                    self.doc().scroll_to_end();
+                }
             }
             MouseEventKind::Drag(MouseButton::Left) => {
                 let last = self.shown.len().saturating_sub(1);
@@ -797,6 +898,10 @@ impl Screen {
     }
 
     fn click(&mut self, row: usize) {
+        if let Some(asked) = self.shown.get(row).and_then(|r| r.asked) {
+            self.doc().go_to(asked);
+            return;
+        }
         let Some(id) = self.shown.get(row).and_then(|r| r.item) else {
             return;
         };

@@ -332,7 +332,7 @@ pub fn help(ui: &Ui) -> String {
         ));
     }
     out.push_str(&format!("\n  {}\n", ui.title("Keys on the trail")));
-    for (key, what) in KEY_HELP {
+    for (key, what) in crate::screen::help::WRITING {
         out.push_str(&format!(
             "    {}  {}\n",
             ui.accent(&format!("{key:<12}")),
@@ -342,47 +342,6 @@ pub fn help(ui: &Ui) -> String {
     out.push_str(&format!("\n  {}\n", ui.brown(&v.help_footer)));
     out
 }
-
-/// The composer's keys and the trail-keeping commands, the same in every
-/// theme (a theme changes the voice, not the controls).
-const KEY_HELP: &[(&str, &str)] = &[
-    ("Enter", "send · mid-turn: steer the running turn"),
-    (
-        "Ctrl+Q",
-        "queue as a follow-up (runs after this turn) · Alt+↑ pulls it back",
-    ),
-    (
-        "Esc",
-        "cancel the running turn · Esc Esc at idle: rewind picker",
-    ),
-    (
-        "Ctrl+O",
-        "show more or less: the conversation, its steps, everything",
-    ),
-    (
-        "Tab",
-        "with nothing typed: walk the conversation · Enter opens · / finds · Esc back",
-    ),
-    (
-        "PgUp PgDn",
-        "scroll, as the wheel does · End returns to the newest",
-    ),
-    ("Ctrl+G", "edit the draft in $EDITOR"),
-    ("@path", "complete a workspace path to mention it"),
-    ("/… Tab", "complete a /command or its argument"),
-    (
-        "/resume",
-        "pick up an earlier trail · /fork copies · /rewind goes back",
-    ),
-    (
-        "/plan",
-        "read-only planning; /plan approve executes the plan file",
-    ),
-    (
-        "Ctrl-C",
-        "clear the draft, then confirm · again exits, d labels the run as training data",
-    ),
-];
 
 /// A tombstone "game over" screen shown when the user ends the session — a
 /// random cause of death from the theme, engraved alongside the resume command

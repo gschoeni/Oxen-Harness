@@ -345,7 +345,10 @@ async fn handle_line(
             print!("{}", theme::death_screen(ui, &ctx.session()));
             return Ok(true);
         }
-        Command::Help => print!("{}", theme::help(ui)),
+        Command::Help => match crate::screen::current() {
+            Some(screen) => screen.borrow_mut().show_help(),
+            None => print!("{}", theme::help(ui)),
+        },
         Command::Update => {
             if commands::update::handle_repl(ui, ctx).await? {
                 return Ok(true);

@@ -183,11 +183,12 @@ fn the_reading_position_survives_a_resize_and_folds_above_it() {
     }));
     doc.reload(messages);
     doc.scroll_by(-30);
-    let top = text(&mut doc)[0].clone();
+    // The first line can be the question above, which is drawn to fit.
+    let top = text(&mut doc)[1].clone();
     doc.resize(40, 6);
-    assert_eq!(text(&mut doc)[0], top);
+    assert_eq!(text(&mut doc)[1], top);
     doc.set_detail(Detail::All);
-    assert_eq!(text(&mut doc)[0], top);
+    assert_eq!(text(&mut doc)[1], top);
 }
 
 #[test]

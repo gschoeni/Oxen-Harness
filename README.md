@@ -445,7 +445,8 @@ on an empty idle composer opens the rewind picker); **Ctrl-C** is the staged
 clear → confirm → exit. Multi-line pastes keep their lines, and a big paste
 collapses to a `[Paste #1, +240 lines]` chip that expands on send. Type `@`
 and a few letters to complete a workspace path (`look at @src/ma` → `@src/main.rs`),
-and `/help` lists every key.
+and the help page lists every key and command: press `?` with nothing typed, or
+**F1** anywhere, or click `? help`.
 
 The whole conversation stays in reach, at three levels of detail. **Ctrl+O**
 moves between them:
@@ -455,13 +456,18 @@ moves between them:
 - **everything** opens them all.
 
 Scroll with the wheel or **PgUp**/**PgDn**, even while a reply is streaming:
-what you are reading stays where it is. **Tab** on an empty composer moves the
-keys into the conversation. From there **↑**/**↓** walk it, **Enter** opens or
-folds the item you are on (an agent opens as a whole conversation of its own),
-**[** and **]** jump between your messages, **/** finds text even inside
-folded steps, **r** shows the stored JSON, **y** copies, and **Esc** goes back
-to writing. Clicking folds too, and dragging copies. When you leave, the
-conversation is printed into your terminal at the level it was showing.
+what you are reading stays where it is. The message being answered stays on the
+top line, and clicking it goes there. What arrives meanwhile is counted on the
+line above the composer, and clicking that goes to the end. **Ctrl+P** and
+**Ctrl+N** jump between your messages and **Ctrl+F** finds text, even inside
+folded steps, without leaving your draft.
+
+**Tab** on an empty composer moves the keys into the conversation. From there
+**↑**/**↓** walk it, **Enter** opens or folds the item you are on (an agent
+opens as a whole conversation of its own), **r** shows the stored JSON, **y**
+copies, and **Esc** goes back to writing. Clicking folds too, and dragging
+copies. When you leave, the conversation is printed into your terminal at the
+level it was showing.
 
 `--inline` (or `OXEN_HARNESS_INLINE=1`) prints the conversation straight into
 the terminal's scrollback, where Ctrl+O opens the last tool result.

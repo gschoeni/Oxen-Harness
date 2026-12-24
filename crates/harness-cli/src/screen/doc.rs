@@ -142,6 +142,15 @@ enum Scroll {
 pub(crate) struct Row {
     pub(crate) text: String,
     pub(crate) item: Option<ItemId>,
+    /// The question it stands for, which has scrolled out of view above.
+    pub(crate) asked: Option<ItemId>,
+}
+
+/// What has arrived below a reader who scrolled away from the end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum News {
+    Messages(usize),
+    Steps(usize),
 }
 
 struct Block {
@@ -172,6 +181,8 @@ pub(crate) struct Doc {
     /// Turns whose steps were opened while only the conversation shows.
     opened_turns: HashSet<usize>,
     scroll: Scroll,
+    /// The newest item there was when the reader left the end.
+    read_to: Option<ItemId>,
     /// The item keys act on, while browsing.
     pub(crate) cursor: Option<ItemId>,
     query: String,
@@ -197,6 +208,7 @@ impl Doc {
             folds: HashMap::new(),
             opened_turns: HashSet::new(),
             scroll: Scroll::Tail,
+            read_to: None,
             cursor: None,
             query: String::new(),
             found: Vec::new(),
@@ -712,6 +724,7 @@ impl Doc {
                     rows.push(Row {
                         item: text.is_some().then_some(block.id),
                         text: text.unwrap_or_default(),
+                        asked: None,
                     });
                 }
             }
@@ -722,6 +735,7 @@ impl Doc {
                 rows.push(Row {
                     text: text.clone(),
                     item: None,
+                    asked: None,
                 });
             }
         }
@@ -730,12 +744,20 @@ impl Doc {
             Row {
                 text: String::new(),
                 item: None,
+                asked: None,
             },
         );
         if let Some(cursor) = self.cursor {
             for row in rows.iter_mut().filter(|r| r.item == Some(cursor)) {
                 row.text = mark_cursor(&self.ui, &row.text);
             }
+        }
+        if let (Some(id), Some(row)) = (self.asked_above(&blocks, top), rows.first_mut()) {
+            *row = Row {
+                text: self.reminder(id),
+                item: None,
+                asked: Some(id),
+            };
         }
         (rows, total.saturating_sub(top + self.height))
     }
@@ -768,7 +790,101 @@ impl Doc {
         (top, total)
     }
 
+    /// The question whose answer is at `top`, when it has scrolled off above.
+    fn asked_above(&self, blocks: &[Block], top: usize) -> Option<ItemId> {
+        let mut at = 0;
+        let mut asked = None;
+        for block in blocks {
+            let question = self.is_question(block.id);
+            if at + usize::from(block.spaced) >= top {
+                // The next question is first in view, and speaks for itself.
+                return asked.filter(|_| !question);
+            }
+            if question {
+                asked = Some(block.id);
+            }
+            at += block.height();
+        }
+        asked
+    }
+
+    fn is_question(&self, id: ItemId) -> bool {
+        self.item(id)
+            .is_some_and(|i| matches!(i.body, Body::User(_)))
+    }
+
+    /// One row standing for a question, and which one it is.
+    fn reminder(&self, id: ItemId) -> String {
+        let Some(item) = self.item(id) else {
+            return String::new();
+        };
+        let Body::User(text) = &item.body else {
+            return String::new();
+        };
+        let place = format!("{} of {}", item.turn, self.turn);
+        let room = self.width.saturating_sub(7 + str_width(&place));
+        let text = fit(&clean(&text.replace('\n', " ")), room);
+        let gap = " ".repeat(room.saturating_sub(str_width(&text)) + 2);
+        let ui = &self.ui;
+        format!(
+            "  {} {}{gap}{}",
+            ui.accent("❯"),
+            ui.strong(&ui.cream(&text)),
+            ui.dim(&place)
+        )
+    }
+
+    /// Put `id` at the top of the window.
+    pub(crate) fn go_to(&mut self, id: ItemId) {
+        let blocks = self.blocks();
+        let above = blocks.iter().take_while(|b| b.id != id);
+        let top = above.map(Block::height).sum();
+        self.scroll_to_row(&blocks, top);
+    }
+
+    /// Go to the question before or after the one being read. Past the last
+    /// one is the end.
+    pub(crate) fn go_to_question(&mut self, down: bool) {
+        let blocks = self.blocks();
+        let (top, _) = self.top_of(&blocks);
+        let mut at = 0;
+        let mut before = None;
+        let mut after = None;
+        for block in &blocks {
+            let question = self.is_question(block.id);
+            if question && at < top {
+                before = Some(at);
+            } else if question && at > top && after.is_none() {
+                after = Some(at);
+            }
+            at += block.height();
+        }
+        match if down { after } else { before } {
+            Some(row) => self.scroll_to_row(&blocks, row),
+            None if down => self.scroll_to_end(),
+            None => {}
+        }
+    }
+
+    /// What has come in since the reader scrolled up.
+    pub(crate) fn news(&self) -> Option<News> {
+        let read_to = self.read_to.filter(|_| !self.following())?;
+        let fresh = self.items.iter().filter(|i| i.id > read_to);
+        let (said, steps) = fresh.fold((0, 0), |(said, steps), item| match item.body {
+            Body::User(_) | Body::Say(_) => (said + 1, steps),
+            _ => (said, steps + 1),
+        });
+        match (said, steps) {
+            (0, 0) => None,
+            (0, steps) => Some(News::Steps(steps)),
+            (said, _) => Some(News::Messages(said)),
+        }
+    }
+
     fn scroll_to_row(&mut self, blocks: &[Block], top: usize) {
+        if self.scroll == Scroll::Tail {
+            self.read_to = self.items.last().map(|i| i.id);
+        }
         let total = blocks.iter().map(Block::height).sum::<usize>() + self.live.len();
         if top >= total.saturating_sub(self.height) {
             self.scroll = Scroll::Tail;
@@ -822,7 +938,9 @@ impl Doc {
             if block.id == id {
                 let end = at + height;
                 if at < top || height >= self.height {
-                    self.scroll_to_row(&blocks, at);
+                    // Its first row would be under the question it answers.
+                    let covered = !block.spaced && self.asked_above(&blocks, at).is_some();
+                    self.scroll_to_row(&blocks, at.saturating_sub(usize::from(covered)));
                 } else if end > top + self.height {
                     self.scroll_to_row(&blocks, end - self.height);
                 }
@@ -926,10 +1044,7 @@ impl Doc {
         };
         if let Some(to) = to {
             self.cursor = Some(to);
-            let blocks = self.blocks();
-            let top = blocks.iter().take_while(|b| b.id != to);
-            let top = top.map(Block::height).sum();
-            self.scroll_to_row(&blocks, top);
+            self.go_to(to);
         }
     }
 
