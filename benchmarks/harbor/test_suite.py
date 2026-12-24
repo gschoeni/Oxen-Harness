@@ -1,0 +1,161 @@
+import json
+import os
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+import suite
+
+
+class SuiteTests(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.jobs = Path(temp.name)
+        self.reports = self.jobs / "published"
+        self.enterContext(patch.dict(os.environ, {"OXEN_BENCH_DIR": str(self.reports)}))
+
+    def test_pinned_catalog_has_unique_tasks_and_scopes(self):
+        self.assertEqual(len(suite.catalog()), 195)
+        self.assertEqual(len(suite.eligible()), 186)
+        self.assertEqual(sum(s == "deep-swe" for s in suite.eligible().values()), 108)
+
+    def finish(self, task="abs-stepped-slices", attempt=1, reward=0, effort="low"):
+        job = self.jobs / f"samplea{attempt}_{task}"
+        trial = job / f"{task}__trial{attempt}"
+        trial.mkdir(parents=True)
+        end = "2026-12-24T12:00:00Z"
+        (job / "result.json").write_text(
+            json.dumps({"finished_at": end, "n_total_trials": 1})
+        )
+        (trial / "result.json").write_text(
+            json.dumps(
+                {
+                    "finished_at": end,
+                    "task_name": "datacurve/" + task,
+                    "trial_name": trial.name,
+                    "reward_valid": reward is not None,
+                    "verifier_result": {"rewards": {"reward": reward}},
+                    "agent_info": {
+                        "name": "oxen-harness",
+                        "model_info": {"name": "deepseek-v4-1-flash"},
+                    },
+                    "agent_result": {
+                        "n_input_tokens": 100,
+                        "n_cache_tokens": 20,
+                        "n_output_tokens": 6,
+                        "metadata": {"reasoning_effort": effort},
+                    },
+                    "config": {"key": "private-value"},
+                }
+            )
+        )
+
+    def test_incremental_publish_separates_ungraded_and_preserves_valid_zeros(self):
+        self.finish()
+        self.finish("abs-module-cache-flags", reward=None)
+        self.finish("fastapi-implicit-head-options", effort="high")
+        (self.jobs / "samplea1_adaptive-rejection-sampler").mkdir()
+        report = suite.publish(self.jobs, "sample", 3)
+        self.assertFalse(report["comparable"])
+        self.assertEqual(report["summary"]["scored"], 1)
+        self.assertEqual(report["summary"]["passes"], 0)
+        self.assertEqual(report["summary"]["ungraded"], 2)
+        self.assertEqual(report["batch"]["pending"], ["adaptive-rejection-sampler"])
+        self.assertEqual(
+            report["batch"]["ungraded"],
+            ["abs-module-cache-flags", "fastapi-implicit-head-options"],
+        )
+        self.assertEqual(len(report["rows"]), 1)
+        self.assertNotIn("private-value", json.dumps(report))
+        self.finish(attempt=2, reward=1)
+        report = suite.publish(self.jobs, "sample", 3)
+        self.assertEqual(report["summary"]["scored"], 2)
+        self.assertEqual(report["summary"]["passes"], 1)
+        self.assertEqual(len(list(self.reports.glob("*.json"))), 1)
+        self.assertEqual(len(report["traces"]), 2)
+
+    def test_incomplete_job_never_contributes_a_pass(self):
+        self.finish(reward=1)
+        path = self.jobs / "samplea1_abs-stepped-slices/result.json"
+        path.write_text('{"finished_at":null}')
+        report = suite.publish(self.jobs, "sample", 1)
+        self.assertEqual(report["summary"]["scored"], 0)
+        self.assertEqual(report["batch"]["pending"], ["abs-stepped-slices"])
+
+    def test_fetch_only_pinned_task_files_and_reject_changed_content(self):
+        data = b"[task]\n"
+        tree = [
+            {
+                "path": "tasks/abs-stepped-slices/task.toml",
+                "mode": "100644",
+                "type": "blob",
+                "sha": suite.blob_id(data),
+            },
+            {"path": "tasks/abs-stepped-slices/solution/solve.sh", "type": "blob"},
+            {"path": "tasks/unselected/tests/file.py", "type": "blob"},
+        ]
+        target = self.jobs / "abs-stepped-slices/task.toml"
+        with patch("suite.download", return_value=data) as fetch:
+            suite.fetch_task(self.jobs, "abs-stepped-slices", "deep-swe", tree)
+            suite.fetch_task(self.jobs, "abs-stepped-slices", "deep-swe", tree)
+            fetch.assert_called_once()
+            self.assertEqual(target.read_bytes(), data)
+            target.write_text("local change")
+            with self.assertRaisesRegex(ValueError, "mismatch"):
+                suite.fetch_task(self.jobs, "abs-stepped-slices", "deep-swe", tree)
+
+    def test_resume_skips_every_existing_attempt_including_failed_grades(self):
+        self.finish(reward=0)
+        self.finish("abs-module-cache-flags", reward=None)
+        (self.jobs / "samplea1_adaptive-rejection-sampler").mkdir()
+        queue = suite.planned(self.jobs, "sample", 3)
+        self.assertEqual(len(queue), 3 * 186 - 3)
+        self.assertEqual(sum(i == 1 for i, _ in queue), 183)
+        self.assertIn((2, "abs-stepped-slices"), queue)
+        self.assertNotIn((1, "abs-stepped-slices"), queue)
+        with self.assertRaises(ValueError):
+            suite.planned(self.jobs, "../sample", 1)
+
+    def test_launch_isolates_credentials_and_only_uses_relay_for_offline_tasks(self):
+        from types import SimpleNamespace
+
+        args = SimpleNamespace(
+            tasks=self.jobs / "tasks",
+            jobs=self.jobs,
+            batch="sample",
+            clean_images=False,
+        )
+        self.enterContext(
+            patch.dict(
+                os.environ,
+                OXEN_API_KEY="private",
+                DOCKER_DEFAULT_PLATFORM="linux/arm64",
+            )
+        )
+        for slug, adapter, host in [
+            ("abs-stepped-slices", "relay:OfflineOxen", "127.0.0.1"),
+            ("regex-log", "oxen:Oxen", "host.docker.internal"),
+        ]:
+            task = args.tasks / slug
+            task.mkdir(parents=True)
+            (task / "task.toml").write_text('[environment]\ndocker_image="test"')
+            name = suite.job_name(args.batch, 1, slug)
+            (self.jobs / name).mkdir()
+            (self.jobs / name / "result.json").write_text("{}")
+            with patch(
+                "suite.subprocess.run", return_value=SimpleNamespace(returncode=0)
+            ) as launch:
+                self.assertTrue(suite.run_one(args, 1, slug, 9191, "temporary"))
+            command = launch.call_args.args[0]
+            self.assertIn(adapter, command)
+            self.assertNotIn("private", command)
+            env = launch.call_args.kwargs["env"]
+            self.assertNotIn("OXEN_API_KEY", env)
+            self.assertEqual(env["OXEN_HARBOR_KEY"], "temporary")
+            self.assertEqual(env["OXEN_HARBOR_URL"], f"http://{host}:9191/{name}/v1")
+            self.assertEqual(
+                env.get("DOCKER_DEFAULT_PLATFORM"),
+                None if host == "127.0.0.1" else "linux/amd64",
+            )

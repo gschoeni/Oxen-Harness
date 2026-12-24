@@ -61,7 +61,12 @@ class Oxen(BaseAgent):
         self._version = result.stdout.strip().removeprefix("oxen-harness ")
 
     async def run(
-        self, instruction: str, environment: BaseEnvironment, context: AgentContext
+        self,
+        instruction: str,
+        environment: BaseEnvironment,
+        context: AgentContext,
+        *,
+        local_port: int | None = None,
     ) -> None:
         if not self.model_name:
             raise ValueError("Choose the model with -m")
@@ -70,6 +75,9 @@ class Oxen(BaseAgent):
             "reasoning_effort": os.environ.get("OXEN_HARBOR_REASONING_EFFORT"),
         }
         env = sandbox_env()
+        if local_port is not None:
+            env["OXEN_BASE_URL"] = f"http://127.0.0.1:{local_port}/v1"
+            env["OXEN_API_KEY"] = "local"
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "instruction.txt"
             path.write_text(instruction, encoding="utf-8")

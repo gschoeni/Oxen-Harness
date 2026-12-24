@@ -146,6 +146,12 @@ def update_bench(jobs):
         "traces": traces,
         "summary": summarize(trials),
     }
+    print(f"Oxen Bench updated · {publish_report(report)}", file=sys.stderr)
+
+
+def publish_report(report):
+    """Replace a single result set atomically while Bench is reading it."""
+    key = report["id"]
     folder = Path(os.environ.get("OXEN_BENCH_DIR") or ROOT / "runs")
     folder.mkdir(parents=True, exist_ok=True)
     destination = folder / (key + ".json")
@@ -155,7 +161,7 @@ def update_bench(jobs):
             temp = Path(staging) / "report"
             temp.write_text(payload)
             temp.replace(destination)
-    print(f"Oxen Bench updated · {destination}", file=sys.stderr)
+    return destination
 
 
 def main(argv=None):
