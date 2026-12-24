@@ -176,6 +176,41 @@ interactive picker (with a row for typing your own answer), the desktop app a
 question card. Piped/non-interactive sessions skip the prompt and the agent
 proceeds with sensible defaults.
 
+### MCP servers
+
+In the terminal, the harness can call the tools of
+[MCP](https://modelcontextprotocol.io) servers it reaches over HTTP. The desktop app
+doesn't connect to them yet. List your servers in `~/.oxen-harness/mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "oxen": { "url": "https://hub.oxen.ai/mcp" },
+    "docs": {
+      "url": "https://example.com/mcp",
+      "headers": { "Authorization": "Bearer ${DOCS_KEY}" }
+    }
+  }
+}
+```
+
+The first entry is the Oxen Hub's own server, which works with a project's files and
+media. It isn't open to every account yet, and an account without access gets a note at
+startup saying so. A server on the Oxen host the harness talks to gets your Oxen API key,
+unless its entry sets its own `Authorization` header.
+
+A header value can name an environment variable as `${NAME}`, which keeps keys out of the
+file. A server whose variable isn't set is skipped with a note, and so is one run as a
+local command (stdio), which isn't supported yet. The first prompt waits up to 10 seconds
+for the servers to connect.
+
+Each tool reaches the model as `mcp__<server>__<tool>`, and what a server says about
+itself goes into the system prompt. Those names work in `~/.oxen-harness/tools.json` too:
+
+```json
+{ "disabled": ["mcp__oxen__generate"] }
+```
+
 ## Running models locally (llama.cpp)
 
 Instead of a remote endpoint, `oxen-harness` can run open-weight models on your

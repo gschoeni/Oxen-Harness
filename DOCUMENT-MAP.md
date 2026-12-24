@@ -211,6 +211,8 @@ When adding a new file to the project, update this document map.
 | `crates/harness-runtime/src/view_packages.rs` | Reviewed content hashes, local package snapshots and permission manifests. |
 | `crates/harness-host/src/workbench.rs` | Session-scoped host tools, Oxen executors, document and workflow transport API. |
 | `crates/harness-tools/src/views.rs` | Host-neutral list/open/inspect/run workflow tool contracts. |
+| `crates/harness-tools/src/mcp.rs` | Client for MCP servers over streamable HTTP; each server's tools as harness tools. |
+| `crates/harness-cli/src/mcp.rs` | Terminal startup: connects the servers in `~/.oxen-harness/mcp.json`. |
 | `crates/harness-tools/src/path_lock.rs` | File-write locks shared by independent agent and UI writers. |
 | `examples/views/notes/` | Ready-to-install plain-JavaScript document view. |
 | `examples/views/workflow/` | The bundled Oxen graph built and installed through the package SDK. |
