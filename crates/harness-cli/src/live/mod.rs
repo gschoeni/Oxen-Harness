@@ -309,6 +309,7 @@ struct Live {
     /// The rows on screen as last drawn, when it does.
     drawn: Vec<String>,
     drawn_at: Option<std::time::Instant>,
+    draft_selection: Option<owned::DraftSelection>,
 }
 
 impl Live {
@@ -397,6 +398,7 @@ impl Live {
             screen: None,
             drawn: Vec::new(),
             drawn_at: None,
+            draft_selection: None,
         }
     }
 
@@ -1195,6 +1197,104 @@ mod tests {
         let notice = l.notice.clone().unwrap_or_default();
         assert!(notice.contains("copied 11 characters"), "{notice:?}");
         assert_eq!(crate::screen::copied().as_deref(), Some("hello world"));
+    }
+
+    /// A live view on its own screen, drawn into a capture, with `draft` typed.
+    fn drafting(draft: &str) -> super::Live {
+        let (mut l, _) = super::test_support::capture_live(40, 16);
+        let store = std::sync::Arc::new(harness_store::HistoryStore::open_in_memory().unwrap());
+        let session = store
+            .create_session(&harness_store::SessionMeta::default())
+            .unwrap();
+        let screen = crate::screen::Screen::new(crate::theme::Ui::plain(), store, &session, "");
+        l.use_screen(std::rc::Rc::new(std::cell::RefCell::new(screen)));
+        l.composer.set_text(draft);
+        let plan = l.pinned_plan();
+        l.paint_screen(&plan, true);
+        l
+    }
+
+    /// The cell `word` starts at, as drawn.
+    fn cell(l: &super::Live, word: &str) -> (u16, u16) {
+        let rows = l.drawn.iter().map(|r| crate::screen::doc::plain(r));
+        let found = rows.enumerate().find_map(|(n, row)| {
+            let byte = row.find(word)?;
+            Some((n as u16, crate::width::str_width(&row[..byte]) as u16))
+        });
+        found.unwrap_or_else(|| panic!("{word:?} is not drawn: {:?}", l.drawn))
+    }
+
+    fn drag(l: &mut super::Live, from: (u16, u16), to: (u16, u16)) {
+        use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+        let left = MouseButton::Left;
+        let kinds = [
+            (MouseEventKind::Down(left), from),
+            (MouseEventKind::Drag(left), to),
+            (MouseEventKind::Up(left), to),
+        ];
+        for (kind, (row, column)) in kinds {
+            let modifiers = KeyModifiers::NONE;
+            l.screen_mouse(MouseEvent {
+                kind,
+                column,
+                row,
+                modifiers,
+            });
+        }
+    }
+
+    fn ctrl_c() -> crossterm::event::KeyEvent {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)
+    }
+
+    #[test]
+    fn a_drag_across_the_draft_copies_what_was_typed() {
+        let mut l = drafting("the quick brown fox jumps over the lazy dog, then naps");
+        let from = cell(&l, "brown");
+        let (row, column) = cell(&l, "naps");
+        assert!(row > from.0, "the draft should wrap: {:?}", l.drawn);
+        drag(&mut l, from, (row, column + 3));
+        assert!(
+            l.drawn.iter().any(|r| r.contains("\x1b[7mbrown")),
+            "{:?}",
+            l.drawn
+        );
+
+        assert!(l.screen_key(ctrl_c()).is_some());
+        let copied = crate::screen::copied();
+        let typed = "brown fox jumps over the lazy dog, then naps";
+        assert_eq!(copied.as_deref(), Some(typed));
+        assert!(
+            l.screen_key(ctrl_c()).is_none(),
+            "the next Ctrl+C is the composer's"
+        );
+    }
+
+    #[test]
+    fn copying_a_paste_chip_gives_back_the_paste() {
+        let chip = super::composer::stage_paste("one\ntwo\nthree");
+        let mut l = drafting(&format!("see {chip}"));
+        let end = cell(&l, "lines]");
+        let see = cell(&l, "see");
+        drag(&mut l, see, (end.0, end.1 + 5));
+        l.screen_key(ctrl_c());
+        let copied = crate::screen::copied();
+        assert_eq!(copied.as_deref(), Some("see one\ntwo\nthree"));
+    }
+
+    #[test]
+    fn a_click_or_a_key_leaves_nothing_selected_in_the_draft() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let mut l = drafting("hello there");
+        let there = cell(&l, "there");
+        drag(&mut l, there, there);
+        assert_eq!(l.draft_span(), None);
+        let hello = cell(&l, "hello");
+        drag(&mut l, hello, there);
+        assert!(l.draft_span().is_some());
+        l.handle_key(KeyEvent::new(KeyCode::Char('!'), KeyModifiers::NONE), 0);
+        assert_eq!(l.draft_span(), None);
     }
 
     #[test]

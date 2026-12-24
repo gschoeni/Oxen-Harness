@@ -3,14 +3,17 @@
 //! drawn as one frame.
 
 use std::io::Write;
+use std::ops::Range;
 use std::time::{Duration, Instant};
 
-use crossterm::event::{KeyCode, KeyEvent, MouseEvent};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use harness_agent::AgentEvent;
 
 use crate::ansi::{SYNC_BEGIN, SYNC_END};
 use crate::screen::Outcome;
+use crate::width::char_width;
 
+use super::composer::expand_pastes;
 use super::keys::Mode;
 use super::pinned::{PinnedPlan, SectionKind};
 use super::{KeyAction, Live};
@@ -18,6 +21,41 @@ use super::{KeyAction, Live};
 /// Text arrives faster than it can be read. Drawing it this often is smooth
 /// to the eye and leaves the rest of the time to the turn.
 const FRAME: Duration = Duration::from_millis(33);
+
+/// A drag across the draft. Its ends are places in the draft's text, which
+/// lets a copy give back what was typed without the wrapping or the prompt.
+pub(super) struct DraftSelection {
+    /// The draft it was made on. Any change to that ends it.
+    draft: Vec<char>,
+    from: Spot,
+    to: Spot,
+    dragged: bool,
+}
+
+/// Where the pointer is in the draft, as the two ends a selection stopping
+/// there would take. Over a char they surround it, and past a row's text both
+/// sit at the row's end.
+#[derive(Clone, Copy, PartialEq)]
+struct Spot {
+    before: usize,
+    after: usize,
+}
+
+impl Spot {
+    fn on(char: usize) -> Self {
+        Self {
+            before: char,
+            after: char + 1,
+        }
+    }
+
+    fn at(boundary: usize) -> Self {
+        Self {
+            before: boundary,
+            after: boundary,
+        }
+    }
+}
 
 impl Live {
     pub(super) fn owns_screen(&self) -> bool {
@@ -80,14 +118,104 @@ impl Live {
         let Some(screen) = self.screen.clone() else {
             return;
         };
-        let outcome = screen.borrow_mut().mouse(mouse);
+        let outcome = match self.draft_mouse(mouse) {
+            Some(outcome) => {
+                screen.borrow_mut().unselect();
+                outcome
+            }
+            None => screen.borrow_mut().mouse(mouse),
+        };
         self.settle(outcome);
         self.flush_paint();
+    }
+
+    /// Select in the draft, for a drag that starts there. `None` leaves the
+    /// event to the conversation.
+    fn draft_mouse(&mut self, mouse: MouseEvent) -> Option<Outcome> {
+        let at = (mouse.row as usize, mouse.column as usize);
+        match mouse.kind {
+            MouseEventKind::Down(MouseButton::Left) => {
+                self.draft_selection = None;
+                let spot = self.draft_spot(at, false)?;
+                self.draft_selection = Some(DraftSelection {
+                    draft: self.composer.chars().to_vec(),
+                    from: spot,
+                    to: spot,
+                    dragged: false,
+                });
+            }
+            MouseEventKind::Drag(MouseButton::Left) => {
+                let to = self.draft_selection.as_ref()?.to;
+                let to = self.draft_spot(at, true).unwrap_or(to);
+                let selection = self.draft_selection.as_mut()?;
+                selection.dragged |= to != selection.from;
+                selection.to = to;
+            }
+            MouseEventKind::Up(MouseButton::Left) => {
+                if !self.draft_selection.as_ref()?.dragged {
+                    self.draft_selection = None;
+                }
+            }
+            _ => return None,
+        }
+        Some(Outcome::Handled)
+    }
+
+    /// The place in the draft under a cell of the frame. Off the draft, `clamp`
+    /// takes its nearer end, the way a drag past the text does.
+    fn draft_spot(&self, (row, column): (usize, usize), clamp: bool) -> Option<Spot> {
+        let cols = self.cols as usize;
+        if self
+            .screen
+            .as_ref()
+            .is_some_and(|s| s.borrow().bar(cols).is_some())
+        {
+            return None;
+        }
+        let draft = self.draft_rows();
+        let top = self.draft_top();
+        let Some(line) = row.checked_sub(top).and_then(|n| draft.rows.get(n)) else {
+            let (first, last) = (draft.rows.first()?, draft.rows.last()?);
+            return clamp.then(|| match row < top {
+                true => Spot::at(first.start),
+                false => Spot::at(last.start + last.chars.len()),
+            });
+        };
+        let mut right = draft.indent();
+        if column < right {
+            return Some(Spot::at(line.start));
+        }
+        for (i, ch) in line.chars.iter().enumerate() {
+            right += char_width(*ch);
+            if column < right {
+                return Some(Spot::on(line.start + i));
+            }
+        }
+        Some(Spot::at(line.start + line.chars.len()))
+    }
+
+    /// The part of the draft a drag covers, while the draft is still the one
+    /// it was made on.
+    pub(super) fn draft_span(&self) -> Option<Range<usize>> {
+        let selection = self.draft_selection.as_ref().filter(|s| s.dragged)?;
+        if selection.draft != self.composer.chars() {
+            return None;
+        }
+        let start = selection.from.before.min(selection.to.before);
+        let end = selection.from.after.max(selection.to.after);
+        Some(start..end.min(selection.draft.len()))
     }
 
     /// Offer a key to the conversation. `None` leaves it to the composer.
     pub(super) fn screen_key(&mut self, key: KeyEvent) -> Option<KeyAction> {
         let screen = self.screen.clone()?;
+        let span = self.draft_span();
+        self.draft_selection = None;
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if let Some(span) = span.filter(|_| ctrl && key.code == KeyCode::Char('c')) {
+            let typed: String = self.composer.chars()[span].iter().collect();
+            return self.settle(Outcome::Copied(expand_pastes(&typed)));
+        }
         // Tab completes while there is something to complete, and the arrows
         // and Esc belong to whatever list is open above the composer.
         let busy = !self.composer.is_empty() || self.mode() != Mode::Compose;

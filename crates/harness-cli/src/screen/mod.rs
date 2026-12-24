@@ -900,6 +900,11 @@ impl Screen {
         Outcome::Handled
     }
 
+    /// End the selection here, for a press somewhere else.
+    pub(crate) fn unselect(&mut self) {
+        self.selection = None;
+    }
+
     fn click(&mut self, row: usize) {
         if let Some(asked) = self.shown.get(row).and_then(|r| r.asked) {
             self.doc().go_to(asked);
