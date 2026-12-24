@@ -1970,7 +1970,7 @@ mod tests {
     }
 
     #[test]
-    fn export_carries_imported_reasoning_through() {
+    fn export_carries_reasoning_through() {
         let store = store();
         let conv = crate::import::ImportedConversation {
             source_ref: "ext-2".into(),
@@ -1980,6 +1980,9 @@ mod tests {
             messages: vec![
                 serde_json::json!({"role": "user", "content": "why?"}),
                 serde_json::json!({"role": "assistant", "content": "because", "reasoning": "thinking it over"}),
+                serde_json::json!({"role": "user", "content": "and then?"}),
+                serde_json::json!({"role": "assistant", "content": "the end", "kept_reasoning": {
+                    "author": "deepseek-v4", "field": "reasoning_content", "text": "wrapping up"}}),
             ],
         };
         store.import_conversations("cursor", &[conv]).unwrap();
@@ -1987,6 +1990,10 @@ mod tests {
         let jsonl = store.export_chat_completions(&[id], true).unwrap();
         let line: serde_json::Value = serde_json::from_str(jsonl.lines().next().unwrap()).unwrap();
         assert_eq!(line["messages"][1]["reasoning"], "thinking it over");
+        assert_eq!(
+            line["messages"][3],
+            serde_json::json!({"role": "assistant", "content": "the end", "reasoning": "wrapping up"})
+        );
     }
 
     #[test]

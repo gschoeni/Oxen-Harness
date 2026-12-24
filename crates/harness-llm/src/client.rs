@@ -170,9 +170,10 @@ impl OxenClient {
     /// to abort generation. A stop is therefore a normal early return, not an
     /// error, so callers settle the turn cleanly rather than surfacing a failure.
     ///
-    /// A request carrying a `reasoning_effort` the model refuses (a 400 that
-    /// isn't a context overflow) is sent once more without it, and the reply
-    /// says so in [`AssembledMessage::reasoning_effort_dropped`].
+    /// A request refused over a part it can do without is sent once more without
+    /// that part (see `without_refused`). When the part was the reasoning
+    /// effort, the reply says so in
+    /// [`AssembledMessage::reasoning_effort_dropped`].
     pub async fn stream_chat<F>(
         &self,
         request: &ChatRequest,
@@ -188,19 +189,9 @@ impl OxenClient {
         let mut effort_dropped = false;
         if !resp.status().is_success() {
             let err = Self::api_error(resp).await?;
-            // A reasoning effort is a cost preference, not something the
-            // reply needs, and a model may refuse the level (gpt-5.5-pro
-            // takes no `low`) in words that never name the field. A 400 is
-            // deterministic, so one retry without it costs at most one
-            // refused request. An overflow would only be refused again.
-            let refused_effort = err.status() == Some(400)
-                && request.reasoning_effort.is_some()
-                && !err.is_context_overflow();
-            if !refused_effort {
+            let Some(plain) = without_refused(request, &err) else {
                 return Err(err);
-            }
-            let mut plain = request.clone();
-            plain.reasoning_effort = None;
+            };
             let Some(retried) = self.post_streaming(&plain, cancel).await? else {
                 return Ok(AssembledMessage::default());
             };
@@ -208,11 +199,11 @@ impl OxenClient {
                 return Err(Self::api_error(retried).await?);
             }
             resp = retried;
-            effort_dropped = true;
+            effort_dropped = plain.reasoning_effort != request.reasoning_effort;
         }
 
         let mut decoder = SseDecoder::new();
-        let mut assembler = StreamAssembler::new();
+        let mut assembler = StreamAssembler::by(request.model.clone());
         let mut stream = resp.bytes_stream();
 
         let mut cancelled = false;
@@ -309,6 +300,37 @@ impl OxenClient {
     }
 }
 
+/// `request` without the parts that may have got it refused, or `None` when it
+/// would only be refused again.
+///
+/// The reply can do without two of them. A reasoning effort is a cost
+/// preference, and a model may refuse the level (gpt-5.5-pro takes no `low`) in
+/// words that never name the field. Its own earlier reasoning makes for a
+/// better reply, but a server may write it and still not read it. Because a
+/// 400 is deterministic, one retry costs at most one refused request.
+///
+/// The reasoning goes even when the refusal names the effort. A server may
+/// refuse both, and with one retry, keeping it could end a turn that would have
+/// gone through had no reasoning been kept at all.
+fn without_refused(request: &ChatRequest, refusal: &LlmError) -> Option<ChatRequest> {
+    if refusal.status() != Some(400) || refusal.is_context_overflow() {
+        return None;
+    }
+    let mut messages = request.messages.iter();
+    let replays = messages.any(|m| m.reasoning_for(&request.model).is_some());
+    let said = refusal.to_string().to_lowercase();
+    let over_reasoning = said.contains("reasoning") && !said.contains("effort");
+
+    let mut plain = request.clone();
+    if !(replays && over_reasoning) {
+        plain.reasoning_effort = None;
+    }
+    for message in &mut plain.messages {
+        message.reasoning = None;
+    }
+    (replays || request.reasoning_effort.is_some()).then_some(plain)
+}
+
 /// Pull a human-readable reason out of an Oxen API error body, so callers show
 /// "You have run out of credits." rather than a wall of raw JSON. Oxen's shape is
 /// `{"error":{"type":..,"title":..,"detail":..},"status":..,"status_message":..}`,
@@ -345,7 +367,7 @@ pub(crate) fn extract_api_error(body: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::ChatMessage;
+    use crate::types::{ChatMessage, Reasoning, ReasoningField};
 
     #[tokio::test]
     async fn chat_parses_a_completion() {
@@ -573,6 +595,78 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err.status(), Some(400));
+    }
+
+    #[tokio::test]
+    async fn a_server_that_wont_read_reasoning_back_is_asked_without_it() {
+        let mut server = mockito::Server::new_async().await;
+        let body = |r: &mockito::Request| -> serde_json::Value {
+            serde_json::from_slice(r.body().unwrap()).unwrap()
+        };
+        let replays =
+            move |r: &mockito::Request| body(r)["messages"][1].get("reasoning_content").is_some();
+        let refused = server
+            .mock("POST", "/chat/completions")
+            .match_request(replays)
+            .with_status(400)
+            .with_body(r#"{"error":{"message":"property 'reasoning_content' is unsupported"}}"#)
+            .expect(1)
+            .create_async()
+            .await;
+        let plain = server
+            .mock("POST", "/chat/completions")
+            .match_request(move |r| !replays(r) && body(r)["reasoning_effort"] == "low")
+            .with_header("content-type", "text/event-stream")
+            .with_body("data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ox\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+            .expect(1)
+            .create_async()
+            .await;
+        let client = OxenClient::new(server.url(), "sk-test", "deepseek-v4");
+        let earlier = ChatMessage {
+            reasoning: Some(Reasoning {
+                author: "deepseek-v4".into(),
+                field: ReasoningField::ReasoningContent,
+                text: "They want an animal.".into(),
+            }),
+            ..ChatMessage::assistant("A cow?")
+        };
+        let messages = vec![ChatMessage::user("guess"), earlier, ChatMessage::user("no")];
+        let req = ChatRequest::new("deepseek-v4", messages)
+            .streaming(true)
+            .with_reasoning_effort(Some("low".into()));
+
+        let reply = client
+            .stream_chat(&req, &CancellationToken::new(), |_| {})
+            .await
+            .unwrap();
+
+        assert_eq!(reply.content, "ox");
+        assert!(!reply.reasoning_effort_dropped);
+        refused.assert_async().await;
+        plain.assert_async().await;
+
+        // Some servers name the effort in words of their own.
+        server.reset();
+        server
+            .mock("POST", "/chat/completions")
+            .match_request(move |r| body(r).get("reasoning_effort").is_some())
+            .with_status(400)
+            .with_body(r#"{"error":{"message":"'reasoning.effort' does not support 'low'"}}"#)
+            .create_async()
+            .await;
+        server
+            .mock("POST", "/chat/completions")
+            .match_request(move |r| body(r).get("reasoning_effort").is_none())
+            .with_header("content-type", "text/event-stream")
+            .with_body("data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ox\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+            .create_async()
+            .await;
+        let reply = client
+            .stream_chat(&req, &CancellationToken::new(), |_| {})
+            .await
+            .unwrap();
+        assert_eq!(reply.content, "ox");
+        assert!(reply.reasoning_effort_dropped);
     }
 
     #[tokio::test]
