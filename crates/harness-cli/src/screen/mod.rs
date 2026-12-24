@@ -733,7 +733,7 @@ impl Screen {
                 }
                 _ => return Outcome::Ignored,
             },
-            _ if ctrl || alt => return Outcome::Ignored,
+            code if ctrl || alt => return self.chord(code, ctrl, typing),
             code => return self.browse(code),
         }
         Outcome::Handled
@@ -744,6 +744,58 @@ impl Screen {
         if self.focus == Focus::Browse {
             self.doc().start_browsing(down);
         }
+    }
+
+    /// Whether the find box or the keys of the step browser stand where the
+    /// draft was.
+    pub(crate) fn covers_draft(&self) -> bool {
+        self.focus != Focus::Composer
+    }
+
+    /// Paste where the draft was. Only the find box takes text, and a line of
+    /// it at a time, since that is all a row can match.
+    pub(crate) fn paste(&mut self, text: &str) {
+        if let Focus::Find(before, _) = &self.focus {
+            let line = doc::clean(text.trim().lines().next().unwrap_or_default());
+            self.find(format!("{before}{line}"));
+        }
+    }
+
+    /// Look for `text`, staying on the match it is on while that still matches.
+    fn find(&mut self, text: String) {
+        self.doc().set_query(&text);
+        if self.doc().matches().0 == 0 {
+            self.doc().step_match(false);
+        }
+        if let Focus::Find(finding, _) = &mut self.focus {
+            *finding = text;
+        }
+    }
+
+    /// A key pressed with Ctrl or Alt while the draft is covered. Nearly all of
+    /// them edit the draft or send it, and nobody can see what they would do.
+    fn chord(&mut self, code: KeyCode, ctrl: bool, typing: bool) -> Outcome {
+        let finding = match &self.focus {
+            Focus::Find(text, _) => Some(text.clone()),
+            _ => None,
+        };
+        match (code, finding) {
+            (KeyCode::Char('c'), _) if ctrl => return Outcome::Ignored,
+            (KeyCode::Char('d'), _) if ctrl && !typing => return Outcome::Ignored,
+            // Reading the clipboard ends in `paste`.
+            (KeyCode::Char('v'), Some(_)) if ctrl => return Outcome::Ignored,
+            // These watch and stop running agents.
+            (KeyCode::Char('0'..='9' | '[' | ']' | 'x') | KeyCode::Left | KeyCode::Right, _)
+                if !ctrl =>
+            {
+                return Outcome::Ignored
+            }
+            (KeyCode::Char('u'), Some(_)) if ctrl => self.find(String::new()),
+            (KeyCode::Char('w'), Some(text)) if ctrl => self.find(without_last_word(&text)),
+            (KeyCode::Backspace, Some(text)) => self.find(without_last_word(&text)),
+            _ => {}
+        }
+        Outcome::Handled
     }
 
     fn browse(&mut self, code: KeyCode) -> Outcome {
@@ -770,19 +822,14 @@ impl Screen {
                 KeyCode::Down => self.doc().step_match(true),
                 KeyCode::Backspace => {
                     text.pop();
-                    self.doc().set_query(&text);
+                    self.find(text);
                 }
                 KeyCode::Char(c) => {
                     text.push(c);
-                    self.doc().set_query(&text);
-                    // Keep to the match it is on while that still matches.
-                    if self.doc().matches().0 == 0 {
-                        self.doc().step_match(false);
-                    }
+                    self.find(text);
                 }
                 _ => {}
             }
-            self.focus = Focus::Find(text, writing);
             return Outcome::Handled;
         }
         match code {
@@ -848,11 +895,16 @@ impl Screen {
         }
     }
 
-    fn write_again(&mut self) {
+    /// Give the draft its place back, with the conversation left where it is.
+    pub(crate) fn uncover_draft(&mut self) {
         self.selection = None;
         self.views.truncate(1);
         self.focus = Focus::Composer;
         self.doc().set_query("");
+    }
+
+    fn write_again(&mut self) {
+        self.uncover_draft();
         self.doc().scroll_to_end();
     }
 
@@ -977,6 +1029,11 @@ impl Screen {
         });
         rows.collect::<Vec<_>>().join("\n")
     }
+}
+
+fn without_last_word(text: &str) -> String {
+    let kept = text.trim_end();
+    kept.trim_end_matches(|c: char| !c.is_whitespace()).into()
 }
 
 fn cells(text: &str, left: usize, right: usize) -> String {

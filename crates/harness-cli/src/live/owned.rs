@@ -62,6 +62,13 @@ impl Live {
         self.screen.is_some()
     }
 
+    /// Whether something on the harness's own screen stands where the draft was.
+    pub(super) fn draft_is_covered(&self) -> bool {
+        self.screen
+            .as_ref()
+            .is_some_and(|s| s.borrow().covers_draft())
+    }
+
     /// Whether an event says something the stored conversation won't.
     pub(super) fn is_news(&self, event: &AgentEvent) -> bool {
         !self.owns_screen()

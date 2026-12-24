@@ -1422,7 +1422,7 @@ fn amount(text: &str) -> String {
 
 /// Tabs to spaces and control characters out, since a stray one in a tool's
 /// output would move the cursor under the rest of the frame.
-fn clean(line: &str) -> String {
+pub(super) fn clean(line: &str) -> String {
     let line = line.replace('\t', "    ");
     line.chars().filter(|c| !c.is_control()).collect()
 }

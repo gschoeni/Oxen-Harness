@@ -818,7 +818,17 @@ impl Live {
     /// one, and clearing it first lets this key's own result, like a copy, show.
     pub(super) fn idle_key(&mut self, key: KeyEvent, queue_len: usize) -> KeyAction {
         self.set_notice(None);
-        self.handle_key(key, queue_len)
+        let action = self.handle_key(key, queue_len);
+        // With nothing to interrupt, Ctrl+C clears the draft, which shouldn't
+        // happen to one that is out of sight.
+        if matches!(action, KeyAction::Interrupt) && self.draft_is_covered() {
+            if let Some(screen) = self.screen.as_ref().filter(|_| !self.composer.is_empty()) {
+                screen.borrow_mut().uncover_draft();
+                self.request_paint();
+                return KeyAction::Redraw;
+            }
+        }
+        action
     }
 
     /// Translate a keystroke into a [`KeyAction`], mutating the composer / focus
@@ -1018,6 +1028,12 @@ impl Live {
     /// The one exception is the inline queue-item editor, which is a single
     /// line: pasting there still flattens newlines to spaces.
     fn insert_paste(&mut self, text: &str) {
+        if self.draft_is_covered() {
+            if let Some(screen) = &self.screen {
+                screen.borrow_mut().paste(text);
+            }
+            return;
+        }
         let rewritten = crate::media::rewrite_paste(text);
         let text = rewritten.as_deref().unwrap_or(text);
         if let Some(edit) = self.edit.as_mut() {
@@ -1060,6 +1076,7 @@ impl Live {
     /// to an ordinary paste for terminals that pass Ctrl+V through.
     fn paste_clipboard(&mut self) -> KeyAction {
         match crate::media::paste_from_clipboard() {
+            crate::media::ClipboardPaste::Image(_) if self.draft_is_covered() => KeyAction::None,
             crate::media::ClipboardPaste::Image(label) => {
                 self.insert_paste(&format!("{label} "));
                 KeyAction::Redraw
@@ -1267,6 +1284,47 @@ mod tests {
             l.screen_key(ctrl_c()).is_none(),
             "the next Ctrl+C is the composer's"
         );
+    }
+
+    #[test]
+    fn a_draft_out_of_sight_stays_as_it_is() {
+        let mut l = drafting("a long draft");
+        let found = |l: &super::Live| {
+            let bar = l.screen.as_ref().unwrap().borrow().bar(80).unwrap();
+            crate::screen::doc::plain(&bar[0]).trim().to_string()
+        };
+        l.idle_key(ctrl(KeyCode::Char('f')), 0);
+        l.insert_paste("needle in hay\nand more\n");
+        assert_eq!(found(&l), "find needle in hay   nothing found");
+        l.idle_key(ctrl(KeyCode::Char('w')), 0);
+        assert_eq!(found(&l), "find needle in    nothing found");
+        l.idle_key(ctrl(KeyCode::Char('u')), 0);
+        assert_eq!(found(&l), "find");
+        l.insert_paste("if\tx\u{1b}[2J");
+        let bar = l.screen.as_ref().unwrap().borrow().bar(80).unwrap();
+        assert!(bar[0].contains("if    x[2J"), "{bar:?}");
+        l.idle_key(ctrl(KeyCode::Char('u')), 0);
+        for chord in ['k', 'j', 'g', 'q'] {
+            let action = l.idle_key(ctrl(KeyCode::Char(chord)), 0);
+            assert!(matches!(action, KeyAction::Redraw), "{chord} {action:?}");
+        }
+        assert_eq!(l.composer.text(), "a long draft");
+        // The first Ctrl+C at rest shows the draft, and only the next is about it.
+        l.idle_key(ctrl_c(), 0);
+        assert!(!l.draft_is_covered());
+        assert_eq!(l.composer.text(), "a long draft");
+        assert!(matches!(l.idle_key(ctrl_c(), 0), KeyAction::Interrupt));
+
+        // Walking the steps covers it too, and has no text for a paste.
+        l.composer.set_text("");
+        l.idle_key(key(KeyCode::Tab), 0);
+        assert!(l.draft_is_covered());
+        l.composer.set_text("a long draft");
+        l.insert_paste("pasted");
+        l.idle_key(ctrl(KeyCode::Char('u')), 0);
+        assert_eq!(l.composer.text(), "a long draft");
+        // During a turn it is still the way to stop.
+        assert!(matches!(l.handle_key(ctrl_c(), 0), KeyAction::Interrupt));
     }
 
     #[test]
