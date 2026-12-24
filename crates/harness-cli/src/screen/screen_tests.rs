@@ -343,3 +343,78 @@ fn finding_from_a_draft_goes_back_to_it() {
     assert_eq!(screen.focus, Focus::Composer);
     assert!(shows(&mut screen, "answer 1 line 7"), "the place is kept");
 }
+
+/// The row and column `text` starts at, as last drawn.
+fn cell(screen: &mut Screen, text: &str) -> (u16, u16) {
+    let drawn = screen.frame(60, 12, Vec::new());
+    let row = drawn.iter().position(|r| r.contains(text)).unwrap();
+    let line = doc::plain(&drawn[row]);
+    let before = &line[..line.find(text).unwrap()];
+    (row as u16, crate::width::str_width(before) as u16)
+}
+
+fn highlight_text(screen: &mut Screen, text: &str) {
+    let (row, column) = cell(screen, text);
+    let end = column + text.len() as u16 - 1;
+    let left = MouseButton::Left;
+    screen.mouse(at(MouseEventKind::Down(left), row, column));
+    screen.mouse(at(MouseEventKind::Drag(left), row, end));
+    screen.mouse(at(MouseEventKind::Up(left), row, end));
+}
+
+#[test]
+fn a_highlight_keeps_its_text_while_a_reply_grows_and_is_stored() {
+    let (store, session, mut screen) = long_chat();
+    let ui = Ui::plain();
+    let thought = "one\n\ntwo\n\nthree";
+    let reply = "alpha one\n\nbravo two\n\n";
+    let more = "charlie three\n\ndelta four\n\n";
+    screen.writing.think(thought);
+    screen.writing.say(&ui, reply);
+    highlight_text(&mut screen, "bravo two");
+    let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+    let highlighted = rows(&mut screen);
+
+    screen.writing.say(&ui, more);
+    assert_eq!(rows(&mut screen), highlighted);
+    let message = json!({"role": "assistant", "content": format!("{reply}{more}"),
+                         "reasoning_content": thought});
+    store.append_message(&session, &message).unwrap();
+    screen.sync();
+    assert_eq!(rows(&mut screen), highlighted);
+    screen.frame(60, 3, Vec::new());
+    assert_eq!(
+        rows(&mut screen),
+        highlighted,
+        "a shorter window loses nothing"
+    );
+    let copied = screen.key(ctrl_c, false);
+    assert_eq!(copied, Outcome::Copied("bravo two".into()));
+    assert!(shows(&mut screen, "delta four"), "it follows the end again");
+
+    highlight_text(&mut screen, "bravo two");
+    screen.writing.say(&ui, &"later\n\n".repeat(20));
+    rows(&mut screen);
+    screen.mouse(at(MouseEventKind::ScrollUp, 5, 5));
+    assert!(
+        shows(&mut screen, "bravo two"),
+        "scrolling starts from there"
+    );
+}
+
+#[test]
+fn opening_a_step_near_the_top_keeps_it_in_view() {
+    let (store, session) = store();
+    for n in 1..=4 {
+        say(&store, &session, "user", &format!("question {n}"));
+        let thought: Vec<String> = (1..=6).map(|l| format!("idea {n} {l}")).collect();
+        let message = json!({"role": "assistant",
+                             "content": format!("reply {n} a\n\nreply {n} b\n\nreply {n} c"),
+                             "reasoning_content": thought.join("\n")});
+        store.append_message(&session, &message).unwrap();
+    }
+    let mut screen = screen(&store, &session);
+    let (row, column) = cell(&mut screen, "thought");
+    click(&mut screen, row, column);
+    assert!(shows(&mut screen, "▾ thought"));
+}

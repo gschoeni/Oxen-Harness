@@ -400,6 +400,7 @@ pub(crate) struct Screen {
     pub(crate) writing: Writing,
     /// The window as last drawn, for telling what a click landed on.
     shown: Vec<Row>,
+    height: usize,
     below: usize,
     /// Where the rule under the conversation was drawn, and from which column
     /// on it offers help.
@@ -426,6 +427,7 @@ impl Screen {
             focus: Focus::Composer,
             writing: Writing::default(),
             shown: Vec::new(),
+            height: 0,
             below: 0,
             rule_at: std::cell::Cell::new((usize::MAX, 0)),
             selection: None,
@@ -457,6 +459,7 @@ impl Screen {
         let mut view = View::new(self.ui.clone(), detail, session, None);
         view.doc.keep_notes_of(&self.views[0].doc);
         self.views = vec![view];
+        self.selection = None;
         self.focus = Focus::Composer;
         self.sync();
     }
@@ -534,11 +537,22 @@ impl Screen {
         if !browsing {
             doc.cursor = None;
         }
-        doc.resize(cols, rows);
+        let reflowed = doc.resize(cols, rows);
         doc.set_live(live);
-        let (window, below) = doc.window();
+        if reflowed {
+            self.unselect();
+        }
+        let (mut window, below) = self.doc().window();
         self.below = below;
-        let mut drawn: Vec<String> = window.iter().map(|r| r.text.clone()).collect();
+        if self.selection.is_some() {
+            // Holding the scroll position isn't enough. A reply's thought folds
+            // when the reply is stored, which moves the text under a highlight.
+            window = std::mem::take(&mut self.shown);
+            // Rows a shorter window has no room for may be what is highlighted.
+            window.resize(rows.max(window.len()), Row::default());
+        }
+        let mut drawn: Vec<String> = window.iter().take(rows).map(|r| r.text.clone()).collect();
+        self.height = rows;
         if let Some(selection) = self.selection.filter(|_| self.dragged) {
             for (n, row) in drawn.iter_mut().enumerate() {
                 if let Some((left, right)) = selection.columns(n) {
@@ -674,6 +688,12 @@ impl Screen {
     /// `typing` is whether the composer has anything in it, or any other use
     /// for the keys that move.
     pub(crate) fn key(&mut self, key: KeyEvent, typing: bool) -> Outcome {
+        let outcome = self.press(key, typing);
+        self.let_go();
+        outcome
+    }
+
+    fn press(&mut self, key: KeyEvent, typing: bool) -> Outcome {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
@@ -829,6 +849,7 @@ impl Screen {
     }
 
     fn write_again(&mut self) {
+        self.selection = None;
         self.views.truncate(1);
         self.focus = Focus::Composer;
         self.doc().set_query("");
@@ -868,8 +889,14 @@ impl Screen {
     // --- mouse --------------------------------------------------------------
 
     pub(crate) fn mouse(&mut self, mouse: MouseEvent) -> Outcome {
+        let outcome = self.point(mouse);
+        self.let_go();
+        outcome
+    }
+
+    fn point(&mut self, mouse: MouseEvent) -> Outcome {
         let at = (mouse.row as usize, mouse.column as usize);
-        let inside = at.0 < self.shown.len();
+        let inside = at.0 < self.height;
         match mouse.kind {
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
                 self.selection = None;
@@ -878,8 +905,12 @@ impl Screen {
                 self.doc().scroll_by(rows);
             }
             MouseEventKind::Down(MouseButton::Left) => {
-                self.selection = inside.then_some(Selection { from: at, to: at });
+                self.unselect();
                 self.dragged = false;
+                if inside {
+                    self.selection = Some(Selection { from: at, to: at });
+                    self.doc().hold();
+                }
                 let (rule, help) = self.rule_at.get();
                 if at.0 == rule && at.1 >= help && !self.view().is_help {
                     self.show_help();
@@ -888,7 +919,7 @@ impl Screen {
                 }
             }
             MouseEventKind::Drag(MouseButton::Left) => {
-                let last = self.shown.len().saturating_sub(1);
+                let last = self.height.saturating_sub(1);
                 let Some(selection) = self.selection.as_mut() else {
                     return Outcome::Ignored;
                 };
@@ -900,7 +931,9 @@ impl Screen {
                     return Outcome::Ignored;
                 }
                 if !self.dragged {
-                    self.selection = None;
+                    // Opening a step scrolls to it from where the window goes
+                    // once nothing holds it.
+                    self.unselect();
                     self.click(at.0);
                 }
             }
@@ -912,6 +945,16 @@ impl Screen {
     /// End the selection here, for a press somewhere else.
     pub(crate) fn unselect(&mut self) {
         self.selection = None;
+        self.let_go();
+    }
+
+    /// Stop holding the window still, unless something in it is highlighted.
+    fn let_go(&mut self) {
+        if self.selection.is_none() {
+            for view in &mut self.views {
+                view.doc.let_go();
+            }
+        }
     }
 
     fn click(&mut self, row: usize) {

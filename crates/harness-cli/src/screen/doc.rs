@@ -148,7 +148,7 @@ enum Scroll {
 }
 
 /// One row of the window.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Row {
     pub(crate) text: String,
     pub(crate) item: Option<ItemId>,
@@ -208,6 +208,9 @@ pub(crate) struct Doc {
     /// Turns whose steps were opened while only the conversation shows.
     opened_turns: HashSet<usize>,
     scroll: Scroll,
+    /// Set while the window is held still, to whether it was following the
+    /// end before that and goes back to it after.
+    held: Option<bool>,
     /// The newest item there was when the reader left the end.
     read_to: Option<ItemId>,
     /// The item keys act on, while browsing.
@@ -235,6 +238,7 @@ impl Doc {
             folds: HashMap::new(),
             opened_turns: HashSet::new(),
             scroll: Scroll::Tail,
+            held: None,
             read_to: None,
             cursor: None,
             query: String::new(),
@@ -725,9 +729,10 @@ impl Doc {
 
     // --- the window ---------------------------------------------------------
 
-    pub(crate) fn resize(&mut self, width: usize, height: usize) {
-        self.width = width.max(20);
+    /// Returns whether rows were laid out for another width.
+    pub(crate) fn resize(&mut self, width: usize, height: usize) -> bool {
         self.height = height.max(1);
+        std::mem::replace(&mut self.width, width.max(20)) != self.width
     }
 
     /// The rows in view, and how many rows are below them.
@@ -764,14 +769,7 @@ impl Doc {
                 });
             }
         }
-        rows.resize(
-            self.height,
-            Row {
-                text: String::new(),
-                item: None,
-                asked: None,
-            },
-        );
+        rows.resize(self.height, Row::default());
         if let Some(cursor) = self.cursor {
             for row in rows.iter_mut().filter(|r| r.item == Some(cursor)) {
                 row.text = mark_cursor(&self.ui, &row.text);
@@ -821,7 +819,7 @@ impl Doc {
                 start + row
             }
         };
-        if top >= furthest {
+        if top >= furthest && self.held.is_none() {
             self.scroll = Scroll::Tail;
             return (furthest, total);
         }
@@ -919,7 +917,27 @@ impl Doc {
         }
     }
 
+    /// Keep the window where it is, whatever arrives, until [`Doc::let_go`].
+    pub(crate) fn hold(&mut self) {
+        let blocks = self.blocks();
+        let (top, _) = self.top_of(&blocks);
+        if self.following() {
+            self.read_to = self.items.last().map(|i| i.id);
+        }
+        self.held = Some(self.following());
+        self.scroll = anchor_at(&blocks, top);
+    }
+
+    /// Go back to following the end if that is what [`Doc::hold`] stopped.
+    /// Scrolling somewhere in the meantime lets go too, and stays there.
+    pub(crate) fn let_go(&mut self) {
+        if self.held.take() == Some(true) {
+            self.scroll = Scroll::Tail;
+        }
+    }
+
     fn scroll_to_row(&mut self, blocks: &[Block], top: usize) {
+        self.held = None;
         if self.scroll == Scroll::Tail {
             self.read_to = self.items.last().map(|i| i.id);
         }
@@ -948,6 +966,7 @@ impl Doc {
     }
 
     pub(crate) fn scroll_to_end(&mut self) {
+        self.held = None;
         self.scroll = Scroll::Tail;
     }
 
