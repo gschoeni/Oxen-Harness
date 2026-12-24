@@ -9,7 +9,10 @@
 //! in [`crate::media`], but the text never leaves the process — there is no
 //! file to attach, so it round-trips through this registry instead.
 
+use std::collections::HashMap;
 use std::sync::Mutex;
+
+use super::text::wrap_line;
 
 /// A paste bulky enough to collapse into a chip: more lines than this…
 const PASTE_MAX_LINES: usize = 10;
@@ -127,11 +130,6 @@ impl Composer {
     /// The buffer split into its visual lines (on `\n`).
     pub(super) fn lines(&self) -> Vec<String> {
         self.text().split('\n').map(str::to_string).collect()
-    }
-
-    /// How many lines the buffer spans (at least 1).
-    pub(super) fn line_count(&self) -> usize {
-        1 + self.buf.iter().filter(|&&c| c == '\n').count()
     }
 
     /// The caret's `(line, column)`, both 0-based.
@@ -293,30 +291,31 @@ impl Composer {
         self.cursor = self.line_starts()[line] + self.line_len(line);
     }
 
-    /// Move the caret up one line, keeping the column where possible. Returns
-    /// `false` when already on the first line (the caller then recalls history
-    /// or focuses the queue).
-    pub(super) fn move_up(&mut self) -> bool {
-        let (line, col) = self.line_col();
-        if line == 0 {
-            return false;
+    /// Moves the caret one row up or down in the draft as it wraps at `width`,
+    /// keeping the column where the row allows. False when there is no row that
+    /// way, which is where the arrows walk the prompt history.
+    pub(super) fn move_row(&mut self, up: bool, width: usize) -> bool {
+        let mut rows = Vec::new();
+        for (line, at) in self.lines().iter().zip(self.line_starts()) {
+            let line: Vec<char> = line.chars().collect();
+            for (start, row) in wrap_line(&line, width) {
+                let end = at + start + row.len();
+                // Where a line wraps, the spot just past a row's last char is
+                // the next row's first, so the caret stops one short of it.
+                let wraps = end < at + line.len();
+                rows.push((at + start, end - usize::from(wraps)));
+            }
         }
-        let target = line - 1;
-        let col = col.min(self.line_len(target));
-        self.cursor = self.line_starts()[target] + col;
-        true
-    }
-
-    /// Move the caret down one line, keeping the column where possible. Returns
-    /// `false` when already on the last line (the caller then recalls history).
-    pub(super) fn move_down(&mut self) -> bool {
-        let (line, col) = self.line_col();
-        if line + 1 >= self.line_count() {
+        let row = rows.partition_point(|&(start, _)| start <= self.cursor) - 1;
+        let target = if up {
+            row.checked_sub(1)
+        } else {
+            Some(row + 1)
+        };
+        let Some(&(start, last)) = target.and_then(|t| rows.get(t)) else {
             return false;
-        }
-        let target = line + 1;
-        let col = col.min(self.line_len(target));
-        self.cursor = self.line_starts()[target] + col;
+        };
+        self.cursor = (start + self.cursor - rows[row].0).min(last);
         true
     }
 
@@ -341,15 +340,17 @@ fn is_word_char(c: char) -> bool {
     c.is_alphanumeric()
 }
 
-/// Recallable input history: past submissions plus a scratch slot for the
-/// in-progress draft, so Up/Down walk into the past and back without losing what
-/// you were typing. `pos == entries.len()` means "the live draft" (not recalling).
+/// Recallable input history: past submissions plus the in-progress draft at
+/// `pos == entries.len()`. Whatever the box held is kept when Up or Down leaves
+/// it, so walking into the past and back never loses typing, whether that was
+/// the draft or an edit to an old prompt.
 #[derive(Default)]
 pub(super) struct History {
     entries: Vec<String>,
     pos: usize,
-    /// The live draft stashed when stepping back into history, restored on return.
-    draft: String,
+    /// What the box held at each place the arrows left, until the next send
+    /// or switch to another box.
+    held: HashMap<usize, String>,
 }
 
 impl History {
@@ -360,7 +361,7 @@ impl History {
         Self {
             entries,
             pos,
-            draft: String::new(),
+            held: HashMap::new(),
         }
     }
 
@@ -376,36 +377,60 @@ impl History {
             self.entries.push(line.to_string());
         }
         self.pos = self.entries.len();
+        self.held.clear();
     }
 
-    /// Recall the previous entry, stashing the live `draft` the first time we
-    /// step off it. Returns the text to show, or `None` at the oldest entry.
-    pub(super) fn prev(&mut self, draft: &str) -> Option<String> {
-        if self.pos == 0 || self.entries.is_empty() {
+    /// The text to show one entry back, or `None` at the oldest.
+    pub(super) fn prev(&mut self, current: &str) -> Option<String> {
+        if self.pos == 0 {
             return None;
         }
-        if self.pos == self.entries.len() {
-            self.draft = draft.to_string();
-        }
+        self.leave(current);
         self.pos -= 1;
-        self.entries.get(self.pos).cloned()
+        Some(self.shown())
     }
 
-    /// Recall the next entry; stepping past the newest restores the stashed draft.
-    pub(super) fn next(&mut self) -> Option<String> {
+    /// The text to show one entry forward, the draft past the newest, or
+    /// `None` at the draft.
+    pub(super) fn next(&mut self, current: &str) -> Option<String> {
         if self.pos >= self.entries.len() {
             return None;
         }
+        self.leave(current);
         self.pos += 1;
-        if self.pos == self.entries.len() {
-            Some(std::mem::take(&mut self.draft))
+        Some(self.shown())
+    }
+
+    /// Every box shares this history, so a switch that kept the place in it
+    /// would let Down put this box's draft in the next one. Returns the text to
+    /// keep for the box being left, which is its draft if it has one.
+    pub(super) fn end_walk(&mut self, current: String) -> String {
+        let newest = self.entries.len();
+        let walking = std::mem::replace(&mut self.pos, newest) < newest;
+        let draft = std::mem::take(&mut self.held).remove(&newest);
+        draft
+            .filter(|draft| walking && !draft.is_empty())
+            .unwrap_or(current)
+    }
+
+    fn leave(&mut self, current: &str) {
+        if self
+            .entries
+            .get(self.pos)
+            .is_some_and(|entry| entry == current)
+        {
+            self.held.remove(&self.pos);
         } else {
-            self.entries.get(self.pos).cloned()
+            self.held.insert(self.pos, current.to_string());
         }
     }
 
-    pub(super) fn reset(&mut self) {
-        self.pos = self.entries.len();
+    fn shown(&self) -> String {
+        self.held
+            .get(&self.pos)
+            .or_else(|| self.entries.get(self.pos))
+            .cloned()
+            .unwrap_or_default()
     }
 }
 
@@ -469,23 +494,7 @@ mod tests {
         c.insert_char('c');
         assert_eq!(c.text(), "ab\nc");
         assert_eq!(c.lines(), vec!["ab".to_string(), "c".to_string()]);
-        assert_eq!(c.line_count(), 2);
         assert_eq!(c.line_col(), (1, 1));
-    }
-
-    #[test]
-    fn up_down_move_between_lines_and_keep_column() {
-        let mut c = typed("hello");
-        c.insert_newline();
-        c.insert_char('h');
-        c.insert_char('i'); // "hello\nhi", caret (1,2)
-        assert_eq!(c.line_col(), (1, 2));
-        assert!(c.move_up());
-        assert_eq!(c.line_col(), (0, 2));
-        assert!(!c.move_up()); // first line — caller recalls history
-        assert!(c.move_down());
-        assert_eq!(c.line_col(), (1, 2));
-        assert!(!c.move_down()); // last line
     }
 
     #[test]
@@ -504,19 +513,17 @@ mod tests {
         assert_eq!(s.cursor(), 0);
         s.move_end();
         assert_eq!(s.cursor(), 5);
-        assert!(!s.move_up());
-        assert!(!s.move_down());
     }
 
     #[test]
     fn history_walks_back_and_restores_the_draft() {
         let mut h = History::with_entries(vec!["first".into(), "second".into()]);
         assert_eq!(h.prev("typing…").as_deref(), Some("second"));
-        assert_eq!(h.prev("typing…").as_deref(), Some("first"));
-        assert_eq!(h.prev("typing…"), None); // oldest
-        assert_eq!(h.next().as_deref(), Some("second"));
-        assert_eq!(h.next().as_deref(), Some("typing…")); // draft restored
-        assert_eq!(h.next(), None);
+        assert_eq!(h.prev("second").as_deref(), Some("first"));
+        assert_eq!(h.prev("first"), None); // oldest
+        assert_eq!(h.next("first").as_deref(), Some("second"));
+        assert_eq!(h.next("second").as_deref(), Some("typing…")); // draft restored
+        assert_eq!(h.next("typing…"), None);
         assert_eq!(h.pos, h.entries.len()); // back at the live draft
     }
 
@@ -528,9 +535,10 @@ mod tests {
         h.push("b");
         assert_eq!(h.entries, vec!["a".to_string(), "b".to_string()]);
         assert_eq!(h.pos, h.entries.len());
-        h.prev("");
-        h.reset();
+        h.prev("typing");
+        h.push("c");
         assert_eq!(h.pos, h.entries.len());
+        assert!(h.held.is_empty());
     }
 
     #[test]
@@ -654,13 +662,13 @@ mod tests {
         // On a multi-line buffer the kill stops at the line boundary; a second
         // C-k at line end joins the lines (deletes the newline).
         let mut c = typed("one\ntwo");
-        c.move_up();
+        c.move_row(true, 80);
         c.move_end();
         c.kill_to_end();
         assert_eq!(c.text(), "onetwo");
 
         let mut c = typed("one\ntwo");
-        c.move_up();
+        c.move_row(true, 80);
         c.move_home();
         c.kill_to_end();
         assert_eq!(c.text(), "\ntwo");

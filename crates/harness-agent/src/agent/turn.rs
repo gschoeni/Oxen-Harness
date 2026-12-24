@@ -382,8 +382,10 @@ impl Agent {
             }
             let nudge = turn.nudge.take();
             outbound.extend(nudge.clone());
-            let base =
-                budget::estimate_prompt_tokens_with_tool_chars(&outbound, self.tool_block().chars);
+            let base = budget::estimate_prompt_tokens_with_tool_chars(
+                &outbound,
+                self.tool_block().chars + self.carried_reasoning_chars(&outbound),
+            );
             let extra = continuation.fit(&outbound, budget.saturating_sub(self.calibrated(base)));
             let raw_prompt_tokens = base + budget::estimate_tokens_for_chars(extra);
             let prompt_tokens = self.calibrated(raw_prompt_tokens);
@@ -521,10 +523,12 @@ impl Agent {
                 continue;
             }
 
-            self.push(ChatMessage::assistant_with_tools(
-                assembled.content.clone(),
-                assembled.tool_calls.clone(),
-            ))?;
+            let mut message = assembled.to_message();
+            // This model's reasoning lives in `continuation` and is never saved.
+            message
+                .reasoning
+                .take_if(|r| ToolContinuation::handles(&r.author));
+            self.push(message)?;
 
             // The exact cumulative + context now that the reply is in the
             // transcript; the UI snaps its live estimate to this.
@@ -651,7 +655,10 @@ impl Agent {
         }
         let (mut outbound, report) = self.prepare_outbound();
         outbound.push(ChatMessage::user(prompt::final_report_nudge(reason)));
-        let raw_prompt_tokens = budget::estimate_prompt_tokens(&outbound, &[]);
+        let raw_prompt_tokens = budget::estimate_prompt_tokens_with_tool_chars(
+            &outbound,
+            self.carried_reasoning_chars(&outbound),
+        );
         let prompt_tokens = self.calibrated(raw_prompt_tokens);
         self.report_compression(&report, on_event);
         let outbound_len = outbound.len();
@@ -3184,5 +3191,94 @@ mod tests {
         // Exactly STOP_AFTER identical executions happened — not an unbounded spin.
         let tool_results = agent.messages().iter().filter(|m| m.role == "tool").count();
         assert_eq!(tool_results as u32, crate::loopguard::STOP_AFTER);
+    }
+
+    /// The server finishes the reply only once the thinking has been shown.
+    /// A rule that also held the thinking back would run this into the time limit.
+    #[tokio::test]
+    async fn thinking_is_shown_while_a_rule_holds_the_reply_back() {
+        let (shown, seen) = std::sync::mpsc::channel();
+        let seen = std::sync::Mutex::new(seen);
+        let mut server = mockito::Server::new_async().await;
+        server
+            .mock("POST", "/chat/completions")
+            .with_status(200)
+            .with_header("content-type", "text/event-stream")
+            .with_chunked_body(move |body| {
+                body.write_all(
+                    b"data: {\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"hmm, oxen\"}}]}\n\n",
+                )?;
+                let limit = std::time::Duration::from_secs(2);
+                let live = seen.lock().unwrap().recv_timeout(limit).is_ok();
+                let reply = if live { "Two." } else { "held back" };
+                body.write_all(sse_prose(reply).as_bytes())
+            })
+            .create_async()
+            .await;
+        let store = Arc::new(HistoryStore::open_in_memory().unwrap());
+        let session = test_session(&store, "claude-opus-4-8");
+        let client = OxenClient::new(server.url(), "key", "claude-opus-4-8");
+        let config = AgentConfig {
+            system_prompt: None,
+            ..AgentConfig::default()
+        };
+        let mut agent = Agent::new(client, ToolRegistry::new(), store, session, config).unwrap();
+        agent.set_rules(no_unwrap_rule(true));
+        let mut thinking = String::new();
+        let text = agent
+            .run_turn("how many?", |event| {
+                if let AgentEvent::Reasoning(t) = event {
+                    thinking.push_str(t);
+                    let _ = shown.send(());
+                }
+            })
+            .await
+            .unwrap();
+        assert_eq!(thinking, "hmm, oxen\n");
+        assert_eq!(text, "Two.", "the thinking waited for the reply");
+    }
+
+    #[tokio::test]
+    async fn thoughts_stay_apart_while_a_rule_holds_the_reply_between_them() {
+        let delta = |field: &str, text: &str| {
+            let chunk =
+                serde_json::json!({ "choices": [{ "index": 0, "delta": { field: text } }] });
+            format!("data: {chunk}\n\n")
+        };
+        let body = [
+            delta("reasoning_content", "Count the "),
+            delta("reasoning_content", "oxen."),
+            delta("content", "Two, "),
+            delta("reasoning_content", "Check again."),
+            sse_prose("still two."),
+        ];
+        let mut server = mockito::Server::new_async().await;
+        server
+            .mock("POST", "/chat/completions")
+            .with_status(200)
+            .with_header("content-type", "text/event-stream")
+            .with_body(body.concat())
+            .create_async()
+            .await;
+        let store = Arc::new(HistoryStore::open_in_memory().unwrap());
+        let session = test_session(&store, "claude-opus-4-8");
+        let client = OxenClient::new(server.url(), "key", "claude-opus-4-8");
+        let config = AgentConfig {
+            system_prompt: None,
+            ..AgentConfig::default()
+        };
+        let mut agent = Agent::new(client, ToolRegistry::new(), store, session, config).unwrap();
+        agent.set_rules(no_unwrap_rule(true));
+        let mut thinking = String::new();
+        let text = agent
+            .run_turn("how many?", |event| {
+                if let AgentEvent::Reasoning(t) = event {
+                    thinking.push_str(t);
+                }
+            })
+            .await
+            .unwrap();
+        assert_eq!(thinking, "Count the oxen.\nCheck again.\n");
+        assert_eq!(text, "Two, still two.");
     }
 }

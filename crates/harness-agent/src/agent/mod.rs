@@ -775,7 +775,9 @@ impl Agent {
     fn raw_context_tokens(&self) -> usize {
         let raw = budget::estimate_prompt_tokens_with_tool_chars(
             &self.messages,
-            self.tool_block().chars + self.working_memory.bytes(),
+            self.tool_block().chars
+                + self.working_memory.bytes()
+                + self.carried_reasoning_chars(&self.messages),
         );
         // Optional compression can remove the earlier copy. As for other
         // compressed output, budget conservatively until we have usage.
@@ -791,6 +793,17 @@ impl Agent {
             })
             .sum();
         raw.saturating_sub(budget::estimate_tokens_for_chars(saved))
+    }
+
+    /// The characters of kept reasoning that go back to this model with
+    /// `messages`. Counting what another model wrote, which isn't sent, would
+    /// compact a chat that fits.
+    fn carried_reasoning_chars(&self, messages: &[ChatMessage]) -> usize {
+        messages
+            .iter()
+            .filter_map(|m| m.reasoning_for(&self.config.model))
+            .map(|r| r.text.len())
+            .sum()
     }
 
     fn tool_block(&self) -> &ToolBlock {

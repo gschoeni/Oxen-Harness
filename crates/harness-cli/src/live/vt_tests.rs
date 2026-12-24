@@ -17,6 +17,148 @@ fn token(t: &str) -> AgentEvent {
     AgentEvent::Token(t.to_string())
 }
 
+fn thinking(t: &str) -> AgentEvent {
+    AgentEvent::Reasoning(t.to_string())
+}
+
+/// A call whose arguments never end is the only thing the model is doing, so
+/// it shows while it streams, and an interrupt leaves the end of it behind.
+#[test]
+fn a_tool_call_shows_while_the_model_writes_it() {
+    let (mut live, handle) = capture_live(40, 24);
+    let paused = Arc::new(AtomicBool::new(false));
+    live.begin_turn(&[]);
+    let name = "run_shell".to_string();
+    live.on_event(&AgentEvent::ToolPending { name: name.clone() }, &paused);
+    for _ in 0..40 {
+        let delta = " :".to_string();
+        live.on_event(
+            &AgentEvent::ToolDelta {
+                name: name.clone(),
+                delta,
+            },
+            &paused,
+        );
+    }
+    live.flush_paint();
+    let text =
+        |handle: &super::sink::CaptureHandle| rows_text(&screen(handle, 40, 24, "")).join("\n");
+    assert!(text(&handle).contains("writing a run_shell call"));
+    assert!(text(&handle).contains(": : : : :"), "{}", text(&handle));
+
+    live.finish();
+    live.flush_paint();
+    assert!(text(&handle).contains(": : : : :"), "{}", text(&handle));
+
+    live.begin_turn(&[]);
+    live.on_event(&AgentEvent::ToolPending { name: name.clone() }, &paused);
+    live.on_event(
+        &AgentEvent::ToolStart {
+            call_id: "c1".into(),
+            name,
+            arguments: r#"{"command":"ls"}"#.into(),
+        },
+        &paused,
+    );
+    live.flush_paint();
+    assert_eq!(text(&handle).matches("writing a").count(), 1);
+}
+
+/// A provider that drops the stream mid-call gets the request again. The end
+/// of the lost call stays above the notice, under the text that led to it.
+#[test]
+fn a_call_cut_off_by_a_retry_leaves_its_end_above_the_notice() {
+    let (mut live, handle) = capture_live(60, 24);
+    let paused = Arc::new(AtomicBool::new(false));
+    live.begin_turn(&[]);
+    live.on_event(&token("Writing it now."), &paused);
+    let name = "write_file".to_string();
+    live.on_event(&AgentEvent::ToolPending { name: name.clone() }, &paused);
+    let delta = "the end of it".to_string();
+    live.on_event(&AgentEvent::ToolDelta { name, delta }, &paused);
+    live.on_event(
+        &AgentEvent::Retrying {
+            attempt: 1,
+            max_attempts: 3,
+            delay_ms: 1000,
+            error: "cut off".into(),
+            switching_to: None,
+            model: "m".into(),
+            endpoint: "e".into(),
+            status: None,
+            detail: None,
+        },
+        &paused,
+    );
+    let text = rows_text(&screen(&handle, 60, 24, "")).join("\n");
+    let order = [
+        "Writing it now.",
+        "writing a write_file",
+        "the end of it",
+        "⚠",
+    ];
+    let found = order.map(|part| text.find(part));
+    assert!(found.iter().all(Option::is_some), "{text}");
+    assert!(found.is_sorted(), "{text}");
+    assert_eq!(text.matches("the end of it").count(), 1, "{text}");
+}
+
+/// Thinking shows while it streams, newline or not, and the reply starts under
+/// all of it.
+#[test]
+fn thinking_streams_into_the_transcript_above_the_reply() {
+    let (mut live, handle) = capture_live(24, 16);
+    let paused = Arc::new(AtomicBool::new(false));
+    live.begin_turn(&[]);
+    live.on_event(&thinking("////////////////////////"), &paused);
+    let rows = rows_text(&screen(&handle, 24, 16, ""));
+    assert!(
+        rows.iter().any(|r| r == "  ┊ ///////////////////"),
+        "a full line shows before the thought ends:\n{}",
+        rows.join("\n")
+    );
+
+    live.on_event(&token("the reply\n"), &paused);
+    live.on_event(&thinking("more"), &paused);
+    live.finish();
+    let rows = rows_text(&screen(&handle, 24, 16, ""));
+    let first = rows
+        .iter()
+        .position(|r| r.starts_with("  ┊"))
+        .expect("thinking");
+    assert_eq!(
+        rows[first..first + 6],
+        [
+            "  ┊ ///////////////////",
+            "  ┊ /////",
+            "",
+            "the reply",
+            "",
+            "  ┊ more"
+        ],
+        "{}",
+        rows.join("\n")
+    );
+}
+
+/// The model can spend minutes writing a call's arguments, and the thought that
+/// led to it is complete before the first of them.
+#[test]
+fn a_thought_is_complete_once_the_model_starts_a_tool_call() {
+    let (mut live, handle) = capture_live(60, 16);
+    let paused = Arc::new(AtomicBool::new(false));
+    live.begin_turn(&[]);
+    live.on_event(&thinking("so I will write the file now"), &paused);
+    let name = "write_file".to_string();
+    live.on_event(&AgentEvent::ToolPending { name }, &paused);
+    let rows = rows_text(&screen(&handle, 60, 16, ""));
+    assert!(
+        rows.iter().any(|r| r == "  ┊ so I will write the file now"),
+        "{}",
+        rows.join("\n")
+    );
+}
+
 /// Spike: prove the emulator honors the sequences the live TUI is built on —
 /// DECSTBM scroll regions, absolute cursor addressing, save/restore cursor,
 /// and clear-line — before any golden test depends on them.

@@ -9,6 +9,9 @@
 pub enum AgentEvent {
     /// An incremental piece of assistant text from the stream.
     Token(String),
+    /// An incremental piece of the model's thinking, for showing while it
+    /// streams.
+    Reasoning(String),
     /// The model has started emitting a tool call (name known, arguments still
     /// streaming). Fires before [`AgentEvent::ToolStart`], letting the UI show
     /// progress while a long call — like writing a `canvas` document — streams.

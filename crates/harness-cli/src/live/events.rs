@@ -15,8 +15,12 @@ use harness_agent::AgentEvent;
 use crate::event_lines::{cue_for, Cue, NextSpinner};
 use crate::markdown::MarkdownStream;
 use crate::theme::LiveSpinner;
+use crate::width::str_width;
 
 use super::Live;
+
+/// Sets thinking apart from the reply and from tool lines.
+const THINKING_RULE: &str = "  ┊ ";
 
 /// The kind of the last write into the scroll region, for block spacing.
 ///
@@ -47,6 +51,8 @@ impl Live {
     pub(super) fn begin_turn(&mut self, items: &[String]) {
         self.sync_queue(items);
         self.md = None;
+        self.thinking = Default::default();
+        self.writing = None;
         self.write_region("\n");
         self.last_write = LastWrite::Blank;
         // Carve the region before the spinner claims its rows in it.
@@ -58,7 +64,15 @@ impl Live {
     /// Flush any open Markdown and stop the spinner at the end of a turn.
     pub(super) fn finish(&mut self) {
         self.stop_spinner();
+        self.flush_thinking();
         self.end_markdown();
+        // A call cut off mid-write never gets a line of its own. Leave the end
+        // of it behind, since it is all there is to say what happened.
+        if let Some(writing) = self.writing.take() {
+            let lines = writing.lines(&self.ui, self.cols as usize);
+            self.write_region(&format!("{}\n", lines.join("\n")));
+            self.request_paint();
+        }
     }
 
     pub(super) fn begin_thinking(&mut self) {
@@ -93,6 +107,7 @@ impl Live {
     // --- event rendering (cues from crate::event_lines) --------------------
 
     pub(super) fn on_event(&mut self, event: &AgentEvent, paused: &Arc<AtomicBool>) {
+        self.track_writing(event);
         self.track_tool_card(event);
         let cue = cue_for(&self.ui, event);
         // Tokens arrive at streaming rate and change nothing in the pinned
@@ -100,9 +115,25 @@ impl Live {
         // the paint they request is flushed by the turn loop's ~110ms ticker.
         // Flushing per token would repaint the whole pinned area (composer
         // wrap, queue box, divider, meters) hundreds of times a second.
-        let defer_flush = matches!(cue, Cue::Token(_) | Cue::ToolProgress { .. });
+        let defer_flush = matches!(
+            cue,
+            Cue::Token(_) | Cue::Thinking(_) | Cue::ToolProgress { .. }
+        ) || matches!(event, AgentEvent::ToolDelta { .. });
+        // Whatever goes into the transcript next belongs under the thinking
+        // that led to it. Chrome (meters, savings) can arrive mid-thought.
+        if !matches!(
+            cue,
+            Cue::Thinking(_)
+                | Cue::Usage { .. }
+                | Cue::Throughput(_)
+                | Cue::Compression { .. }
+                | Cue::ToolProgress { .. }
+        ) {
+            self.flush_thinking();
+        }
         match cue {
             Cue::Token(t) => self.on_token(&t),
+            Cue::Thinking(t) => self.on_thinking(&t),
             Cue::Block { lines, then } => {
                 self.stop_spinner();
                 self.end_markdown();
@@ -190,6 +221,33 @@ impl Live {
         }
     }
 
+    /// Show a tool call while the model writes it. Any other news about the
+    /// conversation means it finished or was given up on.
+    fn track_writing(&mut self, event: &AgentEvent) {
+        match event {
+            AgentEvent::ToolPending { name } => {
+                self.writing = Some(super::card::WritingCall::new(name));
+            }
+            AgentEvent::ToolDelta { name, delta } => {
+                let writing = match self.writing.take().filter(|w| w.is_for(name)) {
+                    Some(writing) => writing,
+                    None => super::card::WritingCall::new(name),
+                };
+                self.writing.insert(writing).push(delta, self.cols as usize);
+            }
+            // The next attempt writes the call again from the start, which ends
+            // this one as surely as an interrupt would.
+            AgentEvent::Retrying { .. } => return self.finish(),
+            AgentEvent::Throughput(_) | AgentEvent::Usage { .. } => return,
+            _ => {
+                if self.writing.take().is_none() {
+                    return;
+                }
+            }
+        }
+        self.request_paint();
+    }
+
     /// Open the output card when a shell command starts, seal it when the
     /// call ends, and keep the sealed result for Ctrl+O.
     fn track_tool_card(&mut self, event: &AgentEvent) {
@@ -275,6 +333,32 @@ impl Live {
             }
         });
         self.request_paint();
+    }
+
+    /// Thinking goes into the transcript dimmed behind a rule, a line at a
+    /// time, with the spinner still running under it.
+    fn on_thinking(&mut self, t: &str) {
+        if self.md.is_some() {
+            self.stop_spinner();
+            self.end_markdown();
+            self.begin_thinking();
+        }
+        let max = (self.cols as usize).saturating_sub(str_width(THINKING_RULE) + 1);
+        for line in self.thinking.push(t, max) {
+            self.write_thinking(&line);
+        }
+        self.request_paint();
+    }
+
+    fn flush_thinking(&mut self) {
+        if let Some(line) = self.thinking.finish() {
+            self.write_thinking(&line);
+        }
+    }
+
+    fn write_thinking(&mut self, line: &str) {
+        let line = self.ui.dim(&format!("{THINKING_RULE}{line}"));
+        self.write_region(&format!("{line}\n"));
     }
 
     /// A mid-turn usage update: rebuild the pinned context trailer from the live

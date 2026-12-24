@@ -71,7 +71,9 @@ pub fn context_window_for(model: &str) -> usize {
     }
 }
 
-/// Estimate the prompt tokens for a transcript plus its tool definitions.
+/// Estimate the prompt tokens for a transcript plus its tool definitions. Kept
+/// reasoning isn't in it, since only some of it goes to any one model (see
+/// `Agent::raw_prompt_tokens`).
 pub fn estimate_prompt_tokens(messages: &[ChatMessage], tools: &[serde_json::Value]) -> usize {
     estimate_prompt_tokens_with_tool_chars(messages, tool_definition_chars(tools))
 }

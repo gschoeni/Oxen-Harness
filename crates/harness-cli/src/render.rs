@@ -131,7 +131,7 @@ impl TurnRenderer {
                 self.stop_spinner();
                 println!("{line}");
             }
-            Cue::Ignore | Cue::ToolProgress { .. } => {}
+            Cue::Ignore | Cue::Thinking(_) | Cue::ToolProgress { .. } => {}
         }
     }
 

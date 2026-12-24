@@ -943,6 +943,19 @@ converged here, and an error would hand the model nothing for the spend.
 The fleet stops on a child of the caller's token so a deadline never cancels
 the review or turn around it.
 
+*Amended 2026-12-23: a lane's clock counts quiet time.* The lane limit was
+there for a stalled stream or a hung tool, and it counted ten minutes in
+total. A stream that goes silent now gives up on its own, which left the limit
+mostly stopping lanes that were still working. It is now twelve quiet minutes,
+and they start over with every event the lane emits: text, thinking, and tool
+calls from the model, output from a running tool, a tool finishing. A retry
+after a failed model call is the exception. Twelve is there because the client
+waits ten for a stream's first byte before it sends the request again, and a
+lane stopped at ten never reached that resend. The clock holds while a lane
+waits on agents of its own, since each of those has a clock. A working lane
+still ends at its round cap, its token allowance, the calls the turn's agents
+share, or the fleet deadline.
+
 **What a fleet hands the parent is capped; the rest is one retrieve away**
 (2026-09-13)
 `spawn_agents` used to paste six whole replies into one tool message while
@@ -2110,8 +2123,10 @@ tier it billed. Three harness changes follow:
   without naming the field (gpt-5.5-pro takes no `low`), so
   `OxenClient::stream_chat` resends a 400 (not a context overflow) once
   without the effort and flags the reply, which the agent records in
-  `errors.jsonl`. A sweep of every chat model on the hub found that the only
-  refusal.
+  `errors.jsonl`. The resend also leaves out any kept thinking, and it keeps
+  the effort when the refusal is about the thinking alone (see "A reply keeps
+  its thinking" below). A sweep of every chat model on the hub found that the
+  only refusal of a level.
 - **Cache writes bill at 1.25× input** (`ModelPricing::cost_of_call`), with
   the hub's clamp to the uncached tokens. One-hour writes (2×) aren't priced,
   because the harness never asks for that lifetime.
@@ -2238,3 +2253,25 @@ $16 of unchanged prefixes in that session with under five minutes idle;
 explicit caching would be a hub change. A human who walks away with nothing
 running in the background still returns to a cold, uncompacted context
 (only stale tool output is pruned for free).
+
+## A reply keeps its thinking, for the model that wrote it (2026-12-23)
+
+**Decision:** when a model streams its thinking beside a reply, the history
+saves it with that message as `kept_reasoning`, along with the model's name
+and the field it came in. Later requests send it back in the same field, and
+only to that model. A server that answers 400 is asked once more without it.
+
+**Why:** a model remembers nothing between calls. Without its thinking,
+every step after a tool call works the problem out again. Another model may
+refuse the thinking or be misled by it. The name is the model's alone, without
+the server's address, because a local server starts on a new port each time and
+would look like a stranger after every restart.
+
+**Exception:** DeepSeek V4.1 Flash. Its thinking stays within the active turn
+(`ToolContinuation`) and is never saved, as decided for its tool rounds.
+
+**Limits:** a refusal isn't remembered. A server that won't take thinking
+back refuses one request at every step.
+
+**Training data:** the fine-tuning export includes this thinking, under the
+same `reasoning` field as the thinking of imported chats.

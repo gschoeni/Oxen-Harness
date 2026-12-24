@@ -24,10 +24,15 @@ impl std::fmt::Debug for ToolContinuation {
 }
 
 impl ToolContinuation {
-    pub fn for_model(model: &str) -> Self {
-        if model == "deepseek-v4-1-flash"
+    /// Whether `model`'s reasoning is carried here, and so must not be kept
+    /// on its messages.
+    pub fn handles(model: &str) -> bool {
+        model == "deepseek-v4-1-flash"
             || model.eq_ignore_ascii_case("deepseek-ai/DeepSeek-V4.1-Flash")
-        {
+    }
+
+    pub fn for_model(model: &str) -> Self {
+        if Self::handles(model) {
             Self {
                 model: model.into(),
                 ..Self::default()

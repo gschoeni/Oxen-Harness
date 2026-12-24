@@ -146,7 +146,7 @@ impl Agent {
     {
         let band = budget.saturating_mul(PRUNE_RECOVERY_PERCENT) / 100;
         let margin = self.raw_chars(budget.saturating_sub(band));
-        let prunable = compact::prunable_tool_chars(&self.messages, KEEP_RECENT_TOOLS);
+        let prunable = self.prunable_chars(&self.messages);
         if prunable >= margin {
             self.prune_to(band, on_event);
             return Ok(self.fits_budget(budget));
@@ -157,12 +157,11 @@ impl Agent {
         // that much.
         let recovers =
             compact::summary_cut_index(&self.messages, KEEP_RECENT_TURNS).is_some_and(|cut| {
-                let span: usize = self.messages[self.transcript_start()..cut]
-                    .iter()
-                    .map(budget::message_chars)
-                    .sum();
-                let kept = compact::prunable_tool_chars(&self.messages[cut..], KEEP_RECENT_TOOLS);
-                span.saturating_add(kept) >= margin
+                let summarized = &self.messages[self.transcript_start()..cut];
+                let span: usize = summarized.iter().map(budget::message_chars).sum();
+                span.saturating_add(self.carried_reasoning_chars(summarized))
+                    .saturating_add(self.prunable_chars(&self.messages[cut..]))
+                    >= margin
             });
         if recovers {
             self.summarize_to_fit(budget, on_event).await?;
@@ -170,15 +169,23 @@ impl Agent {
             // band comes in the same rewrite.
             self.prune_to(band, on_event);
         } else if pressure == Pressure::Soft {
-            return Ok(false);
+            // One long turn can still hold a margin's worth of reasoning from
+            // its earlier steps, which is worth less than the latest.
+            let earlier = &self.messages[..compact::before_latest_reply(&self.messages)];
+            let stale = compact::prunable_tool_chars(&self.messages, KEEP_RECENT_TOOLS)
+                .saturating_add(self.carried_reasoning_chars(earlier));
+            if stale < margin {
+                return Ok(false);
+            }
         }
-        // Whatever it takes to fit: every stale result, then a summary even
-        // though it frees little.
+        // Whatever it takes to fit: every stale result and all but the latest
+        // reasoning, then a summary even though it frees little.
         if !self.fits_budget(budget) {
-            let freed = compact::prune_tool_results(&mut self.messages, KEEP_RECENT_TOOLS);
+            let freed = compact::prune_tool_results(&mut self.messages, KEEP_RECENT_TOOLS)
+                + compact::prune_earlier_reasoning(&mut self.messages);
             self.note_pruned(freed, on_event);
         }
-        if !recovers && !self.fits_budget(budget) {
+        if !recovers && pressure == Pressure::Hard && !self.fits_budget(budget) {
             self.summarize_to_fit(budget, on_event).await?;
         }
         Ok(self.fits_budget(budget))
@@ -219,13 +226,23 @@ impl Agent {
         Ok(())
     }
 
+    /// What [`Agent::prune_to`] could take from `messages`: stale tool output,
+    /// and the reasoning behind answers the user already has.
+    fn prunable_chars(&self, messages: &[ChatMessage]) -> usize {
+        let answered = &messages[..compact::answered_len(messages)];
+        compact::prunable_tool_chars(messages, KEEP_RECENT_TOOLS)
+            .saturating_add(self.carried_reasoning_chars(answered))
+    }
+
     /// Stub stale tool output, oldest first, until the transcript is down to
     /// `band`. Reads a later read already covers go first: pure duplication.
+    /// Then the reasoning behind answers the user already has.
     fn prune_to<F>(&mut self, band: usize, on_event: &mut F)
     where
         F: FnMut(&AgentEvent),
     {
         let mut freed = compact::prune_superseded_reads(&mut self.messages);
+        freed += compact::prune_answered_reasoning(&mut self.messages);
         let target = self.chars_over_budget(band);
         freed += compact::prune_tool_results_to_free(&mut self.messages, KEEP_RECENT_TOOLS, target);
         self.note_pruned(freed, on_event);
@@ -242,7 +259,7 @@ impl Agent {
         self.cache_state.rewrite.get_or_insert("prune");
         self.save_context_snapshot();
         on_event(&AgentEvent::Compacted {
-            detail: format!("pruned ~{freed} chars of older tool output"),
+            detail: format!("pruned ~{freed} chars of older tool output and reasoning"),
         });
     }
 
@@ -974,6 +991,48 @@ mod tests {
         assert_eq!(stubbed(&agent), 4, "all but the latest two results");
     }
 
+    /// A long turn's earlier reasoning is worth a rewrite even over a soft
+    /// target, when there is no tool output to stub and no turn to summarize.
+    #[tokio::test]
+    async fn a_long_turn_over_its_target_sheds_all_but_its_latest_reasoning() {
+        let mut agent = prose_agent("http://127.0.0.1:1/api/ai", Default::default());
+        let author = agent.config.model.clone();
+        agent.messages = vec![ChatMessage::user("do the work")];
+        for i in 0..4 {
+            let call = harness_llm::ToolCall {
+                id: format!("t{i}"),
+                kind: "function".into(),
+                function: harness_llm::FunctionCall {
+                    name: "look".into(),
+                    arguments: "{}".into(),
+                },
+            };
+            agent.messages.push(ChatMessage {
+                reasoning: Some(harness_llm::types::Reasoning {
+                    author: author.clone(),
+                    field: harness_llm::types::ReasoningField::ReasoningContent,
+                    text: "r".repeat(8000),
+                }),
+                ..ChatMessage::assistant_with_tools(String::new(), vec![call])
+            });
+            agent
+                .messages
+                .push(ChatMessage::tool_result(format!("t{i}"), "ok"));
+        }
+        let limit = agent.context_tokens() - 10;
+
+        let fit = agent
+            .compact_to_fit(limit, Pressure::Soft, &mut |_| {})
+            .await
+            .unwrap();
+
+        assert!(fit);
+        let kept = agent.messages.iter().enumerate();
+        let kept: Vec<_> = kept.filter(|(_, m)| m.reasoning.is_some()).collect();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].0, 7, "the latest reply's");
+    }
+
     /// A long turn over its soft target isn't left to grow for good: once
     /// the stale output it has piled up is worth a rewrite, it is stubbed.
     #[tokio::test]
@@ -1234,6 +1293,91 @@ mod tests {
         tasks.kill(id).await.unwrap();
 
         assert!(agent.prefire.is_some());
+    }
+
+    /// Reasoning behind an answered question is the first thing to go, before
+    /// any tool output. The model's latest reasoning outlasts both, since its
+    /// next step carries on from it. A user message that lands mid turn, like a
+    /// tool's image, answers nothing. Another model is sent none of this
+    /// reasoning, which leaves its chat small enough to need no cuts.
+    #[tokio::test]
+    async fn settled_reasoning_goes_first_and_the_latest_goes_last() {
+        let store = Arc::new(HistoryStore::open_in_memory().unwrap());
+        let session = test_session(&store, "qwen3-8b");
+        let thinking = |text: &str, calls: &[&str]| {
+            let call = |id: &&str| harness_llm::ToolCall {
+                id: id.to_string(),
+                kind: "function".into(),
+                function: harness_llm::FunctionCall {
+                    name: "look".into(),
+                    arguments: "{}".into(),
+                },
+            };
+            ChatMessage {
+                reasoning: Some(harness_llm::types::Reasoning {
+                    author: "qwen3-8b".into(),
+                    field: harness_llm::types::ReasoningField::ReasoningContent,
+                    text: text.repeat(8000),
+                }),
+                ..ChatMessage::assistant_with_tools(
+                    "Looking.".into(),
+                    calls.iter().map(call).collect(),
+                )
+            }
+        };
+        let transcript = [
+            ChatMessage::user("first question"),
+            thinking("a", &[]),
+            ChatMessage::user("second question"),
+            thinking("b", &["t1"]),
+            ChatMessage::tool_result("t1", "x".repeat(8000)),
+            thinking("c", &["t2", "t3"]),
+            ChatMessage::tool_result("t2", "y".repeat(8000)),
+            ChatMessage::tool_result("t3", "z".repeat(8000)),
+            ChatMessage::user_parts(vec![harness_llm::ContentPart::image(
+                "data:image/png;base64,AA==",
+            )]),
+        ];
+        for message in &transcript {
+            store.append_message(&session, message).unwrap();
+        }
+        let client = OxenClient::new("http://127.0.0.1:1/api/ai", "key", "qwen3-8b");
+        let config = AgentConfig {
+            model: "qwen3-8b".into(),
+            system_prompt: None,
+            ..AgentConfig::default()
+        };
+        let mut agent =
+            Agent::resume_from_store(client, ToolRegistry::new(), store, session, config).unwrap();
+        let kept = |agent: &Agent| -> (Vec<usize>, usize) {
+            let messages = agent.messages.iter().enumerate();
+            let thoughtful = messages.filter(|(_, m)| m.reasoning.is_some());
+            let outputs = agent.messages.iter().filter_map(|m| m.content_text());
+            (
+                thoughtful.map(|(i, _)| i).collect(),
+                outputs.filter(|text| text.len() == 8000).count(),
+            )
+        };
+        let before = agent.raw_context_tokens();
+
+        agent.set_model("claude-haiku-4-5");
+        let mut events = Vec::new();
+        let record = &mut |event: &AgentEvent| events.push(event.clone());
+        let sent = agent.fit_context(before * 3 / 4, before, record).await;
+        assert!(sent.unwrap() < before * 3 / 4);
+        assert_eq!((kept(&agent), events.len()), ((vec![1, 3, 5], 3), 0));
+        agent.set_model("qwen3-8b");
+
+        for (budget, reasoning, outputs) in [
+            (before * 95 / 100, vec![3, 5], 2),
+            (before * 60 / 100, vec![5], 2),
+        ] {
+            let fit = agent
+                .compact_to_fit(budget, Pressure::Hard, &mut |_| {})
+                .await;
+            assert!(fit.unwrap());
+            assert_eq!(kept(&agent), (reasoning, outputs), "at {budget}");
+        }
     }
 
     /// The window estimate can be optimistic. A provider's "prompt is too

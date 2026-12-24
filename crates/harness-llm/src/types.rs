@@ -163,9 +163,55 @@ pub struct ChatMessage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub name: Option<String>,
+    /// The reasoning behind a reply. Saved under a name no server uses, since
+    /// some answer with a plain string in `reasoning`.
+    #[serde(
+        rename = "kept_reasoning",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "ts", ts(skip))]
+    pub reasoning: Option<Reasoning>,
+}
+
+/// The reasoning behind a reply, kept for the model that wrote it.
+///
+/// A model remembers nothing between calls. Without its reasoning, every step
+/// starts by working out again what the last one had settled. Another model may
+/// refuse it or be misled by it, and is never sent it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Reasoning {
+    /// The model that wrote the reply. Its server's address is left out, because
+    /// a local server comes back on a new port every time it starts.
+    pub author: String,
+    pub field: ReasoningField,
+    pub text: String,
+}
+
+/// The name a server gives the reasoning in a message, and so the one it reads
+/// back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReasoningField {
+    ReasoningContent,
+    Reasoning,
+}
+
+impl ReasoningField {
+    fn name(self) -> &'static str {
+        match self {
+            Self::ReasoningContent => "reasoning_content",
+            Self::Reasoning => "reasoning",
+        }
+    }
 }
 
 impl ChatMessage {
+    /// The reasoning a request to `model` carries with this message.
+    pub fn reasoning_for(&self, model: &str) -> Option<&Reasoning> {
+        self.reasoning.as_ref().filter(|r| r.author == model)
+    }
+
     pub fn system(content: impl Into<String>) -> Self {
         Self::text("system", content)
     }
@@ -183,6 +229,7 @@ impl ChatMessage {
             tool_calls: None,
             tool_call_id: None,
             name: None,
+            reasoning: None,
         }
     }
 
@@ -195,6 +242,7 @@ impl ChatMessage {
             tool_calls: None,
             tool_call_id: None,
             name: None,
+            reasoning: None,
         }
     }
 
@@ -214,6 +262,7 @@ impl ChatMessage {
             tool_calls: (!tool_calls.is_empty()).then_some(tool_calls),
             tool_call_id: None,
             name: None,
+            reasoning: None,
         }
     }
 
@@ -225,6 +274,7 @@ impl ChatMessage {
             tool_calls: None,
             tool_call_id: Some(tool_call_id.into()),
             name: None,
+            reasoning: None,
         }
     }
 }
@@ -537,7 +587,14 @@ impl Serialize for WireMessages<'_> {
             seq.serialize_element(&WireMessage {
                 msg,
                 anchored: self.anchors.contains(&i),
-                reasoning: self.continuation.for_message(self.model, i, msg),
+                reasoning: self
+                    .continuation
+                    .for_message(self.model, i, msg)
+                    .map(|text| (ReasoningField::ReasoningContent, text))
+                    .or_else(|| {
+                        let kept = msg.reasoning_for(self.model)?;
+                        Some((kept.field, kept.text.as_str()))
+                    }),
             })?;
         }
         seq.end()
@@ -546,7 +603,7 @@ impl Serialize for WireMessages<'_> {
 
 /// One message on the wire. Mirrors the derived [`ChatMessage`] serialization
 /// exactly, except that an anchored message's content is emitted through
-/// [`AnchoredContent`].
+/// [`AnchoredContent`], and its reasoning in the field its reader looks in.
 ///
 /// `system` messages are never marked even when anchored: proxies that
 /// translate to the Anthropic Messages API reject a parts-form system message
@@ -557,7 +614,7 @@ impl Serialize for WireMessages<'_> {
 struct WireMessage<'a> {
     msg: &'a ChatMessage,
     anchored: bool,
-    reasoning: Option<&'a str>,
+    reasoning: Option<(ReasoningField, &'a str)>,
 }
 
 impl Serialize for WireMessage<'_> {
@@ -565,11 +622,11 @@ impl Serialize for WireMessage<'_> {
         use serde::ser::SerializeStruct;
         let msg = self.msg;
         let len = 1
-            + usize::from(self.reasoning.is_some())
             + usize::from(msg.content.is_some())
             + usize::from(msg.tool_calls.is_some())
             + usize::from(msg.tool_call_id.is_some())
-            + usize::from(msg.name.is_some());
+            + usize::from(msg.name.is_some())
+            + usize::from(self.reasoning.is_some());
         let mut s = serializer.serialize_struct("ChatMessage", len)?;
         s.serialize_field("role", &msg.role)?;
         if let Some(content) = &msg.content {
@@ -579,8 +636,8 @@ impl Serialize for WireMessage<'_> {
                 s.serialize_field("content", content)?;
             }
         }
-        if let Some(reasoning) = self.reasoning {
-            s.serialize_field("reasoning_content", reasoning)?;
+        if let Some((field, text)) = self.reasoning {
+            s.serialize_field(field.name(), text)?;
         }
         if let Some(tool_calls) = &msg.tool_calls {
             s.serialize_field("tool_calls", tool_calls)?;
@@ -981,6 +1038,37 @@ mod tests {
     }
 
     #[test]
+    fn a_replys_reasoning_goes_back_only_to_the_model_that_wrote_it() {
+        let plain = ChatMessage::assistant("The project is ox-cart.");
+        let mut message = plain.clone();
+        message.reasoning = Some(Reasoning {
+            author: "deepseek-v4".into(),
+            field: ReasoningField::ReasoningContent,
+            text: "The folder says ox-cart.".into(),
+        });
+        let saved = serde_json::to_string(&message).unwrap();
+        assert_eq!(
+            serde_json::from_str::<ChatMessage>(&saved).unwrap(),
+            message
+        );
+
+        let sent_to = |model: &str| -> serde_json::Value {
+            let request = ChatRequest::new(model, vec![message.clone()]);
+            request.to_body().unwrap()["messages"][0].clone()
+        };
+        assert_eq!(
+            sent_to("deepseek-v4"),
+            serde_json::json!({
+                "role": "assistant",
+                "content": "The project is ox-cart.",
+                "reasoning_content": "The folder says ox-cart.",
+            })
+        );
+        let without = serde_json::to_value(&plain).unwrap();
+        assert_eq!(sent_to("claude-opus-5-6"), without);
+    }
+
+    #[test]
     fn service_tier_rides_the_wire_only_when_set() {
         let plain = ChatRequest::new("m", vec![ChatMessage::user("hi")]);
         assert!(plain.to_body().unwrap().get("service_tier").is_none());
@@ -1075,6 +1163,7 @@ mod tests {
                 tool_calls: None,
                 tool_call_id: Some("c9".into()),
                 name: Some("alice".into()),
+                reasoning: None,
             },
             // 7: explicit empty parts array — no last part to mark.
             ChatMessage {
@@ -1083,6 +1172,7 @@ mod tests {
                 tool_calls: None,
                 tool_call_id: None,
                 name: None,
+                reasoning: None,
             },
             // 8: multipart whose last part is text.
             ChatMessage::user_parts(vec![
@@ -1096,6 +1186,7 @@ mod tests {
                 tool_calls: None,
                 tool_call_id: None,
                 name: None,
+                reasoning: None,
             },
             // 10: plain assistant text; 11: tool result on a bare-string body.
             ChatMessage::assistant("done"),
