@@ -68,7 +68,7 @@ type Detail =
   | { kind: 'Methodology' }
   | { kind: 'Run history' }
   | { kind: 'Compare runs' }
-  | { kind: 'Harness results'; id: string }
+  | { kind: 'Harness results'; id: string; frontier?: boolean }
   | { kind: 'Task details'; id: string; initial?: string; peer?: string }
   | { kind: 'Trial trace'; run: Run }
   | { kind: 'Selected trials'; items: Run[] }
@@ -337,7 +337,7 @@ function App({ reports, error }: { reports: Report[]; error: boolean }) {
       : (build === latestBuild ? 'latest' : build === previous[latestBuild] ? 'previous' : build) +
         '-' +
         suite
-  const data = local.filter((r) => r.id === build && inSuite(suite, r))
+  const data = view?.items ?? local.filter((r) => r.id === build && inSuite(suite, r))
   const task = sheet?.kind === 'Task details' && view?.scored.find((t) => t.task === sheet.id)
   const csv = isResults
     ? resultCsv(progress)
@@ -477,8 +477,8 @@ function App({ reports, error }: { reports: Report[]; error: boolean }) {
                 <SuiteMetrics view={view} />
                 <a className="coverage-link" href="#results">
                   <span>
-                    {view.graded} of {view.tasks.filter((t) => t.status !== 'Excluded').length}{' '}
-                    tasks graded · {view.count} trials
+                    {view.graded} of {view.eligible.length} tasks · {view.count} of {view.planned}{' '}
+                    trials graded
                   </span>
                   <span>
                     View results <ArrowUpRight size={15} />
@@ -503,8 +503,8 @@ function App({ reports, error }: { reports: Report[]; error: boolean }) {
               <div className="dashboard">
                 <Pareto
                   rows={view?.plot ?? pilotRows}
-                  inspect={inspect}
-                  coverage={view?.chartTasks}
+                  inspect={(id) => show({ kind: 'Harness results', id, frontier: true })}
+                  coverage={view?.chartTasks.length}
                 />
                 <Leaders
                   rows={matched}
@@ -604,7 +604,7 @@ function App({ reports, error }: { reports: Report[]; error: boolean }) {
                 />
               ) : sheet.kind === 'Harness results' ? (
                 <Harness
-                  view={view}
+                  matched={sheet.frontier ? view?.chartTasks : view?.scored}
                   id={sheet.id}
                   official={official}
                   suite={suite}

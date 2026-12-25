@@ -326,7 +326,14 @@ test('explore the built app without a network connection', async (t) => {
   await page.locator('.metrics').getByText('1 / 2', { exact: true }).waitFor()
   assert.equal(await run.inputValue(), batch.id)
   await page.locator('.leader.highlight').getByText('50.0%').waitFor()
-  await page.locator('.point.ox').waitFor()
+  await page.locator('.point.ox').click()
+  await dialog.getByText('Task results').waitFor()
+  assert.equal(await dialog.locator('.task-link').count(), 1)
+  await dialog
+    .locator('.task-link')
+    .getByText(/1\/1 passed/)
+    .waitFor()
+  await close()
   await choose('Comparison metric', 'score')
   assert.equal(await page.locator('.paired button').count(), 2)
   await page
@@ -364,6 +371,10 @@ test('explore the built app without a network connection', async (t) => {
   await addAttempt('abs-stepped-slices__next', 1)
   await page.locator('.metrics').getByText('2 / 3', { exact: true }).waitFor()
   await page.locator('.leader.highlight').getByText('75.0%').waitFor()
+  await page
+    .locator('.coverage-link')
+    .getByText(/2 of 194 tasks.*3 of 582 trials/)
+    .waitFor()
   assert(await page.evaluate(() => document.body.scrollWidth <= innerWidth))
   await navigate('Leaderboard')
   await addAttempt('abs-stepped-slices__last', 0)

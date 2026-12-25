@@ -5,6 +5,7 @@ import {
   breakdown,
   batchBreakdown,
   harnessName,
+  hasUsage,
   title,
   buildLabels,
   display,
@@ -233,6 +234,14 @@ export function Pareto({ rows, inspect, coverage }: ChartProps & { coverage?: nu
       Select any point for details.
     </p>
   )
+  const axisLabel =
+    coverage === undefined
+      ? 'Pass rate'
+      : 'Pass rate · ' +
+        coverage +
+        ' ' +
+        (coverage === 1 ? 'task' : 'tasks') +
+        ' with complete usage'
   const choose = (id: string) => {
     expand(false)
     inspect(id)
@@ -245,6 +254,7 @@ export function Pareto({ rows, inspect, coverage }: ChartProps & { coverage?: nu
           <button
             className="help-icon"
             aria-label="About the Pareto frontier"
+            disabled={!rows.length}
             onClick={() => toggle(true)}
           >
             <Info size={15} />
@@ -252,16 +262,19 @@ export function Pareto({ rows, inspect, coverage }: ChartProps & { coverage?: nu
         </h2>
         <div className="controls">
           {controls}
-          <button className="icon-btn" aria-label="Expand chart" onClick={() => expand(true)}>
+          <button
+            className="icon-btn"
+            aria-label="Expand chart"
+            disabled={!rows.length}
+            onClick={() => expand(true)}
+          >
             <Maximize2 size={16} />
           </button>
         </div>
       </div>
       {rows.length ? (
         <>
-          <div className="chart-axis">
-            Pass rate{coverage !== undefined && <> · {coverage} tasks with complete usage</>}
-          </div>
+          <div className="chart-axis">{axisLabel}</div>
           <Plot metric={metric} rows={rows} inspect={inspect} />
           {legend}
         </>
@@ -272,7 +285,7 @@ export function Pareto({ rows, inspect, coverage }: ChartProps & { coverage?: nu
         <Dialog wide title="Pareto frontier" close={() => expand(false)}>
           <div className="pad">
             <div className="split">
-              <span>Pass rate</span>
+              <span>{axisLabel}</span>
               {controls}
             </div>
             <Plot rows={rows} metric={metric} inspect={choose} />
@@ -475,7 +488,7 @@ export function Breakdown({
 }
 export function Distribution({ data, drill }: { data: Run[]; drill: (runs: Run[]) => void }) {
   const [metric, setMetric] = useState<Axis>('cost')
-  const measured = data.filter((r) => r.cost !== null)
+  const measured = data.filter(hasUsage)
   const bins = histogram(measured, Math.min(measured.length, 7), (r) => r[metric])
   const max = Math.max(...bins.map((b) => b.items.length))
   return (

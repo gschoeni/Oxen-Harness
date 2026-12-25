@@ -18,15 +18,14 @@ import {
   suites,
   title,
   runDate,
-  suiteResults,
+  type SuiteView,
   taskUrl,
   type HarborReport,
   type Run,
 } from './stats'
 
-type View = ReturnType<typeof suiteResults>
 const order = ['Failed', 'Mixed', 'Passed', 'In progress', 'Ungraded', 'Queued', 'Excluded']
-export function SuiteMetrics({ view }: { view: View }) {
+export function SuiteMetrics({ view }: { view: SuiteView }) {
   const { count, passes, table } = view
   const oxen = table.find((r) => r.id === view.id)
   return (
@@ -73,7 +72,7 @@ export function SuiteMetrics({ view }: { view: View }) {
   )
 }
 
-export function resultCsv(view: View) {
+export function resultCsv(view: SuiteView) {
   return [
     'suite,task,status,graded,passed,interrupted,total_reference_usd',
     ...view.tasks.map((t) =>
@@ -98,7 +97,7 @@ export function Results({
   inspect,
 }: {
   report?: HarborReport
-  view: View
+  view: SuiteView
   inspect: (items: Run[]) => void
 }) {
   const [tab, switchTab] = useState(0)
@@ -114,8 +113,8 @@ export function Results({
         </p>
       </section>
     )
-  const { tasks, table, count, graded } = view
-  const excluded = tasks.filter((t) => t.status === 'Excluded').length
+  const { tasks, table, count, graded, eligible, planned } = view
+  const excluded = tasks.length - eligible.length
   const pending = tasks.filter((t) => t.status === 'In progress').length
   const ungraded = tasks.filter((t) => t.status === 'Ungraded').length
   const list = tasks
@@ -132,7 +131,7 @@ export function Results({
       <section className="card suite-progress">
         <div className="split wrap">
           <h2>
-            {graded} of {tasks.length - excluded} eligible tasks graded
+            {graded} of {eligible.length} eligible tasks graded
           </h2>
           <span className="muted">Updated {runDate(report.at)}</span>
         </div>
@@ -148,7 +147,7 @@ export function Results({
             {pending} in progress · {ungraded} ungraded · {excluded} excluded
           </span>
           <span>
-            {count} of {(tasks.length - excluded) * report.batch.attempts} planned trials graded
+            {count} of {planned} planned trials graded
           </span>
         </div>
       </section>

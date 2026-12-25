@@ -114,8 +114,7 @@ export function Tasks({
   const [source, setSource] = useState(0)
   const [tag, filter] = useState('all')
   const results = new Map(view?.tasks.map((t) => [t.task, t]))
-  const current = view?.tasks.filter((t) => t.status !== 'Excluded')
-  const pool = (source ? snapshot.catalog : (current ?? tasks)).filter(
+  const pool = (source ? snapshot.catalog : (view?.eligible ?? tasks)).filter(
     (t) => inSuite(suite, t) && (source !== 1 || t.light),
   )
   const tags = [...new Set(pool.map((t) => descriptions[t.task]?.[1] ?? t.tag))].sort()
@@ -568,9 +567,9 @@ export function Harness({
   official,
   suite,
   openTask,
-  view,
+  matched,
 }: {
-  view?: SuiteView
+  matched?: SuiteTask[]
   id: string
   official: boolean
   suite: Suite
@@ -582,7 +581,7 @@ export function Harness({
       <div className="split">
         <Identity id={id} label={harnessName(id)} />
         <small className="mono">
-          {info?.version ?? (view ? 'Local evaluation' : 'Local pilot')}
+          {info?.version ?? (matched ? 'Local evaluation' : 'Local pilot')}
         </small>
       </div>
       {official ? (
@@ -615,14 +614,14 @@ export function Harness({
             Open public board <ArrowUpRight size={15} />
           </a>
         </>
-      ) : view ? (
+      ) : matched ? (
         <>
           <p className="muted">
-            {view.graded} matched tasks · {suites[suite]}
+            {matched.length} matched {matched.length === 1 ? 'task' : 'tasks'} · {suites[suite]}
           </p>
           <h3>Task results</h3>
-          {view.scored.map((t) => {
-            const { passes, count } = id === view.id ? t.metrics : peerTask(id, t.index)
+          {matched.map((t) => {
+            const { passes, count } = info ? peerTask(id, t.index) : t.metrics
             return (
               <button className="task-link" key={t.task} onClick={() => openTask(t.task)}>
                 {title(t.task)}{' '}

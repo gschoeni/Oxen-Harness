@@ -440,6 +440,7 @@ export function suiteResults(report: HarborReport | undefined, suite: Suite) {
       return { ...task, index, trials, passes, metrics, status, interrupted }
     })
     .filter((t) => inSuite(suite, t))
+  const eligible = tasks.filter((t) => t.status !== 'Excluded')
   const scored = tasks.filter((t) => t.trials.length)
   const groups = [...new Set(scored.map((t) => t.suite))].map((s) =>
     scored.filter((t) => t.suite === s),
@@ -462,8 +463,8 @@ export function suiteResults(report: HarborReport | undefined, suite: Suite) {
   const complete = groups
     .map((g) => g.filter((t) => t.metrics.cost !== null))
     .filter((g) => g.length)
-  const chartTasks = complete.flat().length
-  const plot: Point[] = chartTasks
+  const chartTasks = complete.flat()
+  const plot: Point[] = chartTasks.length
     ? ids.map((id) => {
         const value = (key: Metric) =>
           macro(complete, (task) =>
@@ -482,13 +483,12 @@ export function suiteResults(report: HarborReport | undefined, suite: Suite) {
   const table = ids
     .map((id) => {
       const own = id === report?.id
-      const cells = snapshot.cells[id]
-      const score = macro(groups, (t) => (own ? t.metrics.score : cells[t.index][0] / 3))
+      const score = macro(groups, (t) => (own ? t.metrics.score : peerTask(id, t.index).score))
       const cost = own
         ? missingUsage
           ? null
           : (measuredCost ?? null)
-        : macro(groups, (t) => cells[t.index][1] / 3e9)
+        : macro(groups, (t) => peerTask(id, t.index).cost)
       return { id, score, cost, count: own ? items.length : scored.length * 3 }
     })
     .sort(
@@ -498,6 +498,8 @@ export function suiteResults(report: HarborReport | undefined, suite: Suite) {
   return {
     id: report?.id,
     tasks,
+    eligible,
+    planned: eligible.length * (batch?.attempts ?? 0),
     items,
     scored,
     chartTasks,
