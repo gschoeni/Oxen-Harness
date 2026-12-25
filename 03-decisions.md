@@ -7,6 +7,12 @@
 
 ## Benchmark isolation and comparability — 2026-12-25
 
+Treat failures and trace summaries as leads. Aggregate counts cannot locate
+the first bad decision, and tuning on a task makes retries of that task
+dependent on the diagnosis. The [validation guide](benchmarks/README.md#validate-a-harness-change)
+separates reproduction from evidence of transfer. The optional reviewer
+can request a diagnostic when the data does not support a change.
+
 Use the [release trials](benchmarks/explorer/README.md#snapshot-provenance)
 for public comparisons. The trajectory index missed 13 of 450 pilot attempts.
 Validate coverage and totals before publishing a snapshot. Compare suite

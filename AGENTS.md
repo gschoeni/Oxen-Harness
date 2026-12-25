@@ -22,6 +22,37 @@ Each iteration:
 
 When you add a capability, add the test in the same iteration.
 
+## Learning from benchmarks and traces
+
+Apply these rules to benchmark results, user sessions, trace reviews and
+model suggestions before changing harness code, prompts, tools or defaults.
+
+1. **Diagnose the failure.** Describe the user-visible behavior that should
+   hold across projects. Find the earliest decision that broke it. Compare
+   with a similar success and reproduce the mechanism in a small, sanitized
+   case. Distinguish harness defects from model variance, provider failures,
+   environment issues and grader bugs. If the cause is uncertain, propose a
+   check that could disprove it and record what is missing.
+2. **Fix the mechanism where it lives.** Use signals available in ordinary
+   sessions. Never teach the harness a task ID, fixture path, prompt fragment,
+   expected answer or verifier clue. Keep benchmark plumbing in the adapter.
+   Never weaken checks, hide failures or change scoring to improve a result.
+   Would this change still help if the benchmark disappeared tomorrow?
+3. **Prove the boundary.** Write a regression test that fails before the fix
+   and passes after it. Exercise the same cause in a different workflow and
+   include a similar valid case that must stay unchanged. For prompt or policy
+   changes, check actual agent behavior as well as the instructions sent.
+4. **Separate diagnosis from evaluation.** Cases used to design or tune a fix
+   are development data, including fresh retries of those tasks. Reserve
+   independent tasks or real sessions before tuning. Keep the running batch
+   pinned. Compare builds under matched conditions and report regressions,
+   quality, cost and latency. Without independent evidence, limit the claim
+   to the behavior reproduced and leave broader impact unverified.
+
+Include the cause, evidence, controls and limitations in the change summary.
+See the [benchmark guide](benchmarks/README.md#validate-a-harness-change)
+for a worked example and comparison checklist.
+
 ## The end-of-feature polish pass
 
 A feature isn't done at the first green commit. Once the behavior is complete and
