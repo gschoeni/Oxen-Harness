@@ -70,6 +70,7 @@ impl<'a> ReplContext<'a> {
     /// screen and `/export` follow the trail the user actually picked up.
     pub(crate) fn resume_agent(&self, session_id: &str) -> Result<Agent> {
         let agent = (self.resume)(session_id)?;
+        live::forget_results();
         *self.session.borrow_mut() = session_id.to_string();
         Ok(agent)
     }

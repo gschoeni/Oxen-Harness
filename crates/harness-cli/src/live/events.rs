@@ -312,10 +312,7 @@ impl Live {
                     self.tool_card = None;
                 }
                 if name != harness_tools::ASK_USER_TOOL && name != harness_tools::PLAN_TOOL {
-                    if self.results.len() == super::card::KEPT_RESULTS {
-                        self.results.pop_front();
-                    }
-                    self.results.push_back(super::card::KeptResult {
+                    super::card::keep_result(super::card::KeptResult {
                         name: name.clone(),
                         result: result.clone(),
                     });
