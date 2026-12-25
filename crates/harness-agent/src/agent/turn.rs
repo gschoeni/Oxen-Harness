@@ -1042,7 +1042,11 @@ impl Agent {
             };
             turn.verification = Verification::Reminded;
             turn.set_nudge(
-                format!("{reason} If allowed and useful, check the changed behavior with a focused example. Respect the user's constraints. If already verified or blocked, report the evidence or gap and finish."),
+                format!(
+                    "{reason} If allowed and useful, check the changed behavior with a focused \
+                     example. Respect the user's constraints. If already verified or blocked, \
+                     report the evidence or gap and finish."
+                ),
                 reason,
             );
             return true;

@@ -155,10 +155,13 @@ pub fn test_outcome(command: &str, result: &str) -> Option<bool> {
     if piped_test_failure(command, result, "") {
         return Some(false);
     }
-    if !test_runner(command) {
+    if has_pipe(command) || !test_runner(command) {
         return None;
     }
-    status.parse::<i32>().ok().map(|code| code == 0)
+    match status {
+        "timeout" | "signal" => Some(false),
+        _ => status.parse::<i32>().ok().map(|code| code == 0),
+    }
 }
 
 /// A filter can exit successfully even when the test process failed.
@@ -664,6 +667,18 @@ mod tests {
             c.stderr.trim(),
             "To github.com:org/repo.git\n   1b76319..de48958  main -> main"
         );
+    }
+
+    #[test]
+    fn a_filter_cannot_clear_failed_checks_or_claim_a_timeout_passed() {
+        assert_eq!(
+            test_outcome("go test ./... | tail", "exit_code: 0\nok"),
+            None
+        );
+        assert_eq!(test_outcome("pytest", "exit_code: timeout"), Some(false));
+        assert_eq!(test_outcome("cargo test", "exit_code: still-running"), None);
+        assert_eq!(test_outcome("go test ./...", "exit_code: 0"), Some(true));
+        assert_eq!(test_outcome("grep foo bar", "exit_code: 1"), None);
     }
 
     #[test]

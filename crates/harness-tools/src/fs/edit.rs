@@ -256,7 +256,8 @@ impl TypedTool for EditFileTool {
                     read_hint(from, to)
                 );
                 // A preview is diagnostic only. It never grants write access.
-                for (i, line) in body.lines().skip(from - 1).take(ECHO_LINES).enumerate() {
+                let count = (to - from + 1).min(ECHO_LINES);
+                for (i, line) in body.lines().skip(from - 1).take(count).enumerate() {
                     message.push_str(&format!(
                         "\n{}\t{}",
                         from + i,
@@ -1265,7 +1266,7 @@ mod tests {
                 err.contains("offset=6 limit=6") && err.contains("8\th"),
                 "{err}"
             );
-            assert!(!err.contains("private"));
+            assert!(!err.contains("private") && !err.contains("10\tj"), "{err}");
         }
         assert_eq!(state.seen_ranges(&ws.resolve("notes").unwrap()), [(1, 1)]);
         assert_eq!(read_raw(&ws, "notes").await, text);
