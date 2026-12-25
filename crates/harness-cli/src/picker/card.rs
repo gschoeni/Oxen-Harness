@@ -7,7 +7,7 @@ use std::io::{self, IsTerminal, Write};
 use crossterm::event::{self, Event, KeyEvent, KeyEventKind};
 use crossterm::{cursor, queue, terminal};
 
-use crate::screen::behind;
+use crate::screen::behind::{self, Keep};
 use crate::theme::Ui;
 
 use super::core::{on_key, one_line, truncate, wrap, Choice, Outcome, Question, State};
@@ -58,8 +58,8 @@ fn prompt_one(ui: &Ui, out: &mut io::Stdout, q: &Question) -> io::Result<Option<
         let (width, height) = terminal::size()
             .map(|(w, h)| (w as usize, h as usize))
             .unwrap_or((80, 24));
-        let lines = render(ui, q, &state, width, height);
-        prev_lines = draw_block(out, &lines, prev_lines)?;
+        let (lines, keep) = render(ui, q, &state, width, height);
+        prev_lines = draw_card(out, &lines, prev_lines, keep)?;
 
         let Some(key) = read_key()? else { continue };
         match on_key(q, &mut state, key) {
@@ -91,8 +91,9 @@ fn prompt_one(ui: &Ui, out: &mut io::Stdout, q: &Question) -> io::Result<Option<
 /// the screen — would smear stale rows into the scrollback on every repaint.
 /// When fully wrapped options don't fit, only the highlighted one wraps (the
 /// rest show one truncated row each), and a list still too long scrolls
-/// around the highlight.
-fn render(ui: &Ui, q: &Question, s: &State, width: usize, height: usize) -> Vec<String> {
+/// around the highlight. Where the question can scroll instead, [`Keep`] says
+/// what of the card must not.
+fn render(ui: &Ui, q: &Question, s: &State, width: usize, height: usize) -> (Vec<String>, Keep) {
     let (top, bottom) = card_rules(ui, q.header, width);
     let bar = ui.accent("│");
     let text_width = card_text_width(width);
@@ -143,6 +144,9 @@ fn render(ui: &Ui, q: &Question, s: &State, width: usize, height: usize) -> Vec<
     }
     let total: usize = rows.iter().map(Vec::len).sum();
     let mut body = Vec::new();
+    let from = head.len();
+    let before = |rows: &[Vec<String>]| rows.iter().map(Vec::len).sum::<usize>();
+    let mut focus = from + before(&rows[..s.cursor.min(rows.len())]);
     if total <= budget || rows.is_empty() {
         body.extend(rows.into_iter().flatten());
     } else {
@@ -157,6 +161,7 @@ fn render(ui: &Ui, q: &Question, s: &State, width: usize, height: usize) -> Vec<
             body.push(more(window.start, "↑"));
         }
         let end = window.end;
+        focus = from + body.len() + before(&rows[window.start..active]);
         for row in rows.drain(window) {
             body.extend(row);
         }
@@ -166,8 +171,11 @@ fn render(ui: &Ui, q: &Question, s: &State, width: usize, height: usize) -> Vec<
     }
 
     head.extend(body);
+    if custom_active {
+        focus = head.len();
+    }
     head.extend(tail);
-    head
+    (head, Keep { from, focus })
 }
 
 /// The widest a card gets, rules included: past this, lines get too long to
@@ -400,7 +408,14 @@ fn question_echo(ui: &Ui, header: &str, question: &str, width: usize) -> Vec<Str
 /// so the clear is never visible on its own. Returns the new frame's line
 /// count.
 pub(crate) fn draw_block(out: &mut io::Stdout, lines: &[String], prev: usize) -> io::Result<usize> {
-    if behind::draw(out, lines)? {
+    // Without options of its own to keep, the end is what is being answered.
+    let end = lines.len().saturating_sub(1);
+    let from = lines.len() / 2;
+    draw_card(out, lines, prev, Keep { from, focus: end })
+}
+
+fn draw_card(out: &mut io::Stdout, lines: &[String], prev: usize, keep: Keep) -> io::Result<usize> {
+    if behind::draw(out, lines, keep)? {
         return Ok(lines.len());
     }
     write!(out, "{}", crate::ansi::SYNC_BEGIN)?;
@@ -421,7 +436,7 @@ pub(crate) fn draw_block(out: &mut io::Stdout, lines: &[String], prev: usize) ->
 
 /// Erase a previously drawn block (see [`draw_block`]).
 pub(crate) fn clear_block(out: &mut io::Stdout, prev: usize) -> io::Result<()> {
-    if behind::draw(out, &[])? {
+    if behind::draw(out, &[], Keep::default())? {
         return Ok(());
     }
     if prev > 0 {
@@ -449,6 +464,16 @@ pub(crate) fn read_key() -> io::Result<Option<KeyEvent>> {
 
 #[cfg(test)]
 mod tests {
+    fn card(ui: &Ui, q: &Question, s: &State, width: usize, height: usize) -> Vec<String> {
+        let (lines, keep) = render(ui, q, s, width, height);
+        assert!(keep.from <= keep.focus && keep.focus < lines.len());
+        assert!(
+            lines[keep.focus].contains('❯'),
+            "the highlight is on the row to keep: {lines:?}"
+        );
+        lines
+    }
+
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
     use super::super::core::Outcome;
@@ -493,7 +518,7 @@ mod tests {
         let ui = Ui::plain();
         let opts = options();
         let q = question("Storage", "Which backend?", &opts, false);
-        let lines = render(&ui, &q, &State::new(opts.len()), 80, 40);
+        let lines = card(&ui, &q, &State::new(opts.len()), 80, 40);
         let joined = lines.join("\n");
         assert!(joined.contains("[Storage]"));
         assert!(joined.contains("Which backend?"));
@@ -511,7 +536,7 @@ mod tests {
         let q = question("Location", "Where?", &opts, false);
         let mut s = State::new(opts.len());
         type_str(&q, &mut s, "fort laramie");
-        let lines = render(&ui, &q, &s, 80, 40);
+        let lines = card(&ui, &q, &s, 80, 40);
         let pen_row = lines
             .iter()
             .find(|l| l.contains("fort laramie"))
@@ -525,7 +550,7 @@ mod tests {
         let ui = Ui::plain();
         let opts = options();
         let q = question("Storage", "Which backend?", &opts, false);
-        let lines = render(&ui, &q, &State::new(opts.len()), 80, 40);
+        let lines = card(&ui, &q, &State::new(opts.len()), 80, 40);
         // Top + bottom rules and a left bar on the content make it a distinct card.
         assert!(lines.first().unwrap().contains("╭─"));
         assert!(lines.last().unwrap().contains('╰'));
@@ -542,7 +567,7 @@ mod tests {
         let mut s = State::new(opts.len());
         s.cursor = 1;
         s.toggle(0);
-        let lines = render(&ui, &q, &s, 80, 40);
+        let lines = card(&ui, &q, &s, 80, 40);
         let joined = lines.join("\n");
         // A checked row shows its position in the answer, so an ordered
         // multi-select reads back the chain being built.
@@ -576,7 +601,7 @@ mod tests {
                 &mut s,
                 "an extremely long hand-typed answer that would never fit on one row of a narrow terminal",
             );
-            let lines = render(&ui, &q, &s, width, 40);
+            let lines = card(&ui, &q, &s, width, 40);
             for line in &lines {
                 assert!(
                     line.chars().count() <= width,
@@ -611,7 +636,7 @@ mod tests {
             false,
         );
         for width in [60usize, 120, 250] {
-            let lines = render(&ui, &q, &State::new(opts.len()), width, 50);
+            let lines = card(&ui, &q, &State::new(opts.len()), width, 50);
             let rule = lines[0].chars().count();
             for line in &lines {
                 let w = line.chars().count();
@@ -646,7 +671,7 @@ mod tests {
         let q = question("Model", "Which one?", &opts, false);
         let mut s = State::new(opts.len());
         s.cursor = 20;
-        let lines = render(&ui, &q, &s, 60, 20);
+        let lines = card(&ui, &q, &s, 60, 20);
         assert!(lines.len() < 20, "{} rows on a 20-row screen", lines.len());
         let text = lines.join("\n");
         assert!(text.contains("model-20"), "the highlight stays in view");

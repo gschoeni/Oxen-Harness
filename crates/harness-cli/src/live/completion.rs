@@ -118,6 +118,15 @@ impl Live {
             && matches!(self.focus, Focus::Composer)
             && self.edit.is_none()
             && self.completion.is_some()
+            && self.completion_fits()
+    }
+
+    /// On the harness's own screen a list too tall for the terminal would lose
+    /// its top, and with it maybe the very item Enter takes.
+    fn completion_fits(&self) -> bool {
+        let list = self.completion_hint(self.queue_box_w()).len();
+        let under = self.draft_rows().rows.len() + usize::from(self.notice.is_some());
+        !self.owns_screen() || list + under < self.rows as usize
     }
 
     /// Completion picker shown above the box. Model names are long and similar,

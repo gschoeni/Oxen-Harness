@@ -440,9 +440,17 @@ fn calling(name: &str, args: &str) -> Doc {
 
 #[test]
 fn a_call_says_whether_it_waits_runs_or_was_cut_off() {
-    let mut doc = calling("run_shell", r#"{"command":"ls"}"#);
-    assert!(has(&mut doc, "interrupted"));
+    let mut old = calling("run_shell", r#"{"command":"ls"}"#);
+    assert!(has(&mut old, "interrupted"));
+    let mut doc = Doc::new(Ui::plain(), Detail::All, PathBuf::new());
+    doc.resize(60, 30);
     doc.set_activity(Activity::Told);
+    let call = json!({"id": "c", "type": "function",
+                      "function": {"name": "run_shell", "arguments": r#"{"command":"ls"}"#}});
+    doc.append(stored(
+        0,
+        json!({"role": "assistant", "tool_calls": [call]}),
+    ));
     assert!(has(&mut doc, "waiting"));
     doc.start_call("c", r#"{"command":"ls -la"}"#);
     assert!(has(&mut doc, "running"));
@@ -480,4 +488,35 @@ fn long_code_keeps_every_space_when_it_wraps() {
     let rows = markdown_rows(&Ui::plain(), &format!("```\n{line}\n```"), 40);
     let joined: String = rows.iter().map(|r| plain(r)).collect();
     assert!(joined.contains(&line), "{rows:?}");
+}
+
+#[test]
+fn a_later_turn_does_not_bring_back_a_call_that_was_cut_off() {
+    let mut doc = calling("run_shell", r#"{"command":"ls"}"#);
+    doc.set_activity(Activity::Told);
+    doc.start_call("c", "{}");
+    doc.set_activity(Activity::Idle);
+    doc.set_activity(Activity::Told);
+    assert!(has(&mut doc, "interrupted"));
+}
+
+#[test]
+fn a_whole_result_is_printed_after_its_preview_was() {
+    let mut doc = calling("run_shell", r#"{"command":"ls"}"#);
+    doc.set_result("c", "the start");
+    doc.unprinted_rows();
+    doc.set_result("c", "the start");
+    assert!(doc.unprinted_rows().is_empty(), "nothing new in it");
+    doc.set_result("c", "the start\nand the rest");
+    assert!(doc.unprinted_rows().join("\n").contains("and the rest"));
+}
+
+#[test]
+fn a_note_printed_before_stays_that_way_in_another_session() {
+    let mut doc = Doc::new(Ui::plain(), Detail::Steps, PathBuf::new());
+    doc.note_again(vec!["restored 4 messages".into()]);
+    let mut other = Doc::new(Ui::plain(), Detail::Steps, PathBuf::new());
+    other.keep_notes_of(&doc);
+    assert!(has(&mut other, "restored 4"));
+    assert!(other.unprinted_rows().is_empty());
 }

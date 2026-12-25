@@ -19,6 +19,15 @@ const MORE_ABOVE: &str = "  \x1b[7m ↑ PgUp shows the rest of this question \x1
 
 static BEHIND: Mutex<Option<Behind>> = Mutex::new(None);
 
+/// What has to stay in view of a card taller than the terminal.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Keep {
+    /// The row its options start at. What is above can be scrolled.
+    pub(crate) from: usize,
+    /// The first row of the option that Enter would take.
+    pub(crate) focus: usize,
+}
+
 /// Held for as long as a picker may draw the conversation behind it.
 pub(crate) struct Lent(());
 
@@ -39,10 +48,10 @@ pub(super) fn lend(rows: Vec<String>) -> Lent {
 
 /// False when there is no conversation to draw it under, and then the card is
 /// the caller's to draw.
-pub(crate) fn draw(out: &mut impl Write, card: &[String]) -> io::Result<bool> {
+pub(crate) fn draw(out: &mut impl Write, card: &[String], keep: Keep) -> io::Result<bool> {
     let Some(frame) = with(|behind| {
         let (_, rows) = crossterm::terminal::size().unwrap_or((80, 24));
-        behind.frame(card, rows as usize)
+        behind.frame(card, keep, rows as usize)
     }) else {
         return Ok(false);
     };
@@ -92,16 +101,23 @@ impl Behind {
         }
     }
 
-    fn frame(&mut self, card: &[String], height: usize) -> Vec<String> {
-        // Of a card taller than the terminal, only the end stays in place, where
-        // the options are. The rest scrolls with the conversation, since nobody
-        // should have to approve a command they can't read.
-        let stays = if card.len() > height {
-            (height * 2 / 3).max(1)
+    fn frame(&mut self, card: &[String], keep: Keep, height: usize) -> Vec<String> {
+        // Of a card taller than the terminal, only the options stay in place. The
+        // rest scrolls with the conversation, since nobody should have to
+        // approve a command they can't read, or an option they can't see.
+        let (head, card) = if card.len() <= height {
+            card.split_at(0)
         } else {
-            card.len()
+            let (head, options) = card.split_at(keep.from.min(card.len()));
+            // One row for the hint and one to read.
+            let room = height.saturating_sub(2).max(1).min(options.len());
+            let focus = keep.focus.saturating_sub(keep.from);
+            let start = match options.len() <= room {
+                true => 0,
+                false => focus.min(options.len() - room),
+            };
+            (head, &options[start..start + room])
         };
-        let (head, card) = card.split_at(card.len() - stays.min(card.len()));
         self.height = height - card.len();
         let total = self.rows.len() + head.len();
         self.below = self.below.min(total.saturating_sub(self.height));
@@ -109,7 +125,7 @@ impl Behind {
         let start = end.saturating_sub(self.height);
         let above = self.rows.iter().chain(head);
         let mut frame: Vec<String> = above.skip(start).take(end - start).cloned().collect();
-        let unread = start > self.rows.len();
+        let unread = start > self.rows.len() && frame.len() > 1;
         if let Some(first) = frame.first_mut().filter(|_| unread) {
             *first = MORE_ABOVE.to_string();
         }
@@ -120,6 +136,8 @@ impl Behind {
 
     fn scroll(&mut self, event: &Event) -> bool {
         let page = self.height.saturating_sub(2).max(1) as isize;
+        // In a small window the wheel must not jump past rows either.
+        let wheel = WHEEL_ROWS.min(page);
         let up = match event {
             Event::Key(key) if key.kind == KeyEventKind::Press => match key.code {
                 KeyCode::PageUp => page,
@@ -127,8 +145,8 @@ impl Behind {
                 _ => return false,
             },
             Event::Mouse(mouse) => match mouse.kind {
-                MouseEventKind::ScrollUp => WHEEL_ROWS,
-                MouseEventKind::ScrollDown => -WHEEL_ROWS,
+                MouseEventKind::ScrollUp => wheel,
+                MouseEventKind::ScrollDown => -wheel,
                 _ => return false,
             },
             _ => return false,
@@ -163,7 +181,7 @@ mod tests {
         let mut behind = Behind::new(said);
         let card = ["question", "answer"].map(String::from);
         let seen = |behind: &mut Behind| {
-            let frame = behind.frame(&card, 10);
+            let frame = behind.frame(&card, Keep::default(), 10);
             assert_eq!(frame.len(), 10);
             assert_eq!(frame[8..], card, "the question stays where it is");
             (frame[0].clone(), frame[7].clone())
@@ -195,10 +213,39 @@ mod tests {
         let mut behind = Behind::new(vec!["hello".into()]);
         let card = ["question", "answer"].map(String::from);
         assert_eq!(
-            behind.frame(&card, 5),
+            behind.frame(&card, Keep::default(), 5),
             ["hello", "question", "answer", "", ""]
         );
-        assert_eq!(behind.frame(&card, 1), ["answer"], "a tiny terminal");
+        let keep = Keep { from: 1, focus: 1 };
+        assert_eq!(behind.frame(&card, keep, 1), ["answer"], "a tiny terminal");
+    }
+
+    #[test]
+    fn neither_the_wheel_nor_a_tiny_terminal_skips_part_of_a_question() {
+        let card: Vec<String> = (1..=20).map(|n| format!("row {n}")).collect();
+        let keep = Keep {
+            from: 12,
+            focus: 13,
+        };
+        let wheel = Event::Mouse(MouseEvent {
+            kind: MouseEventKind::ScrollUp,
+            column: 0,
+            row: 0,
+            modifiers: KeyModifiers::NONE,
+        });
+        for height in 3..16 {
+            for up in [&wheel, &key(KeyCode::PageUp)] {
+                let mut behind = Behind::new(vec!["hello".into()]);
+                let mut read = std::collections::HashSet::new();
+                for _ in 0..30 {
+                    let frame = behind.frame(&card, keep, height);
+                    assert!(frame.contains(&card[13]), "{height}: {frame:?}");
+                    read.extend(frame);
+                    behind.scroll(up);
+                }
+                assert!(card[..12].iter().all(|r| read.contains(r)), "{height}");
+            }
+        }
     }
 
     #[test]
@@ -207,10 +254,14 @@ mod tests {
         let mut card: Vec<String> = (1..=30).map(|n| format!("command {n}")).collect();
         card.extend(["approve".into(), "deny".into()]);
         let mut read = std::collections::HashSet::new();
-        let first = behind.frame(&card, 12);
+        let keep = Keep {
+            from: 30,
+            focus: 31,
+        };
+        let first = behind.frame(&card, keep, 12);
         assert_eq!(first[0], MORE_ABOVE);
         for _ in 0..20 {
-            let frame = behind.frame(&card, 12);
+            let frame = behind.frame(&card, keep, 12);
             assert_eq!(frame.len(), 12);
             assert_eq!(frame[10..], card[30..], "the options stay in place");
             read.extend(frame);
@@ -218,5 +269,8 @@ mod tests {
         }
         assert!(card.iter().all(|row| read.contains(row)));
         assert!(read.contains("hello"));
+        // With no room for every option, the one Enter takes is there.
+        let keep = Keep { from: 5, focus: 9 };
+        assert!(behind.frame(&card, keep, 4).contains(&card[9]));
     }
 }

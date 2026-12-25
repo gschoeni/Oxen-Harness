@@ -26,7 +26,7 @@ use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
-use harness_agent::{AgentEvent, LaneStatus, SubagentResult};
+use harness_agent::{AgentEvent, LaneStatus};
 use harness_store::{ChildSession, HistoryError, HistoryStore};
 use tokio::sync::watch;
 
@@ -176,8 +176,11 @@ impl TakesInterrupts {
 
 /// False when no command wants it.
 fn pass_interrupt() -> bool {
+    // Looked at first, since the command may be done with it, and gone, as soon
+    // as it is sent.
+    let wanted = INTERRUPTS.receiver_count() > 0;
     INTERRUPTS.send_modify(|n| *n += 1);
-    INTERRUPTS.receiver_count() > 0
+    wanted
 }
 
 /// Being killed runs no destructors, and a shell can't be used from the
@@ -426,20 +429,28 @@ struct Agent {
     session: ChildSession,
     running: bool,
     /// How it ended, once it has.
-    record: Option<SubagentResult>,
+    record: Option<Result<Record, serde_json::Error>>,
     label: Option<String>,
+}
+
+/// The part of an agent's record this screen needs. Records written before a
+/// field was added still have these.
+#[derive(serde::Deserialize)]
+struct Record {
+    label: String,
+    status: LaneStatus,
 }
 
 impl Agent {
     fn new(session: ChildSession, running: &[harness_agent::LiveLaneInfo]) -> Self {
         let lane = running.iter().find(|lane| lane.id == session.id);
-        // Older records may lack a field. What was asked still identifies it.
-        let record = session.record.clone();
-        let record: Option<SubagentResult> = record.and_then(|r| serde_json::from_value(r).ok());
+        let record = session.record.clone().map(serde_json::from_value::<Record>);
         let label = lane.map(|lane| lane.label.clone());
+        let recorded = record.as_ref().and_then(|r| r.as_ref().ok());
+        let recorded = recorded.map(|r| r.label.clone());
         Self {
             running: lane.is_some(),
-            label: label.or_else(|| record.as_ref().map(|r| r.label.clone())),
+            label: label.or(recorded),
             session,
             record,
         }
@@ -447,14 +458,14 @@ impl Agent {
 
     /// `None` when it is some other agent. Otherwise the smaller, the likelier:
     /// what it was asked can begin with what another one was asked in full.
-    fn fits(&self, name: &str, prompt: &str) -> Option<(bool, usize)> {
+    fn fits(&self, name: &str, prompt: &str) -> Option<(usize, bool)> {
         if self.label.as_ref().is_some_and(|label| label != name) {
             return None;
         }
         let asked = self.session.first_prompt.as_ref();
         let asked = asked.and_then(|m| m.get("content")?.as_str())?.trim_start();
         let rest = asked.strip_prefix(prompt.trim())?;
-        Some((self.label.is_none(), rest.len()))
+        Some((rest.len(), self.label.is_none()))
     }
 
     fn state(&self, over: bool) -> &'static str {
@@ -462,7 +473,8 @@ impl Agent {
             return WORKING;
         }
         match &self.record {
-            Some(record) => match record.status {
+            Some(Err(_)) => "its record can't be read",
+            Some(Ok(record)) => match record.status {
                 LaneStatus::Done => "done",
                 LaneStatus::Partial => "stopped early",
                 LaneStatus::Failed => "failed",
@@ -734,11 +746,10 @@ impl Screen {
 
     pub(crate) fn sync(&mut self) {
         let store = self.store.clone();
-        if let Err(e) = self.sync_views(&store) {
-            let session = &self.views[0].session;
-            self.warn(&format!(
-                "the history of session {session} can't be read: {e}"
-            ));
+        if let Err((view, e)) = self.sync_views(&store) {
+            let session = &self.views[view].session;
+            let trouble = format!("the history of session {session} can't be read: {e}");
+            self.warn_in(view, &trouble);
         }
         #[cfg(unix)]
         for line in self.logs.iter().flat_map(logs::Logs::take) {
@@ -746,25 +757,30 @@ impl Screen {
         }
     }
 
-    fn sync_views(&mut self, store: &HistoryStore) -> Result<(), HistoryError> {
-        if self.views[0].sync(store)? {
+    /// An error comes with the view whose history it is about.
+    fn sync_views(&mut self, store: &HistoryStore) -> Result<(), (usize, HistoryError)> {
+        if self.views[0].sync(store).map_err(|e| (0, e))? {
             self.writing.stored();
         }
         let top = self.views.len() - 1;
         if top > 0 {
             let view = &mut self.views[top];
-            view.sync(store)?;
             let running = crate::endpoint::live_lanes();
             let running = running.iter().any(|lane| lane.id == view.session);
             view.doc.set_activity(match running {
                 true => Activity::Untold,
                 false => Activity::Idle,
             });
+            view.sync(store).map_err(|e| (top, e))?;
         }
-        self.views[top].sync_agents(store)
+        self.views[top].sync_agents(store).map_err(|e| (top, e))
     }
 
     fn warn(&mut self, trouble: &str) {
+        self.warn_in(0, trouble);
+    }
+
+    fn warn_in(&mut self, view: usize, trouble: &str) {
         if self.trouble.as_deref() != Some(trouble) {
             self.trouble = Some(trouble.to_string());
             let line = format!(
@@ -772,7 +788,7 @@ impl Screen {
                 self.ui.red("⚠"),
                 self.ui.cream(&doc::clean(trouble))
             );
-            self.views[0].doc.note(vec![line]);
+            self.views[view].doc.note(vec![line]);
         }
     }
 

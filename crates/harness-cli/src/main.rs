@@ -626,7 +626,8 @@ async fn main() -> Result<()> {
     let mut notices = Vec::new();
     if args.yolo {
         notices.push(String::new());
-        notices.push(commands::permissions::yolo_notice(&ui, true));
+        let notice = commands::permissions::yolo_notice(&ui, true);
+        notices.extend(notice.lines().map(str::to_string));
     }
     if let Some(n) = resumed_entries {
         notices.push(String::new());

@@ -101,7 +101,7 @@ enum Body {
         /// What it ran with, when that isn't what the model wrote. Names get
         /// corrected, broken JSON repaired, and commands rewritten.
         ran: Option<String>,
-        started: bool,
+        progress: Progress,
         result: Option<String>,
     },
     Agent(AgentLink),
@@ -116,7 +116,16 @@ enum Body {
     },
 }
 
-/// What a call without a result is doing.
+/// How far a call got that has no result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Progress {
+    Waiting,
+    Started,
+    /// Its turn ended first. A later turn doesn't bring it back.
+    CutOff,
+}
+
+/// What is going on in a conversation, which says what became of such a call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub(crate) enum Activity {
     /// No turn is running here, so nothing will come of it.
@@ -281,14 +290,16 @@ pub(crate) struct Doc {
     last_seq: i64,
     turn: usize,
     /// What was said here that no message holds.
-    asides: Vec<Body>,
+    /// Each with whether the terminal's own scrollback had it from the start.
+    asides: Vec<(Body, bool)>,
     /// What the paths of pictures are relative to.
     root: PathBuf,
     /// The last item in the terminal's own scrollback, and the level it was
     /// printed at.
     printed: Option<(Detail, ItemId)>,
-    /// Calls that had no result yet when they were printed there.
-    unfinished: HashSet<ItemId>,
+    /// The results calls had when they were printed there. A call can still get
+    /// its first, or a whole one in place of a preview.
+    printed_results: HashMap<ItemId, Option<String>>,
     /// Notes that were in the scrollback before the session began.
     printed_before: HashSet<ItemId>,
     activity: Activity,
@@ -323,7 +334,7 @@ impl Doc {
             asides: Vec::new(),
             root,
             printed: None,
-            unfinished: HashSet::new(),
+            printed_results: HashMap::new(),
             printed_before: HashSet::from([OPENING]),
             activity: Activity::default(),
             detail,
@@ -348,8 +359,8 @@ impl Doc {
     }
 
     pub(crate) fn keep_notes_of(&mut self, other: &Doc) {
-        for body in &other.asides {
-            self.aside(body.clone());
+        for (body, printed_before) in &other.asides {
+            self.aside(body.clone(), *printed_before);
         }
     }
 
@@ -405,7 +416,7 @@ impl Doc {
                         name: field("/function/name"),
                         args: field("/function/arguments"),
                         ran: None,
-                        started: false,
+                        progress: Progress::Waiting,
                         result: None,
                     };
                     add(self, body);
@@ -459,17 +470,32 @@ impl Doc {
         let whole = serde_json::from_str::<Value>(arguments).is_ok();
         self.update_call(id, |call| {
             if let Body::Call {
-                args, ran, started, ..
+                args,
+                ran,
+                progress,
+                ..
             } = call
             {
-                *started = true;
+                *progress = Progress::Started;
                 *ran = (whole && args != arguments).then(|| arguments.to_string());
             }
         });
     }
 
     pub(crate) fn set_activity(&mut self, activity: Activity) {
-        self.activity = activity;
+        if std::mem::replace(&mut self.activity, activity) == activity {
+            return;
+        }
+        for item in &mut self.items {
+            if let Body::Call {
+                result: None,
+                progress,
+                ..
+            } = &mut item.body
+            {
+                *progress = Progress::CutOff;
+            }
+        }
     }
 
     pub(crate) fn is_idle(&self) -> bool {
@@ -477,34 +503,36 @@ impl Doc {
     }
 
     pub(crate) fn note(&mut self, lines: Vec<String>) {
-        self.aside(Body::Note(lines));
+        self.aside(Body::Note(lines), false);
     }
 
     /// A note the terminal's own scrollback already has.
     pub(crate) fn note_again(&mut self, lines: Vec<String>) {
-        self.note(lines);
-        self.printed_before.extend(self.items.last().map(|i| i.id));
+        self.aside(Body::Note(lines), true);
     }
 
     pub(crate) fn log(&mut self, line: &str) {
         let line = plain(line);
         if !line.trim().is_empty() {
-            self.aside(Body::Log(line));
+            self.aside(Body::Log(line), false);
         }
     }
 
-    fn aside(&mut self, body: Body) {
-        let part = NOTE_PART + self.asides.len() as u32;
+    fn aside(&mut self, body: Body, printed_before: bool) {
+        let id = ItemId {
+            seq: self.last_seq,
+            part: NOTE_PART + self.asides.len() as u32,
+        };
         self.items.push(Item {
-            id: ItemId {
-                seq: self.last_seq,
-                part,
-            },
+            id,
             turn: self.turn,
             body: body.clone(),
             answer: false,
         });
-        self.asides.push(body);
+        if printed_before {
+            self.printed_before.insert(id);
+        }
+        self.asides.push((body, printed_before));
     }
 
     pub(crate) fn agent_tasks(&self) -> Vec<(ItemId, String, String)> {
@@ -756,14 +784,14 @@ impl Doc {
                 name,
                 args,
                 ran,
-                started,
+                progress,
                 result,
                 ..
             } => {
-                let waiting = match self.activity {
-                    Activity::Idle => "interrupted",
-                    Activity::Told if !started => "waiting",
-                    Activity::Told | Activity::Untold => "running",
+                let waiting = match (self.activity, progress) {
+                    (Activity::Idle, _) | (_, Progress::CutOff) => "interrupted",
+                    (Activity::Told, Progress::Waiting) => "waiting",
+                    _ => "running",
                 };
                 let outcome = Outcome::of(result.as_deref(), waiting);
                 let args = ran.as_ref().unwrap_or(args);
@@ -1358,26 +1386,23 @@ impl Doc {
     /// another level of detail is asked for.
     pub(crate) fn unprinted_rows(&mut self) -> Vec<String> {
         let printed = self.printed.filter(|(detail, _)| *detail == self.detail);
-        let finished: HashSet<ItemId> = match printed {
-            Some(_) => self
-                .unfinished
-                .iter()
-                .copied()
-                .filter(|id| self.finished(*id))
-                .collect(),
-            None => HashSet::new(),
-        };
+        let results = self.items.iter().filter_map(|i| match &i.body {
+            Body::Call { result, .. } => Some((i.id, result.clone())),
+            _ => None,
+        });
+        let results: HashMap<ItemId, Option<String>> = results.collect();
+        let before = std::mem::replace(&mut self.printed_results, results);
+        let changed: HashSet<ItemId> = before
+            .into_iter()
+            .filter(|(id, result)| self.printed_results.get(id) != Some(result))
+            .map(|(id, _)| id)
+            .collect();
         let mut blocks = self.blocks();
         blocks.retain(|b| {
-            let new = printed.is_none_or(|(_, last)| b.id > last) || finished.contains(&b.id);
+            let new = printed.is_none_or(|(_, last)| b.id > last) || changed.contains(&b.id);
             new && !self.printed_before.contains(&b.id)
         });
         self.printed = self.items.last().map(|last| (self.detail, last.id));
-        let calls = self
-            .items
-            .iter()
-            .filter(|i| matches!(i.body, Body::Call { result: None, .. }));
-        self.unfinished = calls.map(|i| i.id).collect();
         rows_in(blocks)
     }
 }

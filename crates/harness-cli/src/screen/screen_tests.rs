@@ -653,3 +653,46 @@ async fn each_interrupt_goes_to_the_command_that_takes_it() {
     assert!(pass_interrupt());
     taken.next().await;
 }
+
+fn child(prompt: &str, record: Option<Value>) -> ChildSession {
+    ChildSession {
+        id: prompt.into(),
+        messages: 2,
+        first_prompt: Some(json!({"role": "user", "content": prompt})),
+        last_message: Some(json!({"role": "assistant", "content": "well"})),
+        record,
+    }
+}
+
+#[test]
+fn an_exact_prompt_beats_a_matching_label() {
+    let record = json!({"label": "scout", "status": "partial"});
+    let labeled = Agent::new(child("scan tests", Some(record)), &[]);
+    let exact = Agent::new(child("scan", None), &[]);
+    assert!(exact.fits("scout", "scan") < labeled.fits("scout", "scan"));
+    assert_eq!(labeled.fits("other", "scan tests"), None);
+    assert_eq!(labeled.state(true), "stopped early", "an older record");
+    let broken = Agent::new(child("scan", Some(json!({"label": 1}))), &[]);
+    assert_ne!(broken.state(true), "done");
+}
+
+#[test]
+fn an_agents_unreadable_history_is_said_in_its_own_conversation() {
+    let (store, session) = store();
+    say(&store, &session, "user", "hello");
+    let agent = store.create_session(&SessionMeta::default()).unwrap();
+    let mut screen = screen(&store, &session);
+    screen.enter_agent(AgentLink {
+        session: agent.clone(),
+        name: "scout".into(),
+        messages: 0,
+        state: "done",
+    });
+    store
+        .append_raw_message(&agent, "user", None, "not json")
+        .unwrap();
+    screen.sync();
+    assert!(shows(&mut screen, "can't be read"));
+    screen.leave_agent();
+    assert!(!shows(&mut screen, "can't be read"));
+}

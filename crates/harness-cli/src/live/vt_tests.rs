@@ -1266,3 +1266,43 @@ fn stepping_out_leaves_the_terminal_alone_until_a_key_comes_back() {
     assert!(back.contains("\x1b[?1049h") && back.contains("a draft"));
     assert_eq!(live.composer.text(), "a draft", "the key only came back");
 }
+
+/// A layout with its own screen, for terminals of any height.
+fn own_screen(rows: u16) -> super::Live {
+    let store = std::sync::Arc::new(harness_store::HistoryStore::open_in_memory().unwrap());
+    let session = store.create_session(&Default::default()).unwrap();
+    let (mut live, _) = capture_live(80, rows);
+    let window = crate::screen::Screen::new(live.ui.clone(), store, &session, "");
+    live.use_screen(std::rc::Rc::new(std::cell::RefCell::new(window)));
+    live
+}
+
+#[test]
+fn a_short_terminal_keeps_the_queued_message_being_picked_in_view() {
+    use super::layout::Focus;
+    let items: Vec<String> = (1..=6).map(|n| format!("queued {n}")).collect();
+    for rows in [8, 12, 30] {
+        let mut live = own_screen(rows);
+        live.sync_queue(&items);
+        live.composer.set_text("one\ntwo\nthree\nfour");
+        for at in [0, 5] {
+            live.focus = Focus::Item(at);
+            live.render_forcing_region();
+            assert_eq!(live.drawn.len(), rows as usize);
+            let picked = format!("queued {}", at + 1);
+            let drawn = live.drawn.join("\n");
+            assert!(drawn.contains(&picked), "{rows} rows, {picked}:\n{drawn}");
+        }
+    }
+}
+
+#[test]
+fn a_short_terminal_shows_the_line_being_typed() {
+    for rows in 4..12 {
+        let mut live = own_screen(rows);
+        live.composer.set_text("one\ntwo\nthree\nfour\nfive last");
+        live.render_forcing_region();
+        let drawn = live.drawn.join("\n");
+        assert!(drawn.contains("five last"), "{rows} rows:\n{drawn}");
+    }
+}

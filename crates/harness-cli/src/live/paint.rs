@@ -109,11 +109,26 @@ impl Live {
     /// composer box). The reserved height and the paint walk both derive from
     /// the returned plan, so they cannot disagree.
     pub(super) fn pinned_plan(&self) -> PinnedPlan {
+        let meter_lines = self.meter_lines();
+        let cols = self.cols as usize;
+        let screen = self.screen.as_ref().map(|s| s.borrow());
+        let divider = vec![self.ui.dim(&"─".repeat(cols)); DIVIDER_ROWS];
+        // The staged-Ctrl-C acknowledgement sits on the very bottom row, under
+        // the input, so the ways out are read where the eye already is.
+        let bar = screen.as_ref().and_then(|s| s.bar(cols));
+        let mut composer_lines = bar.unwrap_or_else(|| self.composer_box_lines());
+        composer_lines.extend(self.notice.iter().cloned());
+        // Every row the composer takes is one the list has to do without, and it
+        // knows best which of its own rows to leave out.
+        let queue_room = match screen {
+            Some(_) => self.rows.saturating_sub(composer_lines.len() as u16),
+            None => self.rows,
+        };
         let len = self.previews.len();
         // Reserve frame rows up front so the header/footer borders never push the
         // last line of streamed output off-screen.
         let frame = if len == 0 { 0 } else { QUEUE_FRAME_ROWS };
-        let plan = queue_rows(len, self.focus, self.rows, MAX_QUEUE_ROWS, frame);
+        let plan = queue_rows(len, self.focus, queue_room, MAX_QUEUE_ROWS, frame);
         let mut queue_lines = Vec::new();
         if !plan.is_empty() {
             let box_w = self.queue_box_w();
@@ -123,10 +138,6 @@ impl Live {
             }
             queue_lines.push(self.queue_footer(box_w));
         }
-        let meter_lines = self.meter_lines();
-        let cols = self.cols as usize;
-        let screen = self.screen.as_ref().map(|s| s.borrow());
-        let divider = vec![self.ui.dim(&"─".repeat(cols)); DIVIDER_ROWS];
 
         // Every section above is bounded (the queue plan caps against `rows`,
         // the composer windows to MAX_INPUT_ROWS), but a running fleet's lanes
@@ -137,11 +148,6 @@ impl Live {
         // one output row; the block trims from the end (hint, then tail rows)
         // so the lane lines themselves survive.
         let mut sections = vec![Section::blank(SectionKind::Spacer, SPACER_ROWS)];
-        // The staged-Ctrl-C acknowledgement sits on the very bottom row, under
-        // the input, so the ways out are read where the eye already is.
-        let bar = screen.as_ref().and_then(|s| s.bar(cols));
-        let mut composer_lines = bar.unwrap_or_else(|| self.composer_box_lines());
-        composer_lines.extend(self.notice.iter().cloned());
         let composer = Section::new(SectionKind::Composer, composer_lines);
         let fixed = (SPACER_ROWS
             + meter_lines.len()
@@ -334,7 +340,7 @@ impl Live {
     /// The inner content width of the queue table — the columns available
     /// *between* the `│ ` and ` │` of a framed row. Two-space left margin plus
     /// the four border/padding columns are reserved out of the terminal width.
-    fn queue_box_w(&self) -> usize {
+    pub(super) fn queue_box_w(&self) -> usize {
         (self.cols as usize).saturating_sub(6).max(8)
     }
 
@@ -528,7 +534,11 @@ impl Live {
         // Window the visible rows around the caret when there are more than fit.
         let total = rows.len();
         let most = match self.owns_screen() {
-            true => MAX_INPUT_ROWS.min((self.rows as usize).saturating_sub(2).max(1)),
+            true => {
+                // A queued message being picked or edited needs a few rows too.
+                let others = if self.focus == Focus::Composer { 2 } else { 5 };
+                MAX_INPUT_ROWS.min((self.rows as usize).saturating_sub(others).max(1))
+            }
             false => MAX_INPUT_ROWS,
         };
         let lo = if total <= most {
