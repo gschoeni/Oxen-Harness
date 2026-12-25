@@ -57,6 +57,12 @@ Oxen.ai account, run `./target/debug/oxen-harness`. For one focused coding
 turn, use `./target/debug/oxen-harness --coding -p "Explain the main entry point"`.
 Model calls use credits.
 
+When the shell is enabled, `--coding` can ask the model once to check a
+successful file edit before finishing. It does this if there was no shell
+attempt after the edit or the latest recognized test run failed. The
+reminder can cost an extra round. It never executes a command by itself.
+Use `--verify` to select a required check instead.
+
 Harbor needs a **Linux x86-64** executable. Use the local source, since a
 released executable can have the same version but lack the benchmark flags.
 The following cross-build was tested on Apple silicon with Docker Desktop,
@@ -167,11 +173,25 @@ The adapter passes the task's agent timeout to builds that support
 `--time-budget-secs`. This prompts the model to save and verify its work
 when half and one fifth of the time remain. Harbor enforces the deadline.
 A batch pinned to an earlier binary keeps its original instructions.
-The meter reserves $1 per in-flight request before forwarding it. It settles
-from streamed usage and retains the reservation on missing usage or ambiguous
-transport failures. These are estimates at the configured Oxen.ai rates.
-Check provider billing for the actual charges and review [meter.py](harbor/meter.py)
-before a new experiment if prices have changed.
+The meter shares numeric `Retry-After` delays across workers. Gateway
+errors without a delay start a short backoff. Waiting creates no new
+reservation. If the provider asks for more than 120 seconds, the runner
+stops launching jobs. Wait out the delay before resuming.
+
+The runner and `suite.py report` show how much counts against the cap.
+**Estimated usage** comes from reported tokens. **Unpriced** includes
+a $1 hold for each ambiguous gateway failure or missing usage record.
+**Unsettled** includes $1 for each open request, including reservations
+left behind by a crash. The cap includes all three. Check provider billing
+for actual charges and review [meter.py](harbor/meter.py) before a new
+experiment if rates have changed.
+
+With `--trajectory`, current builds checkpoint complete steps to the private
+ATIF file every five seconds. A tool batch appears once all its results
+arrive. On a timeout the adapter tries for up to five seconds to download
+and validate the checkpoint. The timeout still counts. A missing, empty or
+incomplete file can leave the trial without a trace. Checkpoints omit final
+token totals and can contain private prompts, arguments and tool output.
 
 ## Resume or rebuild a report
 

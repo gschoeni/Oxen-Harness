@@ -13,6 +13,14 @@ asks for a testable cause, a negative control and independent validation.
 The [worked example](benchmarks/README.md#validate-a-harness-change) covers
 misleading pipeline exit codes.
 
+The follow-up to the 156-grade review adds bounded reread guidance,
+comma-separated line pairs and one verification reminder for unattended
+edits. New CLI builds checkpoint complete ATIF steps during long runs.
+The host meter coordinates provider delays and reports usage separately
+from unresolved reservations. The active evaluation uses its original
+binary. These cases are development evidence. Transfer to new tasks
+remains unmeasured.
+
 The [Oxen Bench runbook](benchmarks/README.md) covers the local CLI,
 pinned inputs, metered runner and static results build. A three-attempt
 evaluation covers 77 Terminal-Bench and 108 DeepSWE tasks

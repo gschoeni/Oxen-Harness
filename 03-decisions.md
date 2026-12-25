@@ -21,6 +21,15 @@ separate. Use a stable ID for each evolving suite report. The host ledger
 reserves the worst-case request cost before forwarding, so simultaneous
 workers and process restarts share one budget. Keep raw jobs off the site.
 
+Keep the benchmark meter responsible for coordinating retries across
+workers sharing one key. The CLI decides whether to retry its own request.
+An ambiguous gateway error retains the full reservation. Report holds
+separately so the safety margin cannot be mistaken for provider billing.
+
+Only publish completed tool batches in a partial trajectory. Downloading
+a checkpoint is diagnostic and must never replay the task, turn a deadline
+into success or substitute partial usage for the final metrics.
+
 Keep valid verifier grades even if a timeout prevented token capture.
 Missing usage cannot establish a zero cost. For the Pareto frontier, use
 only tasks with complete usage on both axes for every harness. Show the
