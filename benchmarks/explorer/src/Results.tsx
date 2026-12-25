@@ -17,7 +17,6 @@ import {
   percent,
   suites,
   title,
-  descriptions,
   runDate,
   suiteResults,
   taskUrl,
@@ -27,8 +26,51 @@ import {
 
 type View = ReturnType<typeof suiteResults>
 const order = ['Failed', 'Mixed', 'Passed', 'In progress', 'Ungraded', 'Queued', 'Excluded']
-function taskName(id: string) {
-  return descriptions[id] ? title(id) : id[0].toUpperCase() + id.slice(1).replaceAll('-', ' ')
+export function SuiteMetrics({ view }: { view: View }) {
+  const { count, passes, table } = view
+  const oxen = table.find((r) => r.id === view.id)
+  return (
+    <>
+      <section className="card metrics">
+        <div>
+          <span>
+            <ListChecks />
+            Trials passed
+          </span>
+          <strong>
+            {passes} / {count}
+          </strong>
+        </div>
+        <div>
+          <span>
+            <CheckCircle2 />
+            Weighted pass rate
+          </span>
+          <strong>{oxen ? percent(oxen.score) : '—'}</strong>
+        </div>
+        <div>
+          <span>
+            <Coins />
+            Reference cost / trial
+          </span>
+          <strong>{view.cost !== undefined ? usd(view.cost) : '—'}</strong>
+        </div>
+        <div>
+          <span>
+            <TextCursorInput />
+            Output tokens / trial
+          </span>
+          <strong>{view.output === undefined ? '—' : compact(Math.round(view.output))}</strong>
+        </div>
+      </section>
+      {view.missingUsage > 0 && (
+        <p className="caption">
+          Cost and output cover {count - view.missingUsage} of {count} graded trials. Grades with
+          missing usage still count toward pass rate.
+        </p>
+      )}
+    </>
+  )
 }
 
 export function resultCsv(view: View) {
@@ -72,8 +114,7 @@ export function Results({
         </p>
       </section>
     )
-  const { tasks, table, count, passes, graded } = view
-  const oxen = table.find((r) => r.id === report.id)
+  const { tasks, table, count, graded } = view
   const excluded = tasks.filter((t) => t.status === 'Excluded').length
   const pending = tasks.filter((t) => t.status === 'In progress').length
   const ungraded = tasks.filter((t) => t.status === 'Ungraded').length
@@ -81,7 +122,7 @@ export function Results({
     .filter(
       (t) =>
         (status === 'all' || t.status === status) &&
-        [taskName(t.task), t.task, t.tag].join(' ').toLowerCase().includes(query.toLowerCase()),
+        [title(t.task), t.task, t.tag].join(' ').toLowerCase().includes(query.toLowerCase()),
     )
     .sort(
       (a, b) => order.indexOf(a.status) - order.indexOf(b.status) || a.task.localeCompare(b.task),
@@ -111,44 +152,7 @@ export function Results({
           </span>
         </div>
       </section>
-      <section className="card metrics">
-        <div>
-          <span>
-            <ListChecks />
-            Trials passed
-          </span>
-          <strong>
-            {passes} / {count}
-          </strong>
-        </div>
-        <div>
-          <span>
-            <CheckCircle2 />
-            Weighted pass rate
-          </span>
-          <strong>{oxen ? percent(oxen.score) : '—'}</strong>
-        </div>
-        <div>
-          <span>
-            <Coins />
-            Reference cost / trial
-          </span>
-          <strong>{view.cost !== undefined ? usd(view.cost) : '—'}</strong>
-        </div>
-        <div>
-          <span>
-            <TextCursorInput />
-            Output tokens / trial
-          </span>
-          <strong>{view.output === undefined ? '—' : compact(Math.round(view.output))}</strong>
-        </div>
-      </section>
-      {view.missingUsage > 0 && (
-        <p className="caption">
-          Cost and output cover {count - view.missingUsage} of {count} graded trials. Grades with
-          missing usage still count toward pass rate.
-        </p>
-      )}
+      <SuiteMetrics view={view} />
       <div className="toolbar suite-tools">
         <Segments choice={tab} change={switchTab} labels={['Task results', 'Compare harnesses']} />
         {!tab && (
@@ -206,7 +210,7 @@ export function Results({
                 <>
                   <span data-state={t.status}>{t.status}</span>
                   <span className="suite-name">
-                    <b>{taskName(t.task)}</b>
+                    <b>{title(t.task)}</b>
                     <small>
                       {suites[t.suite]} · {t.tag}
                       {t.interrupted > 0 && <span> · {t.interrupted} interrupted</span>}

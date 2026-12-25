@@ -21,13 +21,15 @@ import {
 } from 'lucide-react'
 import '@fontsource-variable/inter'
 import { Breakdown, Distribution, Leaders, Pareto } from './Charts'
-import { Board, Harness, RunList, TaskDetail, Tasks, Traces } from './Explore'
+import { Board, Harness, RunList, TaskDetail, SuiteTaskDetail, Tasks, Traces } from './Explore'
 import { ReportHistory, watchReports } from './Reports'
-import { Results, resultCsv } from './Results'
+import { Results, resultCsv, SuiteMetrics } from './Results'
 import { Terrain } from './Terrain'
 import { Delta, Dialog, Pick } from './ui'
 import {
   buildLabels,
+  harnessName,
+  runDate,
   compact,
   inSuite,
   latestBuild,
@@ -81,10 +83,15 @@ function Method() {
     <>
       <h3>Suite results</h3>
       <p>
-        Results shows the local evaluation across the 195-task catalog. The matched comparison
-        includes only tasks with at least one graded attempt. Queued tasks, exclusions and ungraded
-        attempts contribute no score. The public release uses three grades per task. A partial
-        result has no official rank.
+        The dashboard follows the latest evaluation across the 195-task catalog. The matched
+        comparison includes only tasks with at least one graded attempt. Queued tasks, exclusions
+        and ungraded attempts contribute no score. The public release uses three grades per task. A
+        partial result has no official rank.
+      </p>
+      <p>
+        All grades count toward pass rate. The Pareto frontier uses only tasks with complete usage
+        for every attempt, so its pass rates can differ from the leaderboard. Cost and output
+        summaries use the trials with recorded usage.
       </p>
       <h3>Six-task pilot</h3>
       <p>
@@ -99,8 +106,8 @@ function Method() {
       <h3>Costs and changes</h3>
       <p>
         Reference costs per million tokens are $0.13 for new input, $0.002 for cached input and
-        $0.59 for output. Each run compares with the preceding matched run. Pass rate changes use
-        percentage points (pp). A task counts as solved if any trial passed.
+        $0.59 for output. Each pilot compares with the preceding matched pilot. Pass rate changes
+        use percentage points (pp). A task counts as solved if any trial passed.
       </p>
       <h3>Sources</h3>
       <p>
@@ -273,15 +280,28 @@ function Metrics({
 function App({ reports, error }: { reports: Report[]; error: boolean }) {
   const [page, setPage] = useState(current)
   const [chosen, choose] = useState<Build>()
-  const build = chosen && buildLabels[chosen] ? chosen : latestBuild
-  const setBuild = (id: Build) => choose(id === latestBuild ? undefined : id)
-  const runDate = reports.find((r) => r.id === build)?.at ?? snapshot.date + 'T00:00:00'
   const [suite, setSuite] = useState<Suite>('all')
-  const isSuite = page.key === 'results'
+  const isResults = page.key === 'results'
   const batches = reports.filter((r): r is HarborReport => r.kind === 'harbor' && !!r.batch)
-  const [batchId, setBatchId] = useState<string>()
-  const batch = batches.find((r) => r.id === batchId) ?? batches[0]
+  const batch = batches.find((r) => r.id === chosen) ?? batches[0]
+  const pilot = chosen && buildLabels[chosen] ? chosen : undefined
+  const isBatch = !!batch && (!pilot || isResults)
+  const build = isBatch ? batch.id : (pilot ?? latestBuild)
+  const setBuild = (id: Build) => choose(id === (batches[0]?.id ?? latestBuild) ? undefined : id)
+  const batchLabels = Object.fromEntries(
+    batches.map((r, i) => [r.id, i ? runDate(r.at) : 'Latest evaluation']),
+  )
+  const options = batches.length
+    ? {
+        ...batchLabels,
+        ...Object.fromEntries(
+          Object.entries(buildLabels).map(([id, label]) => [id, 'Pilot · ' + label]),
+        ),
+      }
+    : buildLabels
   const progress = useMemo(() => suiteResults(batch, suite), [batch, suite])
+  const view = isBatch ? progress : undefined
+  const date = reports.find((r) => r.id === build)?.at ?? snapshot.date + 'T00:00:00'
   const [publicBoard, setPublic] = useState(false)
   const official = page.key === 'leaderboard' && publicBoard
   const [stack, update] = useState<Detail[]>(linkedTrial)
@@ -307,9 +327,10 @@ function App({ reports, error }: { reports: Report[]; error: boolean }) {
     window.addEventListener('hashchange', change)
     return () => window.removeEventListener('hashchange', change)
   }, [])
-  const rows = useMemo(() => rank(suite, build), [suite, build, reports])
-  const results = useMemo(() => standings(rows, official), [rows, official])
-  const exportName = isSuite
+  const pilotRows = useMemo(() => (view ? [] : rank(suite, build)), [suite, build, view, reports])
+  const matched = view?.table ?? pilotRows
+  const results = useMemo(() => standings(matched, official), [matched, official])
+  const exportName = isResults
     ? 'results-' + suite
     : official
       ? 'public'
@@ -317,11 +338,12 @@ function App({ reports, error }: { reports: Report[]; error: boolean }) {
         '-' +
         suite
   const data = local.filter((r) => r.id === build && inSuite(suite, r))
-  const csv = isSuite
+  const task = sheet?.kind === 'Task details' && view?.scored.find((t) => t.task === sheet.id)
+  const csv = isResults
     ? resultCsv(progress)
     : [
         'rank,harness,pass_rate,cost_per_trial,graded_trials',
-        ...results.map((r) => [r.place, name(r.id), r.score, r.cost, r.count].join(',')),
+        ...results.map((r) => [r.place, harnessName(r.id), r.score, r.cost, r.count].join(',')),
       ].join('\n')
   return (
     <>
@@ -349,9 +371,9 @@ function App({ reports, error }: { reports: Report[]; error: boolean }) {
             </button>
             <a
               className="export"
-              aria-label={isSuite ? 'Export results CSV' : 'Export leaderboard CSV'}
+              aria-label={isResults ? 'Export results CSV' : 'Export leaderboard CSV'}
               title={
-                isSuite
+                isResults
                   ? 'Download task results'
                   : 'Download ' + (official ? 'public' : 'matched') + ' leaderboard CSV'
               }
@@ -376,31 +398,31 @@ function App({ reports, error }: { reports: Report[]; error: boolean }) {
             <h1>{page.title}</h1>
             <span className="pilot">
               <i />
-              {isSuite
-                ? 'Local evaluation'
-                : official
-                  ? 'Public board'
+              {official
+                ? 'Public board'
+                : isResults || isBatch
+                  ? 'Local evaluation'
                   : page.key === 'traces'
                     ? 'All runs'
                     : 'Six-task pilot'}
             </span>
           </div>
           <div className="context">
-            {isSuite && batches.length > 1 && batch && (
+            {isResults && batches.length > 1 && batch && (
               <Pick
                 label="Evaluation batch"
                 value={batch.id}
-                onChange={(id) => setBatchId(id === batches[0].id ? undefined : id)}
-                options={Object.fromEntries(batches.map((r) => [r.id, name(r.id)]))}
+                onChange={setBuild}
+                options={batchLabels}
               />
             )}
-            {!official && !isSuite && page.key !== 'traces' && (
+            {!official && !isResults && page.key !== 'traces' && (
               <Pick
                 icon={<GitBranch size={16} />}
                 label="Oxen run"
                 value={build}
                 onChange={setBuild}
-                options={buildLabels}
+                options={options}
               />
             )}
             {!official && (
@@ -427,17 +449,20 @@ function App({ reports, error }: { reports: Report[]; error: boolean }) {
             </span>
             <span>
               <CalendarDays />
-              {new Date(
-                isSuite && batch ? batch.at : official ? snapshot.date + 'T00:00:00' : runDate,
-              ).toLocaleDateString('en-US', {
-                month: 'short',
-                day: 'numeric',
-                year: 'numeric',
-              })}
+              {isBatch && !official
+                ? 'Updated ' + runDate(batch.at)
+                : new Date(official ? snapshot.date + 'T00:00:00' : date).toLocaleDateString(
+                    'en-US',
+                    {
+                      month: 'short',
+                      day: 'numeric',
+                      year: 'numeric',
+                    },
+                  )}
             </span>
           </div>
         </div>
-        {isSuite ? (
+        {isResults ? (
           <Results
             report={batch}
             view={progress}
@@ -447,33 +472,82 @@ function App({ reports, error }: { reports: Report[]; error: boolean }) {
           />
         ) : page.key === 'overview' ? (
           <>
-            <Metrics
-              build={build}
-              compare={() => show({ kind: 'Compare runs' })}
-              data={data}
-              suite={suite}
-              inspect={inspectRun}
-            />
-            <div className="dashboard">
-              <Pareto rows={rows} inspect={inspect} />
-              <Leaders rows={rows} inspect={inspect} all={() => (location.hash = 'leaderboard')} />
-              <Breakdown
+            {view ? (
+              <>
+                <SuiteMetrics view={view} />
+                <a className="coverage-link" href="#results">
+                  <span>
+                    {view.graded} of {view.tasks.filter((t) => t.status !== 'Excluded').length}{' '}
+                    tasks graded · {view.count} trials
+                  </span>
+                  <span>
+                    View results <ArrowUpRight size={15} />
+                  </span>
+                </a>
+              </>
+            ) : (
+              <Metrics
                 build={build}
-                suite={suite}
-                openTask={(id, peer) => show({ kind: 'Task details', id, peer })}
-              />
-              <Distribution
+                compare={() => show({ kind: 'Compare runs' })}
                 data={data}
-                drill={(items) => show({ kind: 'Selected trials', items })}
+                suite={suite}
+                inspect={inspectRun}
               />
-            </div>
+            )}
+            {view && !view.graded ? (
+              <section className="card pad">
+                <h2>Waiting for the first grade.</h2>
+                <p>Charts will appear as soon as a task is graded.</p>
+              </section>
+            ) : (
+              <div className="dashboard">
+                <Pareto
+                  rows={view?.plot ?? pilotRows}
+                  inspect={inspect}
+                  coverage={view?.chartTasks}
+                />
+                <Leaders
+                  rows={matched}
+                  inspect={inspect}
+                  all={() => (location.hash = 'leaderboard')}
+                />
+                <Breakdown
+                  key={view ? 'suite' : 'pilot'}
+                  view={view}
+                  build={build}
+                  suite={suite}
+                  openTask={(id, peer) => show({ kind: 'Task details', id, peer })}
+                />
+                <Distribution
+                  data={data}
+                  drill={(items) => show({ kind: 'Selected trials', items })}
+                />
+              </div>
+            )}
           </>
         ) : page.key === 'leaderboard' ? (
-          <Board source={results} inspect={inspect} official={official} setOfficial={setPublic} />
+          <Board
+            graded={view?.graded}
+            source={results}
+            inspect={inspect}
+            official={official}
+            setOfficial={setPublic}
+          />
         ) : page.key === 'tasks' ? (
-          <Tasks build={build} key={suite} suite={suite} inspectTask={inspectTask} />
+          <Tasks
+            view={view}
+            build={build}
+            key={suite + (view ? 'suite' : 'pilot')}
+            suite={suite}
+            inspectTask={inspectTask}
+          />
         ) : (
-          <Traces key={suite} suite={suite} inspectRun={inspectRun} />
+          <Traces
+            selection={batches.length ? { build, options, setBuild } : undefined}
+            key={suite}
+            suite={suite}
+            inspectRun={inspectRun}
+          />
         )}
         <footer>
           <span>
@@ -508,14 +582,19 @@ function App({ reports, error }: { reports: Report[]; error: boolean }) {
                   reports={reports}
                   select={(id) => {
                     const selected = batches.find((r) => r.id === id)
-                    if (selected) setBatchId(selected === batches[0] ? undefined : id)
-                    else setBuild(id)
+                    setBuild(id)
                     update([])
                     location.hash = selected ? 'results' : 'overview'
                   }}
                 />
               ) : sheet.kind === 'Compare runs' ? (
                 <Comparison suite={suite} build={build} />
+              ) : sheet.kind === 'Task details' && task ? (
+                <SuiteTaskDetail
+                  task={task}
+                  peer={sheet.peer ?? sheet.initial}
+                  inspectRun={inspectRun}
+                />
               ) : sheet.kind === 'Task details' ? (
                 <TaskDetail
                   id={sheet.id}
@@ -525,6 +604,7 @@ function App({ reports, error }: { reports: Report[]; error: boolean }) {
                 />
               ) : sheet.kind === 'Harness results' ? (
                 <Harness
+                  view={view}
                   id={sheet.id}
                   official={official}
                   suite={suite}

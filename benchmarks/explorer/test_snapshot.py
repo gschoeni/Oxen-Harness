@@ -100,7 +100,9 @@ class ReleaseTests(unittest.TestCase):
 
             scored = [(1, "pass"), (2, "fail"), (3, "pass")]
             cells, rows, links = extract([(1, "infra-excluded"), *scored])
-            self.assertEqual(cells["sample"], [[2, 3 * (5 * 130 + 5 * 2 + 2 * 590)]])
+            self.assertEqual(
+                cells["sample"], [[2, 3 * (5 * 130 + 5 * 2 + 2 * 590), 30, 15, 6]]
+            )
             self.assertEqual(len(rows), 3)
             self.assertEqual(set(links), {"id1", "id2", "id3"})
             with self.assertRaisesRegex(ValueError, "Incomplete public coverage"):

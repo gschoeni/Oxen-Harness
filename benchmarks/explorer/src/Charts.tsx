@@ -3,6 +3,9 @@ import { ArrowRight, ChevronRight, Info, Maximize2 } from 'lucide-react'
 import { Avatar, Dialog, Pick } from './ui'
 import {
   breakdown,
+  batchBreakdown,
+  harnessName,
+  title,
   buildLabels,
   display,
   frontier,
@@ -18,7 +21,9 @@ import {
   type Metric,
   type Run,
   type Suite,
-  type Summary,
+  type Point,
+  type Ranked,
+  type SuiteView,
 } from './stats'
 
 const axes: Record<Axis, string> = {
@@ -44,7 +49,7 @@ const tick = (v: number, m: Axis) =>
       : v >= 1000
         ? Number((v / 1e3).toFixed(1)) + 'k'
         : Math.round(v)
-type ChartProps = { rows: Summary[]; inspect: (id: string) => void }
+type ChartProps = { rows: Point[]; inspect: (id: string) => void }
 function Plot({ rows, metric, inspect }: { metric: Axis } & ChartProps) {
   const host = useRef<HTMLDivElement>(null)
   const [box, resize] = useState<DOMRectReadOnly>()
@@ -91,7 +96,7 @@ function Plot({ rows, metric, inspect }: { metric: Axis } & ChartProps) {
         ((!p.optimal && !['codex', 'claude-code', 'goose'].includes(p.r.id)) || w < 470)
       )
         return []
-      const text = name(p.r.id),
+      const text = harnessName(p.r.id),
         length = text.length * 6.1 + 6
       const offsets = [
         [12, 0],
@@ -160,7 +165,7 @@ function Plot({ rows, metric, inspect }: { metric: Axis } & ChartProps) {
         .map((p) => (
           <button
             key={p.r.id}
-            aria-label={`${name(p.r.id)}, ${percent(p.r.score)}, ${display(metric, p.r[metric])}`}
+            aria-label={`${harnessName(p.r.id)}, ${percent(p.r.score)}, ${display(metric, p.r[metric])}`}
             className={
               'point ' +
               (p.featured ? 'ox ' : p.optimal ? 'front ' : '') +
@@ -184,7 +189,7 @@ function Plot({ rows, metric, inspect }: { metric: Axis } & ChartProps) {
         >
           <strong>
             <Avatar id={selected.r.id} size={16} />
-            {name(selected.r.id)}
+            {harnessName(selected.r.id)}
           </strong>
           <span>
             Pass rate <b>{percent(selected.r.score)}</b>
@@ -198,7 +203,7 @@ function Plot({ rows, metric, inspect }: { metric: Axis } & ChartProps) {
   )
 }
 
-export function Pareto({ rows, inspect }: ChartProps) {
+export function Pareto({ rows, inspect, coverage }: ChartProps & { coverage?: number }) {
   const [metric, change] = useState<Axis>('input')
   const [open, expand] = useState(false)
   const [help, toggle] = useState(false)
@@ -223,6 +228,8 @@ export function Pareto({ rows, inspect }: ChartProps) {
     <p className="note">
       Higher pass rates and lower {metricNames[metric].toLowerCase()} are better. A harness reaches
       the frontier when no other harness improves either measure without sacrificing the other.
+      {coverage !== undefined &&
+        'Both axes use tasks with complete usage. The leaderboard includes every graded task. '}
       Select any point for details.
     </p>
   )
@@ -250,9 +257,17 @@ export function Pareto({ rows, inspect }: ChartProps) {
           </button>
         </div>
       </div>
-      <div className="chart-axis">Pass rate</div>
-      <Plot metric={metric} rows={rows} inspect={inspect} />
-      {legend}
+      {rows.length ? (
+        <>
+          <div className="chart-axis">
+            Pass rate{coverage !== undefined && <> · {coverage} tasks with complete usage</>}
+          </div>
+          <Plot metric={metric} rows={rows} inspect={inspect} />
+          {legend}
+        </>
+      ) : (
+        <p className="empty">Waiting for complete usage</p>
+      )}
       {open && (
         <Dialog wide title="Pareto frontier" close={() => expand(false)}>
           <div className="pad">
@@ -273,7 +288,7 @@ export function Pareto({ rows, inspect }: ChartProps) {
             <p>
               On this setting the frontier includes{' '}
               {frontier(rows, metric)
-                .map((r) => name(r.id))
+                .map((r) => harnessName(r.id))
                 .join(', ')}
               .
             </p>
@@ -284,7 +299,15 @@ export function Pareto({ rows, inspect }: ChartProps) {
   )
 }
 
-export function Leaders({ rows, inspect, all }: { all: () => void } & ChartProps) {
+export function Leaders({
+  rows,
+  inspect,
+  all,
+}: {
+  all: () => void
+  rows: Ranked[]
+  inspect: (id: string) => void
+}) {
   const show = rows.filter((r, i) => i < 5 || localNames[r.id])
   return (
     <section className="card leaders">
@@ -309,12 +332,12 @@ export function Leaders({ rows, inspect, all }: { all: () => void } & ChartProps
           <span>{rows.indexOf(r) + 1}</span>
           <span className="identity">
             <Avatar id={r.id} size={21} />
-            {name(r.id)}
+            {harnessName(r.id)}
           </span>
           <span>
             <b>{percent(r.score)}</b>
           </span>
-          <span>{usd(r.cost)}</span>
+          <span>{r.cost === null ? '—' : usd(r.cost)}</span>
         </button>
       ))}
     </section>
@@ -324,21 +347,28 @@ export function Breakdown({
   build,
   suite,
   openTask,
+  view,
 }: {
+  view?: SuiteView
   build: Build
   suite: Suite
   openTask: (id: string, peer: string) => void
 }) {
-  const [metric, setMetric] = useState<Metric>('output')
+  const [metric, setMetric] = useState<Metric>(view ? 'score' : 'output')
+  const [expanded, expand] = useState(false)
   const [comparison, setComparison] = useState('goose')
   const peers = Object.keys(buildLabels).filter((id) => id !== build)
-  const options = {
-    ...Object.fromEntries(peers.map((id) => [id, name(id)])),
-    oxen: localNames.oxen,
-    ...publicNames,
-  }
+  const options = view
+    ? publicNames
+    : {
+        ...Object.fromEntries(peers.map((id) => [id, name(id)])),
+        oxen: localNames.oxen,
+        ...publicNames,
+      }
   const other = comparison === build ? peers[0] : comparison in options ? comparison : 'goose'
-  const { rows, worst } = breakdown(other, suite, metric, build)
+  const { rows, worst } = view
+    ? batchBreakdown(view, other, metric)
+    : breakdown(other, suite, metric, build)
   const max = metric === 'score' ? 1 : Math.max(...rows.flatMap((t) => [t.a, t.b]))
   const labels: Record<string, string> = {
     'httpx-streaming-json-iteration': 'HTTPX streaming',
@@ -371,19 +401,29 @@ export function Breakdown({
       <div className="legend">
         <span>
           <i />
-          {name(build)}
+          {view ? 'Oxen' : name(build)}
         </span>
         <span>
           <i className="peer" />
           {name(other)}
         </span>
       </div>
+      {view && rows.length > 6 && (
+        <div className="gap-controls split">
+          <span>
+            {expanded ? rows.length + ' tasks' : 'Largest gaps · 6 of ' + rows.length + ' tasks'}
+          </span>
+          <button className="link" onClick={() => expand(!expanded)}>
+            {expanded ? 'Show fewer' : 'Show all'}
+          </button>
+        </div>
+      )}
       <div className="paired">
-        {rows.map(({ task, a, b }) => {
+        {rows.slice(0, expanded ? undefined : 6).map(({ task, a, b }) => {
           const delta = a - b
           return (
             <button key={task} onClick={() => openTask(task, other)}>
-              <span>{labels[task]}</span>
+              <span title={title(task)}>{labels[task] ?? title(task)}</span>
               <div className="bars">
                 {[a, b].map((n, i) => (
                   <div key={i}>
@@ -413,9 +453,11 @@ export function Breakdown({
           )
         })}
       </div>
-      {worst ? (
+      {!rows.length ? (
+        <p className="empty">No measurements for this metric yet.</p>
+      ) : worst ? (
         <button className="insight" onClick={() => openTask(worst.task, other)}>
-          <span>Largest gap · {labels[worst.task]}</span>
+          <span>Largest gap · {labels[worst.task] ?? title(worst.task)}</span>
           <strong>
             {metric === 'score'
               ? (100 * worst.difference).toFixed(1) + ' pp lower'
@@ -433,11 +475,8 @@ export function Breakdown({
 }
 export function Distribution({ data, drill }: { data: Run[]; drill: (runs: Run[]) => void }) {
   const [metric, setMetric] = useState<Axis>('cost')
-  const bins = histogram(
-    data.filter((r) => r.cost !== null),
-    Math.min(data.length, 7),
-    (r) => r[metric],
-  )
+  const measured = data.filter((r) => r.cost !== null)
+  const bins = histogram(measured, Math.min(measured.length, 7), (r) => r[metric])
   const max = Math.max(...bins.map((b) => b.items.length))
   return (
     <section className="card distribution">
@@ -445,44 +484,50 @@ export function Distribution({ data, drill }: { data: Run[]; drill: (runs: Run[]
         <h2>Trial distribution</h2>
         <Pick label="Distribution metric" options={axes} value={metric} onChange={setMetric} />
       </div>
-      <div className="muted">{data.length} runs · Select a bar to inspect traces</div>
-      <div className="histogram">
-        {bins.map(({ min, max: hi, items: hits }, i) => {
-          const count = hits.length
-          const misses = hits.filter((r) => !r.score).length
-          const label = display(metric, min) + ' – ' + display(metric, hi)
-          return (
-            <button
-              disabled={!count}
-              key={i}
-              title={label}
-              onClick={() => drill(hits)}
-              aria-label={label + ', ' + count + ' trials, ' + misses + ' failed'}
-            >
-              <b>{count}</b>
-              <div style={{ height: (count / max) * 82 + '%' }}>
-                <div style={{ height: (count ? (misses / count) * 100 : 0) + '%' }} />
-              </div>
-            </button>
-          )
-        })}
-      </div>
-      <div className="ticks">
-        {bins.map((b, i) => (
-          <span key={i}>{display(metric, b.min)}</span>
-        ))}
-        {bins.length > 1 && <span>{display(metric, bins.at(-1)!.max)}</span>}
-      </div>
-      <div className="legend">
-        <span>
-          <i />
-          Passed
-        </span>
-        <span>
-          <i className="loss" />
-          Failed
-        </span>
-      </div>
+      {measured.length ? (
+        <>
+          <div className="muted">{measured.length} runs · Select a bar to inspect traces</div>
+          <div className="histogram">
+            {bins.map(({ min, max: hi, items: hits }, i) => {
+              const count = hits.length
+              const misses = hits.filter((r) => !r.score).length
+              const label = display(metric, min) + ' – ' + display(metric, hi)
+              return (
+                <button
+                  disabled={!count}
+                  key={i}
+                  title={label}
+                  onClick={() => drill(hits)}
+                  aria-label={label + ', ' + count + ' trials, ' + misses + ' failed'}
+                >
+                  <b>{count}</b>
+                  <div style={{ height: (count / max) * 82 + '%' }}>
+                    <div style={{ height: (count ? (misses / count) * 100 : 0) + '%' }} />
+                  </div>
+                </button>
+              )
+            })}
+          </div>
+          <div className="ticks">
+            {bins.map((b, i) => (
+              <span key={i}>{display(metric, b.min)}</span>
+            ))}
+            {bins.length > 1 && <span>{display(metric, bins.at(-1)!.max)}</span>}
+          </div>
+          <div className="legend">
+            <span>
+              <i />
+              Passed
+            </span>
+            <span>
+              <i className="loss" />
+              Failed
+            </span>
+          </div>
+        </>
+      ) : (
+        <p className="empty">Waiting for recorded usage</p>
+      )}
     </section>
   )
 }

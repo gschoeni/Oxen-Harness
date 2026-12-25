@@ -20,10 +20,11 @@ npm ci
 npm run dev -- --port 5178 --strictPort
 ```
 
-Open [Results](http://127.0.0.1:5178/#results). The page follows the most
-recent suite report. Use **Run history** to inspect an earlier batch.
-A checkout with no suite reports still has the [six-task pilot](http://127.0.0.1:5178/)
-and public leaderboard snapshot. To see another machine's batch, copy its
+Open [Overview](http://127.0.0.1:5178/#overview) for progress and charts or
+[Results](http://127.0.0.1:5178/#results) for individual grades. All pages
+follow the latest evaluation. Use **Run history** to inspect an earlier batch.
+A checkout with no suite reports opens on the six-task pilot
+with a public leaderboard snapshot. To see another machine's batch, copy its
 reviewed `benchmarks/harbor/runs/harbor-*.json` into the same directory.
 The server checks for changes every 15 seconds while the page is visible
 and no dialog is open.
@@ -35,7 +36,7 @@ and no dialog is open.
 - **Compare harnesses** recomputes every peer on tasks with an Oxen grade.
   Peers have three attempts per task. During a run, Oxen may have fewer.
   The comparison is provisional and local.
-- **Leaderboard** separates the six-task pilot from the published board.
+- **Leaderboard** separates the matched tasks from the published board.
   The [explorer guide](explorer/README.md) explains sources and privacy.
 
 ## Build the harness

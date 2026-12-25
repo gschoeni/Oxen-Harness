@@ -1,7 +1,7 @@
 # Working Decisions & Rationale
 
 **Purpose:** Currently relevant decisions with enough "why" to be useful during implementation. For full deep-dive analysis, cite the source in each entry.
-**Updated:** 2026-12-23
+**Updated:** 2026-12-25
 
 ---
 
@@ -16,8 +16,11 @@ reserves the worst-case request cost before forwarding, so simultaneous
 workers and process restarts share one budget. Keep raw jobs off the site.
 
 Keep valid verifier grades even if a timeout prevented token capture.
-Missing usage cannot establish a zero cost. Preserve the full task ID
-when matching Harbor's shortened directory names. For parallel runs, limit
+Missing usage cannot establish a zero cost. For the Pareto frontier, use
+only tasks with complete usage on both axes for every harness. Show the
+coverage beside the plot so readers can reconcile it with the ranking.
+Preserve the full task ID when matching Harbor's shortened directory names.
+For parallel runs, limit
 model streams separately so a busy verifier need not hold a model slot.
 Reserve funds only after admission and settle a rejected request before
 its caller retries. Keep the same binary across attempts and use a new

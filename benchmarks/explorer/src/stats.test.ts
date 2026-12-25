@@ -2,6 +2,7 @@ import { expect, test } from 'vitest'
 import {
   installReports,
   suiteResults,
+  batchBreakdown,
   latestBuild,
   name,
   previous,
@@ -127,7 +128,7 @@ test('breaks the repeat run’s score tie with Claude Code by reference cost', (
   expect(oxen.score).toBeCloseTo(11 / 12, 10)
   expect(oxen.cost).toBeCloseTo(0.05257993208, 9)
   expect(oxen.score).toBe(claude.score)
-  expect(claude.cost).toBeLessThan(oxen.cost)
+  expect(claude.cost).toBeLessThan(oxen.cost!)
   expect(claude.place).toBe(7)
 })
 
@@ -244,6 +245,19 @@ test('suite results compare only graded tasks and never change pilot rankings', 
       interrupted: 1,
     })
     expect(view.output).toBe(12)
+    expect(view.plot.find((r) => r.id === report.id)).toMatchObject({
+      score: 0,
+      input: 90,
+      uncached: 70,
+      output: 12,
+    })
+    const cell = snapshot.cells.goose[snapshot.catalog.indexOf(t)]
+    expect(view.plot.find((r) => r.id === 'goose')?.output).toBe(cell[4] / 3)
+    expect(batchBreakdown(view, 'goose', 'output').rows[0]).toMatchObject({
+      task: t.task,
+      a: 12,
+      b: cell[4] / 3,
+    })
     expect(view.table).toHaveLength(26)
     expect(view.table.find((r) => r.id === report.id)).toMatchObject({ score: 0, count: 1 })
     expect(view.table.find((r) => r.id === 'crush')?.score).toBe(
@@ -282,6 +296,9 @@ test('missing token totals do not hide a verified zero or lower mean cost', () =
     const view = suiteResults(report, 'all')
     expect(view.count).toBe(2)
     expect(view.missingUsage).toBe(1)
+    expect(view.plot).toEqual([])
+    expect(batchBreakdown(view, 'goose', 'cost').rows).toEqual([])
+    expect(batchBreakdown(view, 'goose', 'score').rows[0].a).toBe(0.5)
     expect(view.table.find((r) => r.id === report.id)).toMatchObject({ score: 0.5, cost: null })
     expect(view.output).toBe(12)
     expect(view.cost).toBeCloseTo((70 * 0.13 + 20 * 0.002 + 12 * 0.59) / 1e6, 10)

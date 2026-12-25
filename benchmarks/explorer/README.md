@@ -1,8 +1,9 @@
 # Oxen Bench
 
 Use the [runbook](../README.md) to build the harness, run the pinned suite,
-recover a batch or serve a static results site. Explore the [six-task pilot](../../plans/harbor-pilot-2026-12-23.md) beside a
-snapshot of the [Harness Leaderboard](https://huggingface.co/spaces/harness-hub/harness-leaderboard).
+recover a batch or serve a static results site. Compare the latest evaluation
+or the [six-task pilot](../../plans/harbor-pilot-2026-12-23.md) with a snapshot of
+the [Harness Leaderboard](https://huggingface.co/spaces/harness-hub/harness-leaderboard).
 From this directory, use Node 22.12+ and npm.
 
 ```sh
@@ -18,31 +19,34 @@ network connection. The app has no credentials, telemetry or submission path.
   See coverage, passes, failures and ungraded trials. Filter tasks, open a
   trace, export per-task CSV or compare the 25 peers on graded tasks only.
   Select previous suite batches from **Run history**.
-- **Overview** compares consecutive Oxen runs. Pick a run and suite, change
-  the horizontal axis or select a point to see that harness's attempts.
-  Select a bar to inspect the underlying trials. The task breakdown highlights
-  the largest absolute shortfall for the selected metric and comparison.
-- **Tasks** shows six pilot briefs, the 137-task community light set or the
-  full 195-task catalog. Original specifications open at pinned GitHub revisions.
-- **Traces** searches the original 66 Oxen trials and new suite or pilot runs. The timeline
+- **Overview** shows progress, pass rate and usage for the selected run and
+  suite. Select a point to see a harness's results or a distribution bar to
+  inspect trials. Task breakdown shows the six largest gaps first. Use
+  **Show all** for the full list. Pick a pilot run to compare consecutive builds.
+- **Tasks** shows the eligible tasks and their latest grades. Open a graded
+  task for its attempts and traces. The 137-task community light set and
+  195-task catalog link to original specifications at pinned GitHub revisions.
+- **Traces** opens on the selected evaluation. Pick **All builds** to search
+  across the original 66 Oxen trials and new suite or pilot runs. The timeline
   follows tool calls in order. Orange marks nonzero exits, errors or missing
   results. A nonzero exit can be intentional. The public archive links to 450
   scored runs in the [trajectory analyser](https://huggingface.co/spaces/harness-hub/traj-analyser).
-- **Leaderboard** keeps the matched pilot separate from the published board.
+- **Leaderboard** ranks peers on the same graded tasks as Oxen. Select
+  **Public board** for the published results.
   Export downloads the current board and suite as CSV. Columns contain ranks,
   names, fractional pass rates, dollars per trial and counts of graded trials.
 
 ## Automatic updates
 
-Open **Run history** for the original comparisons and new results. Dev and
-preview read the current files on open, on tab focus and every 15 seconds
-while visible. An open detail dialog pauses refresh. A selected historical
-run stays selected. **Latest run** follows new matched batches.
+**Latest evaluation** follows new grades on every page. Selecting an earlier
+run pins it as you navigate. **Results** always shows suite batches. Without
+a suite report, the dashboard opens on the latest six-task pilot.
+Development and preview servers read the current files on open, on tab focus
+and every 15 seconds while visible. An open detail dialog pauses refresh.
 
 - [Run a suite](../README.md#run-the-benchmark) with `suite.py run`. Each
   batch has a stable report ID derived from its batch name. Reuse the same
   name to resume. Choose distinct IDs across machines if sharing reports.
-  An unfinished batch only updates **Results** and **Traces**.
 - [Run a Harbor pilot](../harbor/README.md) or run
   `python3 benchmarks/harbor/report.py jobs/<job> ...` from the repository
   root. Group all attempts for one configuration together. The resulting
@@ -107,7 +111,14 @@ of 26 with the same 91.7% suite mean. The historical CSV retains the original
 appears in the ranking, charts and task counts. Use the task breakdown for
 a direct comparison or filter Traces by build. Repair sessions and diagnostic
 reruns are excluded. Each task has equal weight in its suite and each suite
-has equal weight overall. The histogram counts individual trials.
+has equal weight overall.
+
+Every verified grade counts toward the matched pass rate. The cost and
+output summary uses trials with recorded usage. The leaderboard leaves
+incomplete costs blank in CSV and shows a dash in the app. The Pareto frontier
+compares all harnesses on the same subset of tasks with complete usage.
+Its pass rates can therefore differ from the leaderboard. The distribution
+counts measured trials.
 
 Small samples, previous exposure to these tasks, versions,
 cache warmth and provider differences limit comparisons. The public view
