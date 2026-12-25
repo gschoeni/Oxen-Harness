@@ -7,6 +7,12 @@
 
 ## Harness Leaderboard preparation — 2026-12-25
 
+The [optimization rules](AGENTS.md#learning-from-benchmarks-and-traces)
+apply to both benchmark failures and real sessions. `trace analyze --review`
+asks for a testable cause, a negative control and independent validation.
+The [worked example](benchmarks/README.md#validate-a-harness-change) covers
+misleading pipeline exit codes.
+
 The [Oxen Bench runbook](benchmarks/README.md) covers the local CLI,
 pinned inputs, metered runner and static results build. A three-attempt
 evaluation covers 77 Terminal-Bench and 108 DeepSWE tasks

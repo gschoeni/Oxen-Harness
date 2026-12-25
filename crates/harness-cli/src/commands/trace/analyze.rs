@@ -227,10 +227,15 @@ fn requests(log: impl BufRead, since: u64, session: Option<&str>) -> Result<Valu
     )
 }
 
-const INSTRUCTIONS: &str = "In at most 350 words, rank three engineering experiments for this coding harness. \
-    For each, cite two relevant numbers, state a hypothesis, a regression test, a benchmark target and a risk. \
-    Start with the recommendations. Skip recaps. Address regressions and coverage gaps. \
-    These are independent populations. Never infer ordering or causality from totals, or savings from bytes. \
+const INSTRUCTIONS: &str = "In at most 350 words, rank up to three experiments to improve this harness across projects. \
+    For each, cite two relevant numbers and their source, hypothesize a root cause and give a way to disprove it. \
+    Separate harness behavior from model variance, infrastructure and grading issues. \
+    If there is insufficient evidence, recommend only the smallest diagnostic that could resolve the uncertainty. \
+    Reject task-specific shortcuts, verifier hints and weaker checks. Use signals available in ordinary sessions. \
+    Give a regression test in a different workflow and a negative control that should stay unchanged. \
+    Propose a matched comparison on held-out tasks or fresh user sessions. State a measurable target \
+    and risks to quality, cost and latency. Flag regressions and coverage gaps. A tuning case cannot establish generalization. \
+    Keep real usage and benchmark evidence separate. Never infer ordering or causality from totals, or savings from bytes. \
     Missing prices are unknown. Input not cached includes writes. Groups are exclusive, idle (5+ min) first. \
     Warm misses are a subset of append-only calls above 20k input with under 20% cached and unchanged model settings. \
     They are not necessarily avoidable. Overlap counts requested lines in explicit windows between potential mutations, not proven duplicate results. \
@@ -285,27 +290,85 @@ pub(super) async fn run(options: AnalyzeArgs, args: &Args, ui: &Ui) -> Result<()
             Arc::new(endpoint::open_store()?),
             "",
         )?;
-        let (advice, tokens) = reviewer
-            .complete_as(
-                INSTRUCTIONS,
-                &serde_json::to_string(&report)?,
-                "trace_review",
-            )
-            .await
-            .context("reviewing aggregate trace metrics")?;
-        ensure!(
-            !advice.trim().is_empty(),
-            "trace reviewer returned an empty answer"
-        );
-        report["review"] = json!({"suggestions":advice,"tokens":tokens});
+        report["review"] = review(&reviewer, &report).await?;
     }
     println!("{}", serde_json::to_string_pretty(&report)?);
     Ok(())
 }
 
+async fn review(reviewer: &Agent, report: &Value) -> Result<Value> {
+    let (advice, tokens) = reviewer
+        .complete_as(
+            INSTRUCTIONS,
+            &serde_json::to_string(report)?,
+            "trace_review",
+        )
+        .await
+        .context("reviewing aggregate trace metrics")?;
+    ensure!(
+        !advice.trim().is_empty(),
+        "trace reviewer returned an empty answer"
+    );
+    Ok(json!({"suggestions":advice,"tokens":tokens}))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn review_asks_for_independent_validation_and_accepts_insufficient_evidence() {
+        let mut server = mockito::Server::new_async().await;
+        let reviewer = Agent::detached(
+            harness_llm::OxenClient::new(server.url(), "test-key", "test"),
+            AgentConfig::default(),
+            Arc::new(harness_store::HistoryStore::open_in_memory().unwrap()),
+            "",
+        )
+        .unwrap();
+        let report = json!({"benchmark":{"current":{"attempts":1,"passed":0}}});
+        let (capture, requests) = std::sync::mpsc::channel::<Value>();
+        let advice = "Insufficient evidence. Compare a similar successful trace first.";
+        let chunk =
+            json!({"choices":[{"index":0,"delta":{"content":advice},"finish_reason":"stop"}]});
+        let call = server
+            .mock("POST", "/chat/completions")
+            .with_header("content-type", "text/event-stream")
+            .with_body_from_request(move |r| {
+                capture
+                    .send(serde_json::from_slice(r.body().unwrap()).unwrap())
+                    .unwrap();
+                format!("data: {chunk}\n\ndata: [DONE]\n\n").into_bytes()
+            })
+            .expect(1)
+            .create_async()
+            .await;
+
+        let reply = review(&reviewer, &report).await.unwrap();
+        call.assert_async().await;
+        assert_eq!(reply["suggestions"], advice);
+
+        let request = requests.try_recv().unwrap();
+        assert!(request.get("tools").is_none());
+        let messages = request["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[1]["role"], "user");
+        assert_eq!(messages[1]["content"], report.to_string());
+        assert_eq!(messages[0]["role"], "system");
+        let system = messages[0]["content"].as_str().unwrap();
+        for rule in [
+            "root cause",
+            "disprove",
+            "Reject task-specific shortcuts",
+            "different workflow",
+            "negative control",
+            "held-out",
+            "insufficient evidence",
+        ] {
+            assert!(system.contains(rule), "missing reviewer guidance: {rule}");
+        }
+    }
+
     #[test]
     fn counts_idle_and_changed_once_each_and_never_exports_log_free_text() {
         let log = |time, prefix: &str| {

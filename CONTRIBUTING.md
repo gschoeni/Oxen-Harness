@@ -37,6 +37,9 @@ its own loop (see [`AGENTS.md`](AGENTS.md#the-checks-verification-loop)).
 - **Tests beside the code.** New behavior comes with tests in a
   `#[cfg(test)] mod tests` next to what they cover — they double as usage
   examples.
+- **Evidence beyond the failing case.** For changes motivated by a benchmark
+  or trace, follow the [validation guide](benchmarks/README.md#validate-a-harness-change).
+  Explain the cause, where else the fix works and what must stay unchanged.
 - **Comments explain intent**, not what the code literally does.
 - **Docs move with the code.** If you change how something works, update the
   crate's `//!` header or the README section that describes it; if you make a

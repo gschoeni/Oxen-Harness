@@ -8,6 +8,7 @@ access and Oxen.ai credits. Nothing here submits a score.
 
 With just the Oxen CLI, you can [run editing and workflow evaluations](#measure-editing-reliability)
 or [compare benchmarks with real usage](#review-real-usage-alongside-benchmarks).
+Before tuning the harness, [plan how to validate the change](#validate-a-harness-change).
 
 ## View results
 
@@ -320,9 +321,9 @@ and attempt numbers. The draft policy may differ. Watch completed passes,
 regressions and cost per completed pass alongside total cost. Each trial
 is a fresh sample, so repeat comparisons before changing defaults.
 
-`--review` makes a tool-free model call for ranked experiments and regression
-tests. **Hosted reviews use credits.** The model receives aggregate counts,
-timings, token totals and cost estimates with fixed categories. Prompts,
+`--review` makes a tool-free call for up to three experiments, or a diagnostic
+when evidence is thin. **Hosted reviews use credits.** The model receives
+aggregate counts, timings, token totals and cost estimates with fixed categories. Prompts,
 paths, commands, outputs, session IDs, unknown tool names, task IDs and
 benchmark free text stay local. No suggestions are applied automatically.
 
@@ -339,3 +340,49 @@ sizes count stored JSON bytes. Overlap measures requested lines for reads
 with explicit limits up to 2,000 between potential mutations in one turn.
 A shell exit can be an expected probe. Edit error categories use known
 diagnostic wording. Treat both as leads to reproduce.
+
+## Validate a harness change
+
+Follow the [project rules](../AGENTS.md#learning-from-benchmarks-and-traces).
+Use the following questions in the change summary. Keep private recordings
+local and use synthetic examples for regression tests.
+
+| Question | Evidence to record |
+| --- | --- |
+| What broke for a user? | The expected behavior, the first divergence and a plausible alternative explanation. Identify the build. Keep benchmark and real usage observations separate. |
+| What distinguishes the causes? | A minimal reproduction, a similar success and the result that would rule out the proposed cause. If the evidence is ambiguous, gather that evidence first. |
+| Where does the fix belong? | The component that owns the behavior and the ordinary runtime signal it can use. Explain why a narrower fix would fail before adding global guidance, retries or budget. |
+| Where else should it work? | A different workflow that exercises the same mechanism and a nearby case that should behave exactly as before. Check both builds. |
+| What changed in independent use? | The held-out sample, completed passes, new failures, cost per completed pass, latency and remaining uncertainty. Mark unmeasured effects explicitly. |
+
+**Example.** In the [failure review](harbor/README.md#failure-review-at-74-grades),
+some test commands printed failures and returned zero. A pipeline can report
+the final filter's success even when the test runner failed. Run a failing
+producer directly and through a successful filter, then check each exit
+status. If the producer also returned zero, investigate the runner before
+changing shell behavior. A matching word in the output proves very little.
+
+Test the same mechanism with a build command piped through a log formatter.
+Use a successful run reporting `0 failed` as a negative control. The agent
+should verify the producer's status before claiming success. Preserve the
+shell's actual result. Hard-coding a particular test suite's error text
+would miss the build failure and could flag the successful run.
+
+For a cost optimization, apply the same test. Before suppressing repeated
+reads, check whether the agent already has the requested content. A read
+after an edit or context eviction may be essential. Measure cost per
+completed pass across unrelated workflows, including the cost of any new
+instructions and recovery calls.
+
+**Before comparing builds**, choose the success metric and acceptable
+trade-offs. Reserve unrelated tasks or fresh sessions before tuning.
+Keep variants of the same task or session together. Once a result guides
+a change, move that case into the development set. If the whole suite has
+already informed the fix, label reruns as development evidence and use a
+fresh workload to assess transfer.
+
+Run a separate batch with the same model, effort, limits, verifier, task
+mix and attempt count except for the variable under test. Keep all attempts
+and report missing grades and usage. Repeat noisy comparisons. A deterministic
+regression test can establish a bug fix even when the effect on overall
+quality, cost or speed remains unknown.
