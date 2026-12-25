@@ -84,8 +84,8 @@ export function ReportHistory({
   return (
     <>
       <p className="muted">
-        Suite evaluations open in Results as grades arrive. Only matched runs covering all six pilot
-        tasks update the pilot leaderboard.
+        The latest evaluation follows new grades across the dashboard. Select an earlier batch or a
+        six-task pilot to review its results.
       </p>
       {reports.map((r) => {
         if (r.kind === 'harbor' && r.batch)

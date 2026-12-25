@@ -52,7 +52,10 @@ export const snapshot: {
   catalog: Task[]
   info: Record<string, BoardEntry>
   links: Record<string, [string, number, string]>
-  cells: Record<string, [passes: number, nanodollars: number][]>
+  cells: Record<
+    string,
+    [passes: number, nanodollars: number, input: number, cached: number, output: number][]
+  >
   extra: Row[]
   traces: Record<string, Trace>
 } = JSON.parse(data)
@@ -92,7 +95,8 @@ export const descriptions: Record<string, [string, string, string]> = {
 export const tasks = Object.keys(descriptions).map((id) =>
   snapshot.catalog.find((t) => t.task === id)!,
 )
-export const title = (id: string) => descriptions[id]?.[0] ?? id
+export const title = (id: string) =>
+  descriptions[id]?.[0] ?? id[0].toUpperCase() + id.slice(1).replaceAll('-', ' ')
 export type Build = string
 export let latestBuild = 'repeat'
 export let buildLabels: Record<Build, string> = { repeat: 'Latest run', candidate: 'Previous run' }
@@ -225,7 +229,7 @@ export function installReports(reports: Report[]) {
       traces[r.key] = summaries[r.key]
       group.push(r)
     }
-    if (!group.length) continue
+    if (!group.length && !report.batch) continue
     names[id] = (report.batch ? 'Suite · ' : 'Oxen · ') + runDate(at)
     additions.push(...group)
     if (complete && group.length === rows.length) builds.push(id)
@@ -356,7 +360,11 @@ export function histogram<T>(rows: T[], count: number, value: (row: T) => number
   })
 }
 
-export function standings(rows: Summary[], official: boolean) {
+export type Ranked = { id: string; score: number; cost: number | null; count: number }
+export type Point = { id: string } & Record<Metric, number>
+export const harnessName = (id: string) => (localNames[id] ? 'Oxen' : name(id))
+
+export function standings(rows: Ranked[], official: boolean) {
   if (official)
     return Object.entries(snapshot.info)
       .map(([id, h]) => ({ id, ...h, place: h.rank }))
@@ -377,6 +385,34 @@ export function breakdown(other: string, suite: Suite, metric: Metric, build: Bu
   return { rows, worst }
 }
 
+export function peerTask(id: string, index: number) {
+  const [passes, nano, input, cached, output] = snapshot.cells[id][index]
+  return {
+    passes,
+    count: 3,
+    score: passes / 3,
+    cost: nano / 3e9,
+    input: input / 3,
+    uncached: (input - cached) / 3,
+    output: output / 3,
+  }
+}
+
+function taskMetrics(trials: Run[]) {
+  const complete = trials.length > 0 && trials.every(hasUsage)
+  const value = (key: Axis) => (complete ? mean(trials.map((r) => r[key])) : null)
+  const passes = trials.filter((r) => r.score).length
+  return {
+    passes,
+    count: trials.length,
+    score: trials.length ? passes / trials.length : 0,
+    cost: value('cost'),
+    input: value('input'),
+    uncached: value('uncached'),
+    output: value('output'),
+  }
+}
+
 // Compare peers on precisely the tasks Oxen has graded. A task contributes
 // once within a suite, regardless of how many attempts have finished.
 export function suiteResults(report: HarborReport | undefined, suite: Suite) {
@@ -385,7 +421,8 @@ export function suiteResults(report: HarborReport | undefined, suite: Suite) {
   const tasks = snapshot.catalog
     .map((task, index) => {
       const trials = items.filter((r) => r.task === task.task)
-      const passes = trials.filter((r) => r.score).length
+      const metrics = taskMetrics(trials)
+      const { passes } = metrics
       const interrupted = trials.filter((r) => snapshot.traces[r.key].interrupted).length
       const status = batch?.excluded.includes(task.task)
         ? 'Excluded'
@@ -400,9 +437,10 @@ export function suiteResults(report: HarborReport | undefined, suite: Suite) {
                 : passes === trials.length
                   ? 'Passed'
                   : 'Mixed'
-      return { ...task, index, trials, passes, status, interrupted }
+      return { ...task, index, trials, passes, metrics, status, interrupted }
     })
     .filter((t) => inSuite(suite, t))
+  const eligible = tasks.filter((t) => t.status !== 'Excluded')
   const scored = tasks.filter((t) => t.trials.length)
   const groups = [...new Set(scored.map((t) => t.suite))].map((s) =>
     scored.filter((t) => t.suite === s),
@@ -420,29 +458,52 @@ export function suiteResults(report: HarborReport | undefined, suite: Suite) {
       ? macro(measuredGroups, (rows) => mean(rows.map((r) => r[metric])))
       : undefined
   const measuredCost = measured('cost')
-  const table =
-    report && scored.length
-      ? [report.id, ...Object.keys(snapshot.info)]
-          .map((id) => {
-            const own = id === report.id
-            const cells = snapshot.cells[id]
-            const score = macro(groups, (t) =>
-              own ? t.passes / t.trials.length : cells[t.index][0] / 3,
-            )
-            const cost = own
-              ? missingUsage
-                ? null
-                : (measuredCost ?? null)
-              : macro(groups, (t) => cells[t.index][1] / 3e9)
-            return { id, score, cost, count: own ? items.length : scored.length * 3 }
-          })
-          .sort(
-            (a, b) =>
-              Math.round((b.score - a.score) * 1e10) || (a.cost ?? Infinity) - (b.cost ?? Infinity),
+  const ids = report && scored.length ? [report.id, ...Object.keys(snapshot.info)] : []
+  // For the frontier both axes and all peers must cover the same tasks.
+  const complete = groups
+    .map((g) => g.filter((t) => t.metrics.cost !== null))
+    .filter((g) => g.length)
+  const chartTasks = complete.flat()
+  const plot: Point[] = chartTasks.length
+    ? ids.map((id) => {
+        const value = (key: Metric) =>
+          macro(complete, (task) =>
+            id === report?.id ? task.metrics[key]! : peerTask(id, task.index)[key],
           )
-      : []
+        return {
+          id,
+          score: value('score'),
+          cost: value('cost'),
+          input: value('input'),
+          uncached: value('uncached'),
+          output: value('output'),
+        }
+      })
+    : []
+  const table = ids
+    .map((id) => {
+      const own = id === report?.id
+      const score = macro(groups, (t) => (own ? t.metrics.score : peerTask(id, t.index).score))
+      const cost = own
+        ? missingUsage
+          ? null
+          : (measuredCost ?? null)
+        : macro(groups, (t) => peerTask(id, t.index).cost)
+      return { id, score, cost, count: own ? items.length : scored.length * 3 }
+    })
+    .sort(
+      (a, b) =>
+        Math.round((b.score - a.score) * 1e10) || (a.cost ?? Infinity) - (b.cost ?? Infinity),
+    )
   return {
+    id: report?.id,
     tasks,
+    eligible,
+    planned: eligible.length * (batch?.attempts ?? 0),
+    items,
+    scored,
+    chartTasks,
+    plot,
     table,
     graded: scored.length,
     cost: measuredCost,
@@ -451,4 +512,19 @@ export function suiteResults(report: HarborReport | undefined, suite: Suite) {
     passes: items.filter((r) => r.score).length,
     count: items.length,
   }
+}
+
+export type SuiteView = ReturnType<typeof suiteResults>
+export type SuiteTask = SuiteView['tasks'][number]
+
+export function batchBreakdown(view: SuiteView, other: string, metric: Metric) {
+  const rows = view.scored
+    .flatMap((t) => {
+      const a = t.metrics[metric]
+      if (a === null) return []
+      const b = peerTask(other, t.index)[metric]
+      return [{ task: t.task, a, b, difference: metric === 'score' ? b - a : a - b }]
+    })
+    .sort((a, b) => b.difference - a.difference || a.task.localeCompare(b.task))
+  return { rows, worst: rows.find((r) => r.difference > 0) }
 }

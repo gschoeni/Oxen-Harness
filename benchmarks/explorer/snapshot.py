@@ -205,6 +205,9 @@ def released_trials(path, catalog, info, tasks):
             group[r["attempt"]] = (
                 passed,
                 (prompt - cached) * 130 + cached * 2 + output * 590,
+                prompt,
+                cached,
+                output,
             )
             if task in tasks:
                 key = r["trial"]

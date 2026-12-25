@@ -1,18 +1,20 @@
 # Project Status & Roadmap
 
 **Purpose:** Where we are, what's next, what's done. Pull this in for any working session.
-**Updated:** 2026-12-23
+**Updated:** 2026-12-25
 
 ---
 
-## Harness Leaderboard preparation — 2026-12-23
+## Harness Leaderboard preparation — 2026-12-25
 
 The [Oxen Bench runbook](benchmarks/README.md) covers the local CLI,
 pinned inputs, metered runner and static results build. A three-attempt
 evaluation covers 77 Terminal-Bench and 108 DeepSWE tasks
-(555 planned trials). Results tracks grades and compares the same tasks
-against 25 public peers. Ten exclusions remain visible. No public entry
-or final score is implied.
+(555 planned trials). All five [dashboard pages](benchmarks/explorer/README.md)
+follow the latest batch as grades arrive. Matched rankings compare the
+same tasks against 25 public peers. The pilot and public board remain
+available separately. Ten exclusions remain visible in Results. These
+local rankings are provisional.
 
 At the [74-grade checkpoint](benchmarks/harbor/README.md#december-23-suite-checkpoint),
 14 failed traces led to longer model overload retries, deadline reminders

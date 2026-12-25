@@ -17,100 +17,19 @@ import {
   percent,
   suites,
   title,
-  descriptions,
   runDate,
-  suiteResults,
+  type SuiteView,
   taskUrl,
   type HarborReport,
   type Run,
 } from './stats'
 
-type View = ReturnType<typeof suiteResults>
 const order = ['Failed', 'Mixed', 'Passed', 'In progress', 'Ungraded', 'Queued', 'Excluded']
-function taskName(id: string) {
-  return descriptions[id] ? title(id) : id[0].toUpperCase() + id.slice(1).replaceAll('-', ' ')
-}
-
-export function resultCsv(view: View) {
-  return [
-    'suite,task,status,graded,passed,interrupted,total_reference_usd',
-    ...view.tasks.map((t) =>
-      [
-        t.suite,
-        t.task,
-        t.status,
-        t.trials.length,
-        t.passes,
-        t.interrupted,
-        t.trials.length && t.trials.every(hasUsage)
-          ? t.trials.reduce((n, r) => n + r.cost, 0).toFixed(8)
-          : '',
-      ].join(','),
-    ),
-  ].join('\n')
-}
-
-export function Results({
-  report,
-  view,
-  inspect,
-}: {
-  report?: HarborReport
-  view: View
-  inspect: (items: Run[]) => void
-}) {
-  const [tab, switchTab] = useState(0)
-  const [query, search] = useState('')
-  const [status, filter] = useState('all')
-  if (!report?.batch)
-    return (
-      <section className="card pad">
-        <h2>No suite results yet</h2>
-        <p>
-          Run the local evaluation to see graded tasks here. The six-task pilot is available in
-          Overview.
-        </p>
-      </section>
-    )
-  const { tasks, table, count, passes, graded } = view
-  const oxen = table.find((r) => r.id === report.id)
-  const excluded = tasks.filter((t) => t.status === 'Excluded').length
-  const pending = tasks.filter((t) => t.status === 'In progress').length
-  const ungraded = tasks.filter((t) => t.status === 'Ungraded').length
-  const list = tasks
-    .filter(
-      (t) =>
-        (status === 'all' || t.status === status) &&
-        [taskName(t.task), t.task, t.tag].join(' ').toLowerCase().includes(query.toLowerCase()),
-    )
-    .sort(
-      (a, b) => order.indexOf(a.status) - order.indexOf(b.status) || a.task.localeCompare(b.task),
-    )
+export function SuiteMetrics({ view }: { view: SuiteView }) {
+  const { count, passes, table } = view
+  const oxen = table.find((r) => r.id === view.id)
   return (
     <>
-      <section className="card suite-progress">
-        <div className="split wrap">
-          <h2>
-            {graded} of {tasks.length - excluded} eligible tasks graded
-          </h2>
-          <span className="muted">Updated {runDate(report.at)}</span>
-        </div>
-        <div className="task-strip" aria-hidden="true">
-          {[...tasks]
-            .sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status))
-            .map((t) => (
-              <i key={t.task} data-state={t.status} />
-            ))}
-        </div>
-        <div className="split wrap">
-          <span>
-            {pending} in progress · {ungraded} ungraded · {excluded} excluded
-          </span>
-          <span>
-            {count} of {(tasks.length - excluded) * report.batch.attempts} planned trials graded
-          </span>
-        </div>
-      </section>
       <section className="card metrics">
         <div>
           <span>
@@ -149,6 +68,90 @@ export function Results({
           missing usage still count toward pass rate.
         </p>
       )}
+    </>
+  )
+}
+
+export function resultCsv(view: SuiteView) {
+  return [
+    'suite,task,status,graded,passed,interrupted,total_reference_usd',
+    ...view.tasks.map((t) =>
+      [
+        t.suite,
+        t.task,
+        t.status,
+        t.trials.length,
+        t.passes,
+        t.interrupted,
+        t.trials.length && t.trials.every(hasUsage)
+          ? t.trials.reduce((n, r) => n + r.cost, 0).toFixed(8)
+          : '',
+      ].join(','),
+    ),
+  ].join('\n')
+}
+
+export function Results({
+  report,
+  view,
+  inspect,
+}: {
+  report?: HarborReport
+  view: SuiteView
+  inspect: (items: Run[]) => void
+}) {
+  const [tab, switchTab] = useState(0)
+  const [query, search] = useState('')
+  const [status, filter] = useState('all')
+  if (!report?.batch)
+    return (
+      <section className="card pad">
+        <h2>No suite results yet</h2>
+        <p>
+          Run the local evaluation to see graded tasks here. The six-task pilot is available in
+          Overview.
+        </p>
+      </section>
+    )
+  const { tasks, table, count, graded, eligible, planned } = view
+  const excluded = tasks.length - eligible.length
+  const pending = tasks.filter((t) => t.status === 'In progress').length
+  const ungraded = tasks.filter((t) => t.status === 'Ungraded').length
+  const list = tasks
+    .filter(
+      (t) =>
+        (status === 'all' || t.status === status) &&
+        [title(t.task), t.task, t.tag].join(' ').toLowerCase().includes(query.toLowerCase()),
+    )
+    .sort(
+      (a, b) => order.indexOf(a.status) - order.indexOf(b.status) || a.task.localeCompare(b.task),
+    )
+  return (
+    <>
+      <section className="card suite-progress">
+        <div className="split wrap">
+          <h2>
+            {graded} of {eligible.length} eligible tasks graded
+          </h2>
+          <span className="muted">Updated {runDate(report.at)}</span>
+        </div>
+        <div className="task-strip" aria-hidden="true">
+          {[...tasks]
+            .sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status))
+            .map((t) => (
+              <i key={t.task} data-state={t.status} />
+            ))}
+        </div>
+        <div className="split wrap">
+          <span>
+            {pending} in progress · {ungraded} ungraded · {excluded} excluded
+          </span>
+          <span>
+            {count} of {planned} planned trials graded
+          </span>
+        </div>
+      </section>
+      <SuiteMetrics view={view} />
       <div className="toolbar suite-tools">
         <Segments choice={tab} change={switchTab} labels={['Task results', 'Compare harnesses']} />
         {!tab && (
@@ -206,7 +209,7 @@ export function Results({
                 <>
                   <span data-state={t.status}>{t.status}</span>
                   <span className="suite-name">
-                    <b>{taskName(t.task)}</b>
+                    <b>{title(t.task)}</b>
                     <small>
                       {suites[t.suite]} · {t.tag}
                       {t.interrupted > 0 && <span> · {t.interrupted} interrupted</span>}

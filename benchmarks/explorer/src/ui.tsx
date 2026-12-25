@@ -14,11 +14,11 @@ export function Avatar({ id, size = 23 }: { id: string; size?: number }) {
     />
   )
 }
-export function Identity({ id }: { id: string }) {
+export function Identity({ id, label }: { id: string; label?: string }) {
   return (
     <span className="identity">
       <Avatar id={id} />
-      {name(id)}
+      {label ?? name(id)}
     </span>
   )
 }

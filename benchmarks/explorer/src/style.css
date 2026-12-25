@@ -425,6 +425,26 @@ nav svg,
 .task-meter button:hover {
   background: var(--color-text-action-hover);
 }
+.coverage-link {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--color-text-secondary);
+  margin: 12px 2px 16px;
+}
+.coverage-link span:last-child {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--color-brand-purple);
+  font-weight: 500;
+}
+.coverage-link:hover span:last-child {
+  color: var(--color-text-action-hover);
+}
 .dashboard {
   display: grid;
   grid-template-columns: minmax(0, 1.17fr) minmax(0, 1fr);
@@ -680,6 +700,7 @@ footer {
   border-radius: var(--radius-sm);
 }
 .insight {
+  overflow-wrap: anywhere;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -720,6 +741,11 @@ button.insight:hover {
 .distribution .legend i {
   border-radius: 2px;
 }
+.gap-controls {
+  font-size: 12px;
+  color: var(--color-text-secondary);
+  padding: 0 var(--pad) 8px;
+}
 .paired {
   padding-bottom: 15px;
 }
@@ -727,7 +753,7 @@ button.insight:hover {
   display: grid;
   align-items: center;
   gap: 10px;
-  grid-template-columns: 125px 1fr 56px 14px;
+  grid-template-columns: 125px minmax(0, 1fr) 68px 14px;
   width: 100%;
   padding: 8px var(--pad);
   text-align: left;
@@ -735,8 +761,16 @@ button.insight:hover {
   font-weight: 500;
   color: var(--grey-700);
 }
+.paired button > span:first-child {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
 .paired button > span:last-of-type {
   text-align: right;
+  font-variant-numeric: tabular-nums;
 }
 .paired button > svg,
 .run-list svg:last-child {
@@ -903,7 +937,12 @@ footer button {
   width: 100%;
   margin-bottom: 5px;
 }
+.task-state {
+  font-size: 12px;
+  color: var(--state-color);
+}
 .task-card h2 {
+  overflow-wrap: anywhere;
   overflow-wrap: anywhere;
 }
 .task-card p {
@@ -968,6 +1007,7 @@ footer button {
 .data-row + .data-row,
 .run-list > * + *,
 .task-link + .task-link {
+  overflow-wrap: anywhere;
   border-top: 1px solid var(--color-surface-default);
 }
 .data-row > svg {
@@ -1240,7 +1280,7 @@ dialog::backdrop {
   }
   .paired button {
     gap: 6px;
-    grid-template-columns: 118px 1fr 48px 14px;
+    grid-template-columns: 118px minmax(0, 1fr) 68px 14px;
   }
 }
 @media (max-width: 1050px) {
@@ -1566,7 +1606,7 @@ dialog::backdrop {
     gap: 9px;
   }
   .paired button {
-    grid-template-columns: 95px minmax(0, 1fr) 42px;
+    grid-template-columns: 95px minmax(0, 1fr) 61px;
     gap: 7px;
     font-size: 12px;
   }

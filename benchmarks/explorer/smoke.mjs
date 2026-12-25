@@ -39,7 +39,10 @@ test('explore the built app without a network connection', async (t) => {
   assert.equal((await fetch(privateUrl + '-unknown', { headers })).status, 404)
   await page.goto(url)
   const button = (name) => page.getByRole('button', { name, exact: true })
-  const navigate = (name) => page.getByRole('link', { name, exact: true }).click()
+  const navigate = async (name) => {
+    await page.getByRole('link', { name, exact: true }).click()
+    await page.locator('nav [aria-current="page"]').filter({ hasText: name }).waitFor()
+  }
   const choose = (name, value) =>
     page.getByRole('combobox', { name, exact: true }).selectOption(value)
   const close = () => page.keyboard.press('Escape')
@@ -260,6 +263,7 @@ test('explore the built app without a network connection', async (t) => {
   const bundle = await build({ logLevel: 'silent', build: { write: false } })
   const asset = bundle.output.find((file) => file.fileName === 'oxen-runs.json')
   assert.deepEqual(JSON.parse(asset.source), JSON.parse(publicFeed))
+  await page.clock.install()
   await page.reload()
   await navigate('Overview')
   await page
@@ -318,6 +322,119 @@ test('explore the built app without a network connection', async (t) => {
   await page.getByText('2 of 194 eligible tasks graded').waitFor()
   assert.equal((await fetch(url + '__oxen/trace/' + dotted, { headers })).status, 204)
   assert.equal((await fetch(url + '__oxen/trace/a..b', { headers })).status, 404)
+  await navigate('Overview')
+  await page.locator('.metrics').getByText('1 / 2', { exact: true }).waitFor()
+  assert.equal(await run.inputValue(), batch.id)
+  await page.locator('.leader.highlight').getByText('50.0%').waitFor()
+  await page.locator('.point.ox').click()
+  await dialog.getByText('Task results').waitFor()
+  assert.equal(await dialog.locator('.task-link').count(), 1)
+  await dialog
+    .locator('.task-link')
+    .getByText(/1\/1 passed/)
+    .waitFor()
+  await close()
+  await choose('Comparison metric', 'score')
+  assert.equal(await page.locator('.paired button').count(), 2)
+  await page
+    .locator('.paired button')
+    .filter({ hasText: /Abs stepped slices/ })
+    .click()
+  await dialog.locator('.run-list button').first().waitFor()
+  await close()
+  await navigate('Tasks')
+  await page.getByPlaceholder('Search tasks').fill('abs-stepped')
+  await page.locator('.task-card').getByText('0 / 1 passed').waitFor()
+  await page.locator('.task-card').click()
+  await dialog.locator('.run-list button').first().waitFor()
+  await close()
+  await navigate('Traces')
+  assert.equal(await page.locator('.run-list button').count(), 2)
+  await navigate('Leaderboard')
+  await page.locator('.data-row.highlight').getByText('50.0%').waitFor()
+  await page.locator('.data-row.highlight').click()
+  assert.equal(await dialog.locator('.task-link').count(), 2)
+  await close()
+  await button('Public board').click()
+  assert.equal(await page.locator('.data-row.highlight').count(), 0)
+  await navigate('Overview')
+  const addAttempt = async (key, score) => {
+    batch.rows.push([key, 'deep-swe/abs-stepped-slices', score, 60, 10, 7])
+    batch.traces[key] = { ...batch.traces[dotted], interrupted: false }
+    batch.batch.attempts = 3
+    batch.summary.scored++
+    batch.summary.passes += score
+    batch.at += 1000
+    await writeFile(join(process.env.OXEN_BENCH_DIR, batch.id + '.json'), JSON.stringify(batch))
+    await page.clock.fastForward(15000)
+  }
+  await addAttempt('abs-stepped-slices__next', 1)
+  await page.locator('.metrics').getByText('2 / 3', { exact: true }).waitFor()
+  await page.locator('.leader.highlight').getByText('75.0%').waitFor()
+  await page
+    .locator('.coverage-link')
+    .getByText(/2 of 194 tasks.*3 of 582 trials/)
+    .waitFor()
+  assert(await page.evaluate(() => document.body.scrollWidth <= innerWidth))
+  await navigate('Leaderboard')
+  await addAttempt('abs-stepped-slices__last', 0)
+  await page.locator('.data-row.highlight').getByText('66.7%').waitFor()
+  const matched = decodeURIComponent(await exportLink.getAttribute('href'))
+  assert.match(matched, /,Oxen,0[.]6666[0-9]+,,4/)
+  await choose('Oxen run', 'repeat')
+  await navigate('Overview')
+  await page.locator('.delta').first().waitFor()
+  assert.equal(await run.inputValue(), 'repeat')
+  await choose('Oxen run', batch.id)
+  await page.locator('.metrics').getByText('2 / 4', { exact: true }).waitFor()
+  await choose('Benchmark suite', 'deep-swe')
+  await page.locator('.metrics').getByText('1 / 3', { exact: true }).waitFor()
+  await page.getByText('Waiting for complete usage').first().waitFor()
+  assert(!/NaN|Infinity/.test(await page.locator('body').innerText()))
+  await navigate('Tasks')
+  await page.getByPlaceholder('Search tasks').fill('abs-stepped')
+  await page.locator('.task-card').getByText('1 / 3 passed').waitFor()
+  const newer = {
+    ...batch,
+    id: 'harbor-56780000000000000001',
+    at: batch.at + 60000,
+    summary: { scored: 0, passes: 0, ungraded: 0 },
+    rows: [],
+    traces: {},
+    batch: { ...batch.batch, ungraded: [], pending: ['abs-stepped-slices'] },
+  }
+  const publish = async () => {
+    await writeFile(join(process.env.OXEN_BENCH_DIR, newer.id + '.json'), JSON.stringify(newer))
+    await page.clock.fastForward(15000)
+  }
+  await publish()
+  await page.locator('.task-card').getByText('In progress').waitFor()
+  assert.equal(await run.inputValue(), newer.id)
+  await navigate('Overview')
+  await page.getByText('Waiting for the first grade.').waitFor()
+  await navigate('Traces')
+  await page.locator('.badge').filter({ hasText: /^0$/ }).waitFor()
+  const key2 = 'abs-stepped-slices__fresh'
+  newer.rows.push([key2, 'deep-swe/abs-stepped-slices', 1, 60, 10, 7])
+  newer.traces[key2] = { ...batch.traces[dotted], interrupted: false }
+  newer.summary = { scored: 1, passes: 1, ungraded: 0 }
+  newer.batch.pending = []
+  await publish()
+  await page.locator('.run-list button').first().waitFor()
+  assert.equal(await page.locator('.run-list button').count(), 1)
+  await choose('Build', batch.id)
+  await navigate('Overview')
+  await page.locator('.metrics').getByText('1 / 3', { exact: true }).waitFor()
+  newer.at += 60000
+  const refreshed = page.waitForResponse(
+    (response) => response.url().endsWith('/oxen-runs.json') && response.status() === 200,
+  )
+  await publish()
+  await refreshed
+  await button('Run history').click()
+  await dialog.getByText('1/1 passed', { exact: true }).waitFor()
+  await close()
+  assert.equal(await run.inputValue(), batch.id)
   assert.deepEqual(errors, [])
 })
 
