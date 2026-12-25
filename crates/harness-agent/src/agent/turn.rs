@@ -51,6 +51,7 @@ struct TurnState {
     intent_nudged: bool,
     /// Whether the "your plan still has open items" corrective has fired.
     plan_nudged: bool,
+    verification: Verification,
     /// Whether a plan updated *this turn* still has unfinished items.
     plan_open: bool,
     /// Consecutive rounds that produced neither prose nor a tool call.
@@ -72,6 +73,45 @@ struct TurnState {
     /// turn's address for everything a tool call makes (see
     /// `harness_tools::CallContext`). `None` when nothing is persisted.
     turn_seq: Option<i64>,
+}
+
+/// Evidence for one completion reminder, never a verdict on the user's work.
+#[derive(Debug, Default, PartialEq, Eq)]
+enum Verification {
+    #[default]
+    Idle,
+    Unchecked,
+    Failed,
+    Checked,
+    Reminded,
+}
+
+impl Verification {
+    fn observe(&mut self, name: &str, args: &str, result: &str) {
+        use harness_tools::{EDIT_FILE_TOOL, RUN_SHELL_TOOL, WRITE_FILE_TOOL};
+        if *self == Self::Reminded {
+            return;
+        }
+        if (name == EDIT_FILE_TOOL && result.starts_with("edited "))
+            || (name == WRITE_FILE_TOOL && result.starts_with("wrote "))
+        {
+            *self = Self::Unchecked;
+        } else if name == RUN_SHELL_TOOL && *self != Self::Idle {
+            let Ok(shell) = serde_json::from_str::<harness_tools::shell::ShellArgs>(args) else {
+                return;
+            };
+            match harness_tools::shell::minimize::test_outcome(&shell.command, result) {
+                Some(false) => *self = Self::Failed,
+                Some(true) => *self = Self::Checked,
+                // An arbitrary probe may be a valid check, including a negative
+                // one. It cannot by itself clear a known failed test run.
+                None if *self == Self::Unchecked && result.starts_with("exit_code: ") => {
+                    *self = Self::Checked;
+                }
+                None => {}
+            }
+        }
+    }
 }
 
 impl TurnState {
@@ -994,6 +1034,19 @@ impl Agent {
             turn.set_nudge(prompt::PLAN_STALL_NUDGE, "the plan still has open items");
             return true;
         }
+        if !waiting_on_background && !turn.budget_warned && turn.time_notice < 2 {
+            let reason = match turn.verification {
+                Verification::Unchecked => "No shell check ran after the last edit.",
+                Verification::Failed => "The latest recognized test run showed a failure.",
+                _ => return false,
+            };
+            turn.verification = Verification::Reminded;
+            turn.set_nudge(
+                format!("{reason} If allowed and useful, check the changed behavior with a focused example. Respect the user's constraints. If already verified or blocked, report the evidence or gap and finish."),
+                reason,
+            );
+            return true;
+        }
         false
     }
 
@@ -1087,6 +1140,10 @@ impl Agent {
             // A call whose task vanished (a panicking tool) still owes the
             // model a result, or the provider rejects the unpaired call.
             let result = result.unwrap_or_else(|| super::tools::CRASHED_RESULT.to_string());
+            if self.config.remind_verification {
+                turn.verification
+                    .observe(&call.function.name, &call.function.arguments, &result);
+            }
             match turn
                 .loop_guard
                 .observe(&call.function.name, &call.function.arguments, &result)
@@ -1214,6 +1271,95 @@ mod tests {
     use tokio_util::sync::CancellationToken;
 
     use super::*;
+
+    #[test]
+    fn verification_tracks_successful_edits_and_distinguishes_probes_from_failed_checks() {
+        use Verification::*;
+        let mut state = Idle;
+        state.observe("edit_file", "{}", "tool error: not read");
+        state.observe("run_shell", r#"{"command":"pytest"}"#, "exit_code: 1");
+        assert_eq!(state, Idle);
+        state.observe("edit_file", "{}", "edited src/app.ts");
+        assert_eq!(state, Unchecked);
+        state.observe(
+            "run_shell",
+            r#"{"command":"grep debug app.ts"}"#,
+            "exit_code: 1",
+        );
+        assert_eq!(state, Checked);
+        state.observe("run_shell", r#"{"command":"npm test"}"#, "exit_code: 1");
+        assert_eq!(state, Failed);
+        state.observe("run_shell", r#"{"command":"git status"}"#, "exit_code: 0");
+        assert_eq!(state, Failed);
+        state.observe("run_shell", r#"{"command":"npm test"}"#, "exit_code: 0");
+        assert_eq!(state, Checked);
+        state.observe(
+            "run_shell",
+            r#"{"command":"pytest | tail"}"#,
+            "exit_code: 0\nFAILED checks.py\n",
+        );
+        assert_eq!(state, Failed);
+        state.observe("write_file", "{}", "wrote 3 bytes to src/api.ts");
+        assert_eq!(state, Unchecked);
+        state.observe(
+            "run_shell",
+            r#"{"command":"python smoke.py"}"#,
+            "exit_code: 0",
+        );
+        assert_eq!(state, Checked);
+    }
+
+    #[tokio::test]
+    async fn unattended_edits_get_only_one_opportunity_to_verify_before_finishing() {
+        let mut server = mockito::Server::new_async().await;
+        let call = crate::test_support::sse_tool_call(
+            "w",
+            "write_file",
+            serde_json::json!({"path":"report.txt","contents":"new"}),
+        );
+        for (pattern, body) in [
+            (".*", call),
+            ("wrote 3 bytes", sse_prose("Saved.")),
+            (
+                "after the last edit",
+                sse_prose("Saved. Verification unavailable."),
+            ),
+        ] {
+            server
+                .mock("POST", "/chat/completions")
+                .match_body(mockito::Matcher::Regex(pattern.into()))
+                .with_header("content-type", "text/event-stream")
+                .with_body(body)
+                .create_async()
+                .await;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let tools =
+            ToolRegistry::default_for_workspace(harness_tools::Workspace::new(dir.path()).unwrap());
+        let config = AgentConfig {
+            remind_verification: true,
+            ..AgentConfig::default()
+        };
+        let store = Arc::new(HistoryStore::open_in_memory().unwrap());
+        let session = test_session(&store, &config.model);
+        let client = OxenClient::new(server.url(), "key", &config.model);
+        let mut agent = Agent::new(client, tools, store, session, config).unwrap();
+        let mut nudges = 0;
+        let reply = agent
+            .run_turn("write a report", |event| {
+                if matches!(event, AgentEvent::Nudged { .. }) {
+                    nudges += 1;
+                }
+            })
+            .await
+            .unwrap();
+        assert_eq!(reply, "Saved. Verification unavailable.");
+        assert_eq!(nudges, 1);
+        assert_eq!(
+            agent.messages().iter().filter(|m| m.role == "user").count(),
+            1
+        );
+    }
 
     #[test]
     fn time_notices_skip_missed_thresholds_and_defer_to_pending_corrections() {

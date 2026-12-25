@@ -301,6 +301,8 @@ pub struct AgentConfig {
     pub round_budget: Option<RoundBudget>,
     /// Advisory wall time for a turn. The caller enforces its own deadline.
     pub time_budget: Option<Duration>,
+    /// Give unattended editing turns one chance to verify an unchecked change.
+    pub remind_verification: bool,
     /// How far down the tree this agent sits: 0 is the session's own agent,
     /// 1 a lane it spawned, 2 a lane of that lane. Set by
     /// [`AgentConfig::for_subagent`].
@@ -425,6 +427,7 @@ impl AgentConfig {
         config.permissions = config.permissions.map(|gate| Arc::new(gate.for_subagent()));
         config.round_budget = Some(RoundBudget::SUBAGENT);
         config.time_budget = None;
+        config.remind_verification = false;
         config.depth = self.depth.saturating_add(1);
         let appendix = crate::prompt::subagent_appendix(config.depth, config.max_depth);
         let leaf = !config.may_spawn();
@@ -503,6 +506,7 @@ impl Default for AgentConfig {
             permissions: None,
             round_budget: None,
             time_budget: None,
+            remind_verification: false,
             depth: 0,
             max_depth: 2,
             tree: None,

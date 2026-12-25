@@ -471,6 +471,8 @@ async fn main() -> Result<()> {
     }
     let mut config = agent_config(&model, context_window, &tools, &workspace, &ui, args.coding);
     args.headless.apply(&mut config)?;
+    config.remind_verification =
+        args.coding && args.verify.is_none() && tools.get(harness_tools::RUN_SHELL_TOOL).is_some();
     let context_window = config.context_window;
     if args.yolo {
         // The gate is one shared Arc, so this reaches the resume factory, the

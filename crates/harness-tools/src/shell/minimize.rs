@@ -137,6 +137,30 @@ fn family_of(command: &str) -> Option<Family> {
     }
 }
 
+fn test_runner(command: &str) -> bool {
+    let mut words = command.split_whitespace();
+    matches!(
+        (words.next(), words.next()),
+        (Some("go" | "deno"), Some("test"))
+    ) || matches!(
+        family_of(command),
+        Some(Family::CargoTest | Family::Nextest | Family::Pytest | Family::JsTest | Family::Make)
+    )
+}
+
+/// Only attribute a nonzero status to a check when the runner is known.
+/// A successful filter alone cannot establish that its input passed.
+pub fn test_outcome(command: &str, result: &str) -> Option<bool> {
+    let status = result.lines().next()?.strip_prefix("exit_code: ")?;
+    if piped_test_failure(command, result, "") {
+        return Some(false);
+    }
+    if !test_runner(command) {
+        return None;
+    }
+    status.parse::<i32>().ok().map(|code| code == 0)
+}
+
 /// A filter can exit successfully even when the test process failed.
 /// Keep the real status and point out only explicit test failure markers.
 pub(super) fn piped_test_failure(command: &str, stdout: &str, stderr: &str) -> bool {
@@ -149,23 +173,7 @@ pub(super) fn piped_test_failure(command: &str, stdout: &str, stderr: &str) -> b
         return false;
     }
     let runner = producer.rsplit("&&").next().unwrap_or(producer).trim();
-    let mut words = runner.split_whitespace();
-    let standalone = matches!(
-        (words.next(), words.next()),
-        (Some("go" | "deno"), Some("test"))
-    );
-    if !standalone
-        && !matches!(
-            family_of(runner),
-            Some(
-                Family::CargoTest
-                    | Family::Nextest
-                    | Family::Pytest
-                    | Family::JsTest
-                    | Family::Make
-            )
-        )
-    {
+    if !test_runner(runner) {
         return false;
     }
     stdout.lines().chain(stderr.lines()).any(|raw| {
