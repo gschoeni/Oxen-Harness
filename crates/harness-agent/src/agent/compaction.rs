@@ -263,11 +263,28 @@ impl Agent {
         if freed == 0 {
             return;
         }
+        self.count_compaction();
         self.cache_state.rewrite.get_or_insert("prune");
         self.save_context_snapshot();
         on_event(&AgentEvent::Compacted {
             detail: format!("pruned ~{freed} chars of older tool output and reasoning"),
+            total: self.compactions,
         });
+    }
+
+    /// How many times this run's context has been compacted, for the context
+    /// meter.
+    pub fn compactions(&self) -> usize {
+        self.compactions
+    }
+
+    /// Count a transcript rewrite, once per request: a prune and a summary
+    /// made for the same request are one compaction. Call before marking
+    /// `cache_state.rewrite`, which the next request clears.
+    fn count_compaction(&mut self) {
+        if !matches!(self.cache_state.rewrite, Some("prune" | "summary")) {
+            self.compactions += 1;
+        }
     }
 
     /// Whether the provider has likely dropped its cached copy of the
@@ -509,10 +526,12 @@ impl Agent {
         self.working_memory.discard_before(first_kept);
         self.messages.splice(start..cut, std::iter::once(note));
         self.invalidate_prefire();
+        self.count_compaction();
         self.cache_state.rewrite = Some("summary");
         self.save_context_snapshot();
         on_event(&AgentEvent::Compacted {
             detail: detail.to_string(),
+            total: self.compactions,
         });
     }
 
@@ -816,7 +835,7 @@ mod tests {
         let mut details = Vec::new();
         let out = agent
             .run_turn("y".repeat(8000), |e| {
-                if let AgentEvent::Compacted { detail } = e {
+                if let AgentEvent::Compacted { detail, .. } = e {
                     details.push(detail.clone());
                 }
             })
@@ -1165,7 +1184,7 @@ mod tests {
         let mut details = Vec::new();
         agent
             .fit_context(budget, budget, &mut |e| {
-                if let AgentEvent::Compacted { detail } = e {
+                if let AgentEvent::Compacted { detail, .. } = e {
                     details.push(detail.clone());
                 }
             })
@@ -1464,7 +1483,7 @@ mod tests {
         let mut details = Vec::new();
         let out = agent
             .run_turn("go on", |e| {
-                if let AgentEvent::Compacted { detail } = e {
+                if let AgentEvent::Compacted { detail, .. } = e {
                     details.push(detail.clone());
                 }
             })
@@ -1739,18 +1758,23 @@ mod tests {
         let mut agent =
             Agent::resume_from_store(client, ToolRegistry::new(), store, session, config).unwrap();
 
-        let mut compacted = false;
+        let mut totals = Vec::new();
         let out = agent
             .run_turn("continue", |e| {
-                if matches!(e, AgentEvent::Compacted { .. }) {
-                    compacted = true;
+                if let AgentEvent::Compacted { total, .. } = e {
+                    totals.push(*total);
                 }
             })
             .await
             .expect("turn should compact and succeed, not error");
 
         assert_eq!(out, "all done");
-        assert!(compacted, "a Compacted event should have fired");
+        assert!(!totals.is_empty(), "a Compacted event should have fired");
+        assert!(
+            totals.iter().all(|t| *t == 1),
+            "one request's stages are one compaction: {totals:?}"
+        );
+        assert_eq!(agent.compactions(), 1);
         // The oldest tool result was stubbed; the newest stays verbatim.
         let tool_texts: Vec<String> = agent
             .messages()

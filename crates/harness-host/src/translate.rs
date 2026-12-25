@@ -134,9 +134,10 @@ pub fn agent_event(
             session,
             revisions: revisions.clone(),
         },
-        AgentEvent::Compacted { detail } => ProtocolEvent::Compacted {
+        AgentEvent::Compacted { detail, total } => ProtocolEvent::Compacted {
             session,
             detail: detail.clone(),
+            total: *total,
         },
         AgentEvent::ApprovalPending { name, command } => ProtocolEvent::Approval {
             session,
@@ -238,7 +239,7 @@ pub fn fleet_event(session: &str, fleet: &str, event: &FleetEvent) -> Option<Pro
                     format!("nudged: {reason}"),
                     None,
                 ),
-                AgentEvent::Compacted { detail } => (
+                AgentEvent::Compacted { detail, .. } => (
                     harness_protocol::FleetActivityKind::Note,
                     format!("compacted: {detail}"),
                     None,

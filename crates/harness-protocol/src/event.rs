@@ -183,7 +183,13 @@ pub enum ProtocolEvent {
     },
     /// The transcript was compacted to fit the context window.
     #[serde(rename = "agent.compacted")]
-    Compacted { session: String, detail: String },
+    Compacted {
+        session: String,
+        detail: String,
+        /// How many times the run's context has been compacted so far.
+        #[serde(default)]
+        total: usize,
+    },
     /// A transient model-call failure is being retried with backoff.
     #[serde(rename = "agent.retry")]
     Retry {

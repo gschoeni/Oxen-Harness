@@ -31,6 +31,7 @@ export function TokenMeter() {
   // `advanced_settings` flag with the composer's compression picker: without
   // that quick switch it is a number the user can't act on from the chat.
   const mode = useStore((s) => s.session?.compression_mode ?? "off");
+  const compactions = useStore((s) => (s.session ? s.compactions[s.session.session_id] ?? 0 : 0));
   const sessionId = useStore((s) => s.session?.session_id ?? "");
   // The chat's tree spend (subagents included), priced from settled calls in
   // the ledger. No price shows until the store has read it: a call in flight
@@ -47,6 +48,11 @@ export function TokenMeter() {
       {contextWindow > 0 && (
         <span className="token-meter-ctx" data-level={pct >= 86 ? "danger" : pct >= 60 ? "warn" : undefined}>
           <span className="token-meter-figure">{pct < 1 ? "<1" : Math.round(pct)}%</span> of context
+        </span>
+      )}
+      {compactions > 0 && (
+        <span title="Older context was pruned or summarized to make room. The full history is kept.">
+          compacted {compactions}×
         </span>
       )}
       <span className="token-meter-used">

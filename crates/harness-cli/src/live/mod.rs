@@ -628,6 +628,14 @@ impl Live {
         self.refresh_meters();
     }
 
+    /// A compaction event: carry the running count onto the context line.
+    pub(super) fn update_compactions(&mut self, total: usize) {
+        if let Some(facts) = self.meters.as_mut() {
+            facts.compactions = total;
+        }
+        self.refresh_meters();
+    }
+
     fn media_lines(&self) -> Vec<String> {
         crate::media::pinned_lines(&self.ui, self.cols as usize, self.media_frame)
     }
@@ -1137,6 +1145,7 @@ mod tests {
             prior: crate::spend::Tokens::default(),
             last_speed: None,
             savings: None,
+            compactions: 0,
         };
         // Nothing pins before the meters are armed.
         assert!(!l.set_task_lines(vec!["  ⚙ sweep".into()]));
@@ -1152,6 +1161,12 @@ mod tests {
         assert!(!l.set_task_lines(vec!["  ⚙ sweep · 2s".into()]));
         // A mid-turn usage update rebuilds the meters; the readout survives.
         l.update_meters(5_000, 5_000, 10);
+        l.update_compactions(2);
+        assert!(
+            l.status_lines[0].contains("compacted 2×"),
+            "{:?}",
+            l.status_lines
+        );
         assert_eq!(
             l.status_lines.last().map(String::as_str),
             Some("  ⚙ sweep · 2s")
@@ -1229,6 +1244,7 @@ mod tests {
             prior: crate::spend::Tokens::default(),
             last_speed: None,
             savings: None,
+            compactions: 0,
         });
         assert!(
             l.status_lines[1].contains("100.0k tokens used"),

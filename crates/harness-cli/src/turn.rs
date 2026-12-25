@@ -336,8 +336,8 @@ fn print_context_usage(agent: &Agent, ui: &Ui) {
 /// model holds → what the session cost → how fast it is going*:
 ///
 /// 1. the live context-window fill (what's in the model's head *right now*,
-///    which shrinks on compaction), with the model, branch and permission
-///    mode that frame it;
+///    which shrinks on compaction) and how often it was compacted, with the
+///    model, branch and permission mode that frame it;
 /// 2. the session's cumulative spend — total tokens with an input/output
 ///    breakdown so it's auditable — with the price, the model's rate, and
 ///    what compression saved;
@@ -375,6 +375,8 @@ pub(crate) struct MeterFacts {
     pub(crate) last_speed: Option<harness_agent::Throughput>,
     /// Compression's running savings, while compression is on or auditing.
     pub(crate) savings: Option<Savings>,
+    /// How many times the context has been compacted this run.
+    pub(crate) compactions: usize,
 }
 
 /// What context compression has saved this session (`on`), or would have
@@ -448,6 +450,7 @@ impl MeterFacts {
             prior,
             last_speed: agent.last_throughput().cloned(),
             savings: Savings::of(agent),
+            compactions: agent.compactions(),
         }
     }
 
@@ -476,6 +479,7 @@ impl MeterFacts {
                 memory: crate::memory_gauge::segment(ui),
                 local: crate::local::is_local(&self.model),
                 savings: self.savings,
+                compactions: self.compactions,
             },
             meter_budget(),
         )
@@ -525,6 +529,8 @@ struct Meters<'a> {
     local: bool,
     /// Compression's running savings, while compression is on or auditing.
     savings: Option<Savings>,
+    /// How many times the context has been compacted this run.
+    compactions: usize,
 }
 
 /// One `· `-joined piece of a meter line, with the width it costs and how
@@ -600,6 +606,10 @@ fn meter_lines(ui: &Ui, m: &Meters, budget: Option<usize>) -> Vec<String> {
         ),
         0,
     )];
+    if m.compactions > 0 {
+        let text = format!("compacted {}×", m.compactions);
+        context.push(Seg::new(text.clone(), ui.dim(&text), 4));
+    }
     context.push(Seg::new(m.model, ui.accent(m.model), 1));
     if let Some(branch) = &m.branch {
         let text = format!("⎇ {branch}");
@@ -819,6 +829,7 @@ mod tests {
             prior: Tokens::default(),
             last_speed: None,
             savings: None,
+            compactions: 0,
         };
         let lines = facts.lines(&ui);
         assert_eq!(lines.len(), 3, "context, spend, speed: {lines:?}");
@@ -871,6 +882,7 @@ mod tests {
             memory: None,
             local: false,
             savings: None,
+            compactions: 0,
         }
     }
 
@@ -927,6 +939,7 @@ mod tests {
             prior: Tokens::default(),
             last_speed: Some(reading(446, true)),
             savings: None,
+            compactions: 0,
         };
         let idle = facts.lines(&ui);
         assert!(
@@ -955,6 +968,20 @@ mod tests {
         assert!(lines[0].contains("🧭 context"), "context first: {lines:?}");
         assert!(lines[1].contains("tokens used"), "spend second: {lines:?}");
         assert_eq!(lines[2], format!("  {speed}"), "speed third: {lines:?}");
+    }
+
+    #[test]
+    fn compactions_sit_beside_the_context_fill_and_give_way_first() {
+        let ui = plain_ui();
+        let mut m = meters(50_000, "m");
+        assert!(!meter_lines(&ui, &m, None)[0].contains("compacted"));
+        m.compactions = 2;
+        let wide = meter_lines(&ui, &m, None);
+        assert!(wide[0].contains("(25%) · compacted 2× · m"), "{wide:?}");
+        let full = crate::width::str_width(&wide[0]);
+        let narrow = meter_lines(&ui, &m, Some(full - 1));
+        assert!(!narrow[0].contains("compacted"), "{narrow:?}");
+        assert!(narrow[0].contains("cautious"), "{narrow:?}");
     }
 
     #[test]
@@ -1086,6 +1113,7 @@ mod tests {
             prior: Tokens::default(),
             last_speed: None,
             savings: None,
+            compactions: 0,
         };
 
         // Before the first call lands in the ledger, the root's own counters

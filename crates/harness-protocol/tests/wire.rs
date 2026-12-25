@@ -420,6 +420,7 @@ fn remaining_variants_round_trip() {
         ProtocolEvent::Compacted {
             session: "s1".into(),
             detail: "trimmed 12 messages".into(),
+            total: 2,
         },
         ProtocolEvent::Retry {
             session: "s1".into(),
@@ -618,6 +619,7 @@ fn legacy_channel_names() {
             ProtocolEvent::Compacted {
                 session: "s".into(),
                 detail: "d".into(),
+                total: 1,
             },
             "agent://compacted",
         ),

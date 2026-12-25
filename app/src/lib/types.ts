@@ -623,10 +623,11 @@ export interface ThroughputEvent {
 }
 
 /** `agent://compacted` payload — the transcript was trimmed to fit the context
- *  window, with a short note to show in the thread. */
+ *  window. `total` counts the run's compactions so far, for the token meter. */
 export interface CompactedEvent {
   session: string;
   detail: string;
+  total: number;
 }
 
 /** `agent://notice` payload — a one-line notice about something the agent did

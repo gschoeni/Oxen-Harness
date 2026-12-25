@@ -127,6 +127,7 @@ impl Live {
                 | Cue::Usage { .. }
                 | Cue::Throughput(_)
                 | Cue::Compression { .. }
+                | Cue::Compacted { .. }
                 | Cue::ToolProgress { .. }
         ) {
             self.flush_thinking();
@@ -191,6 +192,10 @@ impl Live {
             // between tool output and the spinner.
             Cue::Compression { savings, .. } => {
                 self.update_savings(savings);
+                self.request_paint();
+            }
+            Cue::Compacted { total } => {
+                self.update_compactions(total);
                 self.request_paint();
             }
             Cue::ToolProgress { call_id, chunk } => self.on_tool_progress(&call_id, &chunk),

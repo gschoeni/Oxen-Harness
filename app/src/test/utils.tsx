@@ -33,6 +33,7 @@ export function resetAll() {
     downloadsRev: 0,
     speed: {},
     compression: {},
+    compactions: {},
     runStatus: {},
     fleets: {},
     agentView: {},

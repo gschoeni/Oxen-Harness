@@ -68,6 +68,11 @@ pub(crate) enum Cue {
     /// A generation-speed reading: live shows it on the meter; classic
     /// ignores it.
     Throughput(harness_agent::Throughput),
+    /// The context was compacted (`total` times so far): live counts it on
+    /// the context meter; classic reads it off the agent for the trailer.
+    Compacted {
+        total: usize,
+    },
     /// Compression savings: live carries `savings` on the spend meter,
     /// classic scrolls `scroll_line` into the transcript.
     Compression {
@@ -157,8 +162,6 @@ pub(crate) fn cue_for(ui: &Ui, event: &AgentEvent) -> Cue {
             completion_tokens_used: *completion_tokens_used,
         },
         AgentEvent::Throughput(reading) => Cue::Throughput(reading.clone()),
-        // The context filled and was compacted to keep the session going;
-        // surface a quiet notice so the trimming isn't invisible.
         // Another round is starting because of a corrective: say why, and
         // close the reply that was streaming so the next one starts clean.
         AgentEvent::Nudged { reason } => Cue::Block {
@@ -241,14 +244,8 @@ pub(crate) fn cue_for(ui: &Ui, event: &AgentEvent) -> Cue {
                 then: NextSpinner::Thinking,
             }
         }
-        AgentEvent::Compacted { detail } => Cue::Block {
-            lines: vec![format!(
-                "  {} {}",
-                ui.brown("⊙"),
-                ui.dim(&format!("compacted context — {detail}")),
-            )],
-            then: NextSpinner::Thinking,
-        },
+        // Housekeeping, not conversation: the context meter carries the count.
+        AgentEvent::Compacted { total, .. } => Cue::Compacted { total: *total },
         AgentEvent::Compression {
             mode,
             saved_tokens,
@@ -419,6 +416,18 @@ mod tests {
 
     fn ui() -> Ui {
         Ui::plain()
+    }
+
+    #[test]
+    fn compaction_prints_nothing_and_carries_the_count_for_the_meter() {
+        let event = AgentEvent::Compacted {
+            detail: "pruned ~900 chars".into(),
+            total: 2,
+        };
+        assert!(matches!(
+            cue_for(&ui(), &event),
+            Cue::Compacted { total: 2 }
+        ));
     }
 
     #[test]

@@ -455,6 +455,7 @@ impl Agent {
                             "the provider refused a ~{prompt_tokens}-token prompt as over its \
                              context window; compacting and retrying"
                         ),
+                        total: self.compactions(),
                     });
                     self.compact_to_fit(target, super::compaction::Pressure::Hard, &mut on_event)
                         .await?;

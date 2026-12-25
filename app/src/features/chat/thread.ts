@@ -82,7 +82,7 @@ export type Item =
        *  whole reply — wins when the bubble settles. */
       partial?: boolean;
     }
-  // A quiet system line (a compaction, a refused command). A model-call
+  // A quiet system line (a refused command). A model-call
   // failure carries its structured `error` so the line can open a detail view.
   | { id: string; kind: "notice"; text: string; error?: ModelErrorDetail; memories?: string[] }
   // An inline API-key entry card, shown in place of a reply when a turn failed
@@ -414,7 +414,7 @@ export function lastUserText(messages: ChatMessage[]): string {
   return "";
 }
 
-/** Add a centered notice line (e.g. a context-compaction note). Inserts it
+/** Add a centered notice line (e.g. a refused command). Inserts it
  *  before a trailing empty in-flight assistant bubble so the continued reply
  *  still streams below it. */
 export function appendNotice(prev: Item[], text: string, error?: ModelErrorDetail, memories?: string[]): Item[] {

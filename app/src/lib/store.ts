@@ -417,6 +417,7 @@ function sweepCached(s: AppState, threads: Record<string, Item[]>): Partial<AppS
     treeUsage: keep(s.treeUsage),
     speed: keep(s.speed),
     compression: keep(s.compression),
+    compactions: keep(s.compactions),
     snippets: keep(s.snippets),
     previewErrors: keep(s.previewErrors),
   };
@@ -566,6 +567,8 @@ interface AppState {
    *  session's cumulative tokens saved (or, in audit mode, would-be saved),
    *  updated per model call from `agent://compression`. Absent = no savings. */
   compression: Record<string, { mode: CompressionMode; tokensSaved: number }>;
+  /** How many times each session's context has been compacted this run. */
+  compactions: Record<string, number>;
   /** Per-session run state driving the sidebar indicator (absent = idle/read). */
   runStatus: Record<string, RunStatus>;
   /** A running code review's live progress per session (absent = none running):
@@ -908,7 +911,7 @@ interface AppState {
   ingestUsage: (e: UsageEvent) => void;
   /** Fold a generation-speed reading into the session's readout. */
   ingestThroughput: (e: ThroughputEvent) => void;
-  /** Add a notice to a session's thread when its context was compacted. */
+  /** Update a session's compaction count for the token meter. */
   ingestCompacted: (e: CompactedEvent) => void;
   /** A one-line notice about something the agent did on its own (a
    *  background task's output delivered to the model). */
@@ -1533,6 +1536,7 @@ export const useStore = create<AppState>((rawSet, get) => {
     treeUsage: {},
     speed: {},
     compression: {},
+    compactions: {},
     runStatus: {},
     codeReview: {},
     fleets: {},
@@ -1747,6 +1751,7 @@ export const useStore = create<AppState>((rawSet, get) => {
           treeUsage: drop(s.treeUsage),
           speed: drop(s.speed),
           compression: drop(s.compression),
+          compactions: drop(s.compactions),
           // The backend stops the deleted chat's dev server and closes its
           // webview; drop the mirrored state so no stopped server lingers in
           // the sidebar chips or the Settings → Preview list.
@@ -2620,16 +2625,7 @@ export const useStore = create<AppState>((rawSet, get) => {
         return { threads: { ...s.threads, [session]: items } };
       }),
 
-    ingestCompacted: (e) =>
-      set((s) => {
-        if (s.threads[e.session] === undefined) return {};
-        return {
-          threads: {
-            ...s.threads,
-            [e.session]: appendNotice(s.threads[e.session], `Compacted context — ${e.detail}`),
-          },
-        };
-      }),
+    ingestCompacted: (e) => set((s) => ({ compactions: { ...s.compactions, [e.session]: e.total } })),
 
     ingestToolProgress: (e) =>
       set((s) => {

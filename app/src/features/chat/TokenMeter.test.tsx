@@ -77,6 +77,16 @@ describe("TokenMeter compression indicator", () => {
     expect(container.querySelector(".speed-meter")).toHaveTextContent("—tok/s");
   });
 
+  it("counts compactions on the meter, never as a line in the thread", () => {
+    session("off");
+    useStore.setState({ threads: { s1: [] } });
+    render(<TokenMeter />);
+    expect(screen.queryByText(/compacted/)).not.toBeInTheDocument();
+    act(() => useStore.getState().ingestCompacted({ session: "s1", detail: "pruned", total: 2 }));
+    expect(screen.getByText("compacted 2×")).toBeInTheDocument();
+    expect(useStore.getState().threads.s1).toEqual([]);
+  });
+
   it("shows nothing about compression when the session's mode is off", () => {
     session("off");
     render(<TokenMeter />);

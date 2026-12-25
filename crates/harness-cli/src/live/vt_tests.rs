@@ -1108,6 +1108,7 @@ fn the_task_readout_breathes_below_the_meters_through_streaming_and_changes() {
         prior: crate::spend::Tokens::default(),
         last_speed: None,
         savings: None,
+        compactions: 0,
     });
     live.render();
     let rows_of = |handle| rows_text(&screen(handle, 60, 16, ""));

@@ -97,8 +97,11 @@ pub enum AgentEvent {
     MemoryNotice { text: String, saved: bool },
     /// The transcript was compacted to fit the context window — older history
     /// was pruned and/or summarized so the session can continue instead of
-    /// hitting a hard limit. Carries a short human-readable note for the UI.
-    Compacted { detail: String },
+    /// hitting a hard limit. `detail` is a short human-readable note; `total`
+    /// is how many times this run's context has been compacted so far, for
+    /// a context meter. One pass may emit several events (a prune, then a
+    /// summary) that share a `total`.
+    Compacted { detail: String, total: usize },
     /// Stale tool output was compressed before this model call (`mode: "on"`),
     /// or measured without changing the request (`mode: "audit"`). Token
     /// figures use the same calibrated estimate as the usage meter.

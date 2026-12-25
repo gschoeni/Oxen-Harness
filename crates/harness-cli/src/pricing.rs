@@ -238,6 +238,7 @@ mod tests {
             prior: crate::spend::Tokens::default(),
             last_speed: None,
             savings: None,
+            compactions: 0,
         };
         let lines = facts.lines(&ui);
         assert_eq!(lines.len(), 3, "{lines:?}");
