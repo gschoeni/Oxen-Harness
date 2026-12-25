@@ -2276,6 +2276,26 @@ back refuses one request at every step.
 **Training data:** the fine-tuning export includes this thinking, under the
 same `reasoning` field as the thinking of imported chats.
 
+## The CLI conversation has its own screen — 2026-12-25
+
+The conversation is drawn from the history store on the alternate screen, so it
+can scroll, fold and search while a turn runs. `--inline` keeps the old view,
+and Windows always uses it, because output capture and signals are Unix-only.
+
+What the terminal's scrollback used to give is kept in these ways:
+
+- A selection is made on a frozen copy of the document, not on the window, so
+  it can be longer than the window and new text can't move it.
+- **Ctrl+T** prints the conversation into the real scrollback instead of
+  imitating the terminal's own find. Each message is printed once per level of
+  detail, there and on exit, so the scrollback doesn't fill with copies.
+- Pictures are rows that carry a mark, and the painter draws only the slices in
+  view. Scrolling and folding need no picture code.
+- A process killed outright can't print. A second, idle process holds a pipe
+  and prints the conversation from the store if the pipe closes without a word.
+
+Compaction adds no line to the conversation. The meter's count covers it.
+
 ## The pinned CLI meter holds only what a glance needs (2026-12-25)
 
 **Decision:** two lines. The first is the context fill, the compaction count

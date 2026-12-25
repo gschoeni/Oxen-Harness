@@ -13,11 +13,8 @@ use anyhow::Result;
 
 use super::advance::Advance;
 use super::sink::Sink;
-use crossterm::event::{
-    self, Event, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
-    PushKeyboardEnhancementFlags,
-};
-use crossterm::{execute, terminal};
+use crossterm::event::{self, Event};
+use crossterm::terminal;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 
 /// Owns the terminal for the lifetime of a live session: raw mode, a hidden
@@ -36,8 +33,6 @@ pub(super) struct LiveTerminal {
     /// isn't a TTY, or under `NO_COLOR` / `TERM=dumb`. Teardown restores the
     /// bare workspace title only when we were allowed to set one.
     decorates: bool,
-    /// Whether we pushed keyboard-enhancement flags (so teardown pops them).
-    kbd_enhanced: bool,
     /// Set by [`LiveTerminal::restore`] so Drop doesn't tear down twice.
     restored: bool,
 }
@@ -58,6 +53,27 @@ fn keyboard_enhancement_supported() -> bool {
     })
 }
 
+/// Whether the terminal takes the flags, and whether it has them now. Each of
+/// its two screens keeps its own, so they come off before leaving either.
+static KEYS_TAKEN: AtomicBool = AtomicBool::new(false);
+static KEYS_PUSHED: AtomicBool = AtomicBool::new(false);
+
+/// Ask for modified keys to be told apart. Returns what to write.
+pub(super) fn push_keys() -> &'static str {
+    if KEYS_TAKEN.load(Ordering::Relaxed) && !KEYS_PUSHED.swap(true, Ordering::Relaxed) {
+        "\x1b[>1u"
+    } else {
+        ""
+    }
+}
+
+pub(super) fn pop_keys() -> &'static str {
+    match KEYS_PUSHED.swap(false, Ordering::Relaxed) {
+        true => "\x1b[<1u",
+        false => "",
+    }
+}
+
 impl LiveTerminal {
     pub(super) fn new(decorates: bool) -> Result<Self> {
         crate::screen::take_back();
@@ -66,13 +82,8 @@ impl LiveTerminal {
         // Ask the terminal to disambiguate modified keys (the kitty keyboard
         // protocol) so Shift+Enter is reported distinctly from Enter. Harmless
         // and skipped where unsupported — Alt+Enter / Ctrl-J still add a newline.
-        let kbd_enhanced = keyboard_enhancement_supported();
-        if kbd_enhanced {
-            let _ = execute!(
-                io::stdout(),
-                PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
-            );
-        }
+        KEYS_TAKEN.store(keyboard_enhancement_supported(), Ordering::Relaxed);
+        let stepped_out = crate::screen::current().is_some_and(|s| s.borrow().stepped_out());
         let mut out = io::stdout();
         // Hide the cursor and enable bracketed paste (so a drag-dropped path
         // arrives as one atomic `Event::Paste` instead of a fragile burst of
@@ -83,13 +94,15 @@ impl LiveTerminal {
         // only as far as it must (see `paint::region_transition`). Parking the
         // cursor at the bottom here used to open a void of blank rows between
         // the conversation and the pinned area after every turn.
+        if !stepped_out {
+            let _ = write!(out, "{}", push_keys());
+        }
         let _ = write!(out, "\x1b[?25l\x1b[?2004h");
         let _ = out.flush();
         Ok(Self {
             cols,
             rows,
             decorates,
-            kbd_enhanced,
             restored: false,
         })
     }
@@ -103,9 +116,7 @@ impl LiveTerminal {
     /// conversation left off).
     pub(super) fn restore(mut self, region_bottom: u16) {
         self.restored = true;
-        if self.kbd_enhanced {
-            let _ = execute!(io::stdout(), PopKeyboardEnhancementFlags);
-        }
+        let _ = write!(io::stdout(), "{}", pop_keys());
         if crate::screen::current().is_some() {
             // The frame stays up, since the next one usually replaces it before
             // anything else is printed.
@@ -133,9 +144,7 @@ impl Drop for LiveTerminal {
         if self.restored {
             return;
         }
-        if self.kbd_enhanced {
-            let _ = execute!(io::stdout(), PopKeyboardEnhancementFlags);
-        }
+        let _ = write!(io::stdout(), "{}", pop_keys());
         let mut out = io::stdout();
         let _ = write!(
             out,

@@ -213,6 +213,11 @@ enum TopCommand {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    // Before anything that belongs to a run, like reaping its servers.
+    if std::env::args().nth(1).as_deref() == Some(screen::guard::ARG) {
+        return screen::guard::wait();
+    }
+
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()

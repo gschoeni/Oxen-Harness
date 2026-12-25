@@ -1132,6 +1132,9 @@ impl Live {
         if self.suspension.is_some() {
             return;
         }
+        if self.stepped_out() {
+            self.step_back();
+        }
         self.finish(); // stop the spinner, flush any open Markdown
                        // The turn has stopped to ask something: say so in the title and ring
                        // once, so an unattended session gets noticed instead of stalling.
@@ -1142,6 +1145,8 @@ impl Live {
             // The picker belongs right under the newest message.
             screen.borrow_mut().show_end();
             self.render();
+            let clear = screen.borrow_mut().pictures.clear();
+            let _ = write!(self.out, "{clear}");
             screen.borrow_mut().lend_to_picker(self.cols as usize)
         });
         self.suspension = Some(ScreenSuspension::begin(

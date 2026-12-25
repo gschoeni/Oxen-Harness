@@ -4,44 +4,39 @@
 
 use std::io::{self, BufRead, BufReader};
 use std::os::fd::OwnedFd;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{mpsc, OnceLock};
 
 /// The terminal's own stderr. A panic has to be able to find it from anywhere.
-static TERMINAL: Mutex<Option<OwnedFd>> = Mutex::new(None);
+static TERMINAL: OnceLock<OwnedFd> = OnceLock::new();
 
-#[derive(Clone)]
-pub(super) struct Logs(Arc<Mutex<Vec<String>>>);
+pub(super) struct Logs(mpsc::Receiver<String>);
 
 impl Logs {
     pub(super) fn begin() -> io::Result<Self> {
         let (from, to) = rustix::pipe::pipe()?;
         let terminal = rustix::io::fcntl_dupfd_cloexec(rustix::stdio::stderr(), 3)?;
-        let logs = Self(Arc::default());
-        let lines = logs.0.clone();
+        let (lines, logs) = mpsc::channel();
         std::thread::spawn(move || {
             for line in BufReader::new(std::fs::File::from(from)).split(b'\n') {
                 let Ok(line) = line else { break };
                 let line = String::from_utf8_lossy(&line).into_owned();
-                let mut lines = lines.lock().unwrap_or_else(PoisonError::into_inner);
-                lines.push(line);
+                if lines.send(line).is_err() {
+                    break;
+                }
             }
         });
         rustix::stdio::dup2_stderr(&to)?;
-        *TERMINAL.lock().unwrap_or_else(PoisonError::into_inner) = Some(terminal);
-        Ok(logs)
+        TERMINAL.get_or_init(|| terminal);
+        Ok(Self(logs))
     }
 
     pub(super) fn take(&self) -> Vec<String> {
-        std::mem::take(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner))
+        self.0.try_iter().collect()
     }
 }
 
 pub(super) fn end() {
-    let terminal = TERMINAL
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .take();
-    if let Some(terminal) = terminal {
-        let _ = rustix::stdio::dup2_stderr(&terminal);
+    if let Some(terminal) = TERMINAL.get() {
+        let _ = rustix::stdio::dup2_stderr(terminal);
     }
 }

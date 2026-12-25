@@ -152,35 +152,53 @@ pub(crate) fn place_bytes(
     if protocol == Protocol::None {
         return None;
     }
-    let decoded = image::ImageReader::new(std::io::Cursor::new(bytes))
-        .with_guessed_format()
-        .ok()?
-        .decode()
-        .ok()?;
-    let (cols, rows) = fit_cells(decoded.width(), decoded.height(), max_cols, max_rows);
-    let thumb = if decoded.width().max(decoded.height()) > THUMB_EDGE {
-        decoded.resize(
-            THUMB_EDGE,
-            THUMB_EDGE,
-            image::imageops::FilterType::Triangle,
-        )
-    } else {
-        decoded
-    };
-    let mut png = std::io::Cursor::new(Vec::new());
-    thumb.write_to(&mut png, image::ImageFormat::Png).ok()?;
+    let thumb = thumbnail(bytes)?;
+    let (cols, rows) = fit_cells(thumb.width(), thumb.height(), max_cols, max_rows);
+    let png = png(&thumb)?;
     let sequence = match protocol {
-        Protocol::Kitty => kitty_sequence(png.get_ref(), cols, rows),
-        Protocol::Iterm2 => iterm2_sequence(png.get_ref(), cols, rows),
+        Protocol::Kitty => kitty_sequence(&png, cols, rows),
+        Protocol::Iterm2 => iterm2_sequence(&png, cols, rows),
         Protocol::None => return None,
     };
     Some(Placed { sequence, rows })
 }
 
+/// The picture at the size it is sent to a terminal.
+pub(crate) fn thumbnail(bytes: &[u8]) -> Option<image::DynamicImage> {
+    let decoded = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?
+        .decode()
+        .ok()?;
+    if decoded.width().max(decoded.height()) <= THUMB_EDGE {
+        return Some(decoded);
+    }
+    let filter = image::imageops::FilterType::Triangle;
+    Some(decoded.resize(THUMB_EDGE, THUMB_EDGE, filter))
+}
+
+pub(crate) fn png(image: &image::DynamicImage) -> Option<Vec<u8>> {
+    let mut png = std::io::Cursor::new(Vec::new());
+    image.write_to(&mut png, image::ImageFormat::Png).ok()?;
+    Some(png.into_inner())
+}
+
+/// Takes every picture off the window. The terminal keeps what it was sent.
+pub(crate) const KITTY_REMOVE_ALL: &str = "\x1b_Ga=d,d=a,q=2\x1b\\";
+
 /// Kitty graphics: transmit-and-place a PNG scaled into `cols`×`rows` cells,
 /// leaving the cursor where it was (`C=1`) so the caller controls the flow.
 /// Payloads go in 4 KiB chunks, `m=1` on every chunk but the last.
 pub(crate) fn kitty_sequence(png: &[u8], cols: usize, rows: usize) -> String {
+    kitty_chunks(png, &format!("a=T,f=100,t=d,q=2,C=1,c={cols},r={rows}"))
+}
+
+/// Send a PNG without showing it, to be placed by its `id`.
+pub(crate) fn kitty_transmit(id: u32, png: &[u8]) -> String {
+    kitty_chunks(png, &format!("a=t,f=100,t=d,q=2,i={id}"))
+}
+
+fn kitty_chunks(png: &[u8], keys: &str) -> String {
     let data = base64::engine::general_purpose::STANDARD.encode(png);
     let chunks: Vec<&str> = data
         .as_bytes()
@@ -191,9 +209,7 @@ pub(crate) fn kitty_sequence(png: &[u8], cols: usize, rows: usize) -> String {
     for (i, chunk) in chunks.iter().enumerate() {
         let more = if i + 1 < chunks.len() { 1 } else { 0 };
         if i == 0 {
-            out.push_str(&format!(
-                "\x1b_Ga=T,f=100,t=d,q=2,C=1,c={cols},r={rows},m={more};{chunk}\x1b\\"
-            ));
+            out.push_str(&format!("\x1b_G{keys},m={more};{chunk}\x1b\\"));
         } else {
             out.push_str(&format!("\x1b_Gm={more};{chunk}\x1b\\"));
         }
@@ -203,9 +219,19 @@ pub(crate) fn kitty_sequence(png: &[u8], cols: usize, rows: usize) -> String {
 
 /// iTerm2 inline image: one OSC 1337 carrying the whole file, sized in cells.
 pub(crate) fn iterm2_sequence(bytes: &[u8], cols: usize, rows: usize) -> String {
+    iterm2_file(bytes, cols, rows, true)
+}
+
+/// Fills the cells exactly, so that slices of one picture line up.
+pub(crate) fn iterm2_stretched(bytes: &[u8], cols: usize, rows: usize) -> String {
+    iterm2_file(bytes, cols, rows, false)
+}
+
+fn iterm2_file(bytes: &[u8], cols: usize, rows: usize, keep_aspect: bool) -> String {
+    let keep_aspect = u8::from(keep_aspect);
     let data = base64::engine::general_purpose::STANDARD.encode(bytes);
     format!(
-        "\x1b]1337;File=inline=1;size={};width={cols};height={rows};preserveAspectRatio=1;doNotMoveCursor=1:{data}\x07",
+        "\x1b]1337;File=inline=1;size={};width={cols};height={rows};preserveAspectRatio={keep_aspect};doNotMoveCursor=1:{data}\x07",
         bytes.len()
     )
 }

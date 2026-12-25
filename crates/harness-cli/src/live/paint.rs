@@ -251,7 +251,7 @@ impl Live {
     }
 
     fn paint(&mut self, force_region: bool) {
-        if self.suspended() {
+        if self.suspended() || self.stepped_out() {
             return;
         }
         let plan = self.pinned_plan();

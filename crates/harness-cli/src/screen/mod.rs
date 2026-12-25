@@ -9,14 +9,17 @@ pub(crate) mod behind;
 #[cfg(unix)]
 mod capture;
 pub(crate) mod doc;
+pub(crate) mod guard;
 pub(crate) mod help;
 #[cfg(unix)]
 mod logs;
+pub(crate) mod pictures;
 mod writing;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::Write;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -26,15 +29,22 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent,
 use harness_store::{ChildSession, HistoryStore};
 
 use crate::theme::Ui;
-use doc::{AgentLink, Detail, Doc, ItemId, News, Row};
+use doc::{AgentLink, Detail, Doc, ItemId, News, Row, Still};
 pub(crate) use writing::Writing;
 
 /// Alternate screen, with clicks, drags, and the wheel reported to us.
 const ENTER: &str = "\x1b[?1049h\x1b[?1002h\x1b[?1006h";
 const LEAVE: &str = "\x1b[?1006l\x1b[?1002l\x1b[?1049l";
+const RESTORE: &str = "\x1b[r\x1b[?2004l\x1b[?25h";
 pub(crate) const MOUSE_OFF: &str = "\x1b[?1006l\x1b[?1002l";
 
 const WHEEL_ROWS: isize = 3;
+
+/// How far a drag held at the window's edge scrolls at a time.
+const DRAG_ROWS: isize = 2;
+
+/// Two clicks on one cell closer together than this are a double click.
+const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 
 /// How often to look for news from agents, whose messages are stored without
 /// any event reaching this conversation.
@@ -69,6 +79,7 @@ impl Session {
         leave_before_panicking();
         #[cfg(unix)]
         leave_when_killed();
+        guard::begin();
         let mut out = std::io::stdout();
         let _ = write!(out, "{ENTER}\x1b[2J\x1b[H");
         let _ = out.flush();
@@ -86,18 +97,31 @@ impl Drop for Session {
         #[cfg(unix)]
         logs::end();
         let mut out = std::io::stdout();
-        let _ = write!(out, "{LEAVE}");
+        let _ = write!(out, "{}", leave());
         let mut screen = screen.borrow_mut();
         for row in screen.parting_rows() {
             let _ = writeln!(out, "{row}");
         }
         let _ = out.flush();
+        guard::end();
     }
 }
 
 /// The terminal itself, whatever stdout is at the moment.
 #[cfg(unix)]
 static TERMINAL: std::sync::OnceLock<std::fs::File> = std::sync::OnceLock::new();
+
+/// Whether the terminal shows its own scrollback for now (see
+/// [`Screen::step_out`]). Asked by whoever ends the program, from any thread.
+static STEPPED_OUT: AtomicBool = AtomicBool::new(false);
+
+/// Leaving twice would move the cursor back over what was printed since.
+fn leave() -> &'static str {
+    match STEPPED_OUT.load(Ordering::Relaxed) {
+        true => "",
+        false => LEAVE,
+    }
+}
 
 static INTERRUPTS_TAKEN: AtomicBool = AtomicBool::new(false);
 
@@ -144,13 +168,13 @@ fn leave_when_killed() {
                 }
             }
             give_up_terminal();
+            guard::print_now();
             std::process::exit(code);
         });
     }
 }
 
 fn give_up_terminal() {
-    const RESTORE: &str = "\x1b[r\x1b[?2004l\x1b[?25h";
     #[cfg(unix)]
     {
         logs::end();
@@ -158,15 +182,17 @@ fn give_up_terminal() {
         // terminal through a thread that stops with the process. Only the
         // terminal itself is sure to get this.
         if let Some(mut terminal) = TERMINAL.get() {
-            let _ = write!(terminal, "{LEAVE}{RESTORE}");
+            let _ = write!(terminal, "{}{RESTORE}", leave());
             let _ = crossterm::terminal::disable_raw_mode();
+            guard::left();
             return;
         }
     }
     let mut out = std::io::stdout();
-    let _ = write!(out, "{LEAVE}{RESTORE}");
+    let _ = write!(out, "{}{RESTORE}", leave());
     let _ = out.flush();
     let _ = crossterm::terminal::disable_raw_mode();
+    guard::left();
 }
 
 /// A panic's message would otherwise be printed on the alternate screen and
@@ -190,8 +216,13 @@ pub(crate) fn hand_over(make_room: String) {
     let (cols, rows) = crossterm::terminal::size().unwrap_or((80, 24));
     #[cfg(unix)]
     {
-        let make_room = format!("{MOUSE_OFF}{make_room}");
-        screen.borrow_mut().printing = capture::Capture::begin(cols, rows, make_room).ok();
+        let mut screen = screen.borrow_mut();
+        // The rows to clear are on the harness's own screen.
+        let make_room = match screen.stepped_out {
+            true => String::new(),
+            false => format!("{}{MOUSE_OFF}{make_room}", screen.pictures.clear()),
+        };
+        screen.printing = capture::Capture::begin(cols, rows, make_room).ok();
     }
     #[cfg(not(unix))]
     let _ = (screen, cols, rows, make_room);
@@ -215,18 +246,26 @@ pub(crate) fn take_back() {
 }
 
 fn enter() {
+    if let Some(screen) = current() {
+        let mut screen = screen.borrow_mut();
+        if screen.stepped_out {
+            return;
+        }
+        screen.pictures.forget();
+    }
     let mut out = std::io::stdout();
     let _ = write!(out, "{ENTER}");
     let _ = out.flush();
 }
 
 pub(crate) fn lend<T>(run: impl FnOnce() -> T) -> T {
-    if current().is_none() {
+    let Some(screen) = current() else {
         return run();
-    }
+    };
     take_back();
     let mut out = std::io::stdout();
-    let _ = write!(out, "{MOUSE_OFF}\x1b[?25h");
+    let pictures = screen.borrow_mut().pictures.clear();
+    let _ = write!(out, "{pictures}{MOUSE_OFF}\x1b[?25h");
     let _ = out.flush();
     let result = run();
     enter();
@@ -244,9 +283,9 @@ struct View {
 }
 
 impl View {
-    fn new(ui: Ui, detail: Detail, session: &str, title: Option<String>) -> Self {
+    fn new(ui: Ui, detail: Detail, session: &str, title: Option<String>, root: PathBuf) -> Self {
         Self {
-            doc: Doc::new(ui, detail),
+            doc: Doc::new(ui, detail, root),
             session: session.to_string(),
             title,
             is_help: false,
@@ -265,9 +304,6 @@ impl View {
         let any = !news.is_empty();
         for message in news {
             self.doc.append(message);
-        }
-        if let Ok(Some(through)) = store.compacted_through(&self.session) {
-            self.doc.mark_compacted(through);
         }
         any
     }
@@ -352,26 +388,110 @@ pub(crate) enum Outcome {
     Copied(String),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// Where the attachments of a session are, which its messages name by relative
+/// paths.
+fn workspace_of(store: &HistoryStore, session: &str) -> PathBuf {
+    match store.session_meta(session) {
+        Ok(meta) => meta.workspace.into(),
+        Err(e) => {
+            tracing::warn!("pictures in this conversation can't be found: {e}");
+            PathBuf::new()
+        }
+    }
+}
+
 struct Selection {
-    /// As (row, column) in the window.
+    /// What it was made on, which stays in the window for as long as it does.
+    still: Still,
+    /// The row of `still` the window starts at.
+    top: usize,
+    /// As (row, column), with rows counted in `still`.
     from: (usize, usize),
     to: (usize, usize),
+    /// In the window, where the pointer was last.
+    pointer: (usize, usize),
+    /// The button is still down.
+    pressed: bool,
+    /// It covers something. A click alone doesn't.
+    covers: bool,
+    scrolled: bool,
 }
 
 impl Selection {
+    /// The columns covered in a row of `still`.
     fn columns(&self, row: usize) -> Option<(usize, usize)> {
-        let (start, end) = if self.from <= self.to {
-            (self.from, self.to)
-        } else {
-            (self.to, self.from)
-        };
+        let (start, end) = self.ends();
         (start.0..=end.0).contains(&row).then(|| {
             let left = if row == start.0 { start.1 } else { 0 };
             let right = if row == end.0 { end.1 + 1 } else { usize::MAX };
             (left, right)
         })
     }
+
+    fn ends(&self) -> ((usize, usize), (usize, usize)) {
+        (self.from.min(self.to), self.from.max(self.to))
+    }
+
+    /// Which way a drag held here scrolls. The pointer can't go above the top
+    /// row, so being on it has to do, except for a drag that began there.
+    fn pull(&self, height: usize) -> isize {
+        if !self.pressed {
+            0
+        } else if self.pointer.0 >= height {
+            DRAG_ROWS
+        } else if self.pointer.0 == 0 && self.from.0 > self.top {
+            -DRAG_ROWS
+        } else {
+            0
+        }
+    }
+
+    fn scroll_by(&mut self, rows: isize, height: usize) {
+        let furthest = self.still.height().saturating_sub(height);
+        let top = self.top.saturating_add_signed(rows).min(furthest);
+        self.scrolled |= top != self.top;
+        self.top = top;
+        self.reach(height);
+    }
+
+    /// Extend it to the pointer.
+    fn reach(&mut self, height: usize) {
+        let row = self.pointer.0.min(height.saturating_sub(1));
+        self.to = (self.top + row, self.pointer.1);
+        self.covers |= self.to != self.from;
+    }
+
+    /// Cover the word, or for a third click the row, that was clicked.
+    fn widen(&mut self, clicks: u8) {
+        let (row, column) = self.from;
+        let Some(line) = self.still.rows(row..row + 1).pop() else {
+            return;
+        };
+        let Some((left, right)) = word_at(&doc::plain(&line.text), column, clicks > 2) else {
+            return;
+        };
+        (self.from, self.to) = ((row, left), (row, right));
+        self.covers = true;
+    }
+}
+
+/// The first and last column of the word at a column, or of the whole line.
+fn word_at(line: &str, column: usize, whole: bool) -> Option<(usize, usize)> {
+    let mut at = 0;
+    let mut word: Option<(usize, usize)> = None;
+    for c in line.trim_end().chars() {
+        let end = at + unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
+        if c.is_whitespace() && !(whole && word.is_some()) {
+            if word.is_some_and(|(_, right)| right >= column) {
+                break;
+            }
+            word = None;
+        } else if end > at {
+            word = Some((word.map_or(at, |(left, _)| left), end - 1));
+        }
+        at = end;
+    }
+    word.filter(|(left, right)| whole || (*left..=*right).contains(&column))
 }
 
 pub(crate) struct Screen {
@@ -389,7 +509,11 @@ pub(crate) struct Screen {
     /// on it offers help.
     rule_at: std::cell::Cell<(usize, usize)>,
     selection: Option<Selection>,
-    dragged: bool,
+    /// When and where the last click was, and how many it made in a row.
+    clicked: Option<(Instant, (usize, usize), u8)>,
+    pub(crate) pictures: pictures::Pictures,
+    /// The terminal shows its own scrollback for now.
+    stepped_out: bool,
     clipboard: Clipboard,
     #[cfg(unix)]
     printing: Option<capture::Capture>,
@@ -399,7 +523,13 @@ pub(crate) struct Screen {
 
 impl Screen {
     pub(crate) fn new(ui: Ui, store: Arc<HistoryStore>, session: &str, opening: &str) -> Self {
-        let mut view = View::new(ui.clone(), Detail::default(), session, None);
+        let mut view = View::new(
+            ui.clone(),
+            Detail::default(),
+            session,
+            None,
+            workspace_of(&store, session),
+        );
         if !opening.trim().is_empty() {
             let lines = opening.trim_end().lines().map(str::to_string);
             view.doc.note(lines.collect());
@@ -415,7 +545,9 @@ impl Screen {
             below: 0,
             rule_at: std::cell::Cell::new((usize::MAX, 0)),
             selection: None,
-            dragged: false,
+            clicked: None,
+            pictures: pictures::Pictures::default(),
+            stepped_out: false,
             clipboard: Clipboard::default(),
             #[cfg(unix)]
             printing: None,
@@ -441,7 +573,13 @@ impl Screen {
             return;
         }
         let detail = self.views[0].doc.detail;
-        let mut view = View::new(self.ui.clone(), detail, session, None);
+        let mut view = View::new(
+            self.ui.clone(),
+            detail,
+            session,
+            None,
+            workspace_of(&self.store, session),
+        );
         view.doc.keep_notes_of(&self.views[0].doc);
         self.views = vec![view];
         self.selection = None;
@@ -463,7 +601,7 @@ impl Screen {
     pub(crate) fn lend_to_picker(&mut self, cols: usize) -> behind::Lent {
         let doc = &mut self.views[0].doc;
         doc.resize(cols, 1);
-        let mut rows = doc.all_rows();
+        let mut rows = pictures::as_text(doc.all_rows());
         rows.push(String::new());
         behind::lend(rows)
     }
@@ -499,18 +637,15 @@ impl Screen {
     /// output or the spinner.
     pub(crate) fn frame(&mut self, cols: usize, rows: usize, activity: Vec<String>) -> Vec<String> {
         let detail = self.views[0].doc.detail;
+        guard::follow(&self.views[0].session, detail);
         let mut live = Vec::new();
         if self.views.len() == 1 {
-            if let Some(asked) = &self.writing.asked {
-                live.push(String::new());
-                live.extend(self.views[0].doc.unsaved_prompt(asked));
-            }
             let thought = match detail {
                 Detail::Talk => 0,
                 Detail::Steps => THOUGHT_TAIL_ROWS,
                 Detail::All => usize::MAX,
             };
-            live.extend(self.writing.rows(&self.ui, cols, thought));
+            live = self.unstored_rows(cols, thought);
             live.extend(activity);
         }
         let browsing = self.focus != Focus::Composer;
@@ -525,24 +660,41 @@ impl Screen {
         }
         let (mut window, below) = self.doc().window();
         self.below = below;
-        if self.selection.is_some() {
-            // Holding the scroll position isn't enough. A reply's thought folds
-            // when the reply is stored, which moves the text under a highlight.
-            window = std::mem::take(&mut self.shown);
-            // Rows a shorter window has no room for may be what is highlighted.
-            window.resize(rows.max(window.len()), Row::default());
+        // Holding the scroll position isn't enough. A reply's thought folds when
+        // the reply is stored, which moves the text under a highlight.
+        match &self.selection {
+            Some(selection) if selection.covers => {
+                window = selection.still.rows(selection.top..selection.top + rows);
+                window.resize(rows, Row::default());
+            }
+            Some(_) => {
+                window = std::mem::take(&mut self.shown);
+                window.resize(rows, Row::default());
+            }
+            None => {}
         }
-        let mut drawn: Vec<String> = window.iter().take(rows).map(|r| r.text.clone()).collect();
+        let mut drawn: Vec<String> = window.iter().map(|r| r.text.clone()).collect();
         self.height = rows;
-        if let Some(selection) = self.selection.filter(|_| self.dragged) {
+        if let Some(selection) = self.selection.as_ref().filter(|s| s.covers) {
             for (n, row) in drawn.iter_mut().enumerate() {
-                if let Some((left, right)) = selection.columns(n) {
+                let covered = selection.columns(selection.top + n);
+                if let Some((left, right)) = covered.filter(|_| !pictures::is_part(row)) {
                     *row = highlight(row, left, right);
                 }
             }
         }
         self.shown = window;
         drawn
+    }
+
+    fn unstored_rows(&mut self, cols: usize, thought: usize) -> Vec<String> {
+        let mut rows = Vec::new();
+        if let Some(asked) = &self.writing.asked {
+            rows.push(String::new());
+            rows.extend(self.views[0].doc.unsaved_prompt(asked));
+        }
+        rows.extend(self.writing.rows(&self.ui, cols, thought));
+        rows
     }
 
     pub(crate) fn rule(&self, cols: usize, row: usize) -> String {
@@ -659,7 +811,39 @@ impl Screen {
         let (cols, _) = crossterm::terminal::size().unwrap_or((80, 24));
         self.views.truncate(1);
         self.views[0].doc.resize(cols as usize, 1);
-        self.views[0].doc.parting_rows()
+        pictures::for_scrollback(self.views[0].doc.unprinted_rows())
+    }
+
+    /// Put the conversation in the terminal's own scrollback, where its select,
+    /// copy, and find work on all of it. Returns what to write.
+    pub(crate) fn step_out(&mut self, cols: usize) -> String {
+        self.unselect();
+        self.stepped_out = true;
+        STEPPED_OUT.store(true, Ordering::Relaxed);
+        let mut rows = pictures::for_scrollback(self.doc().unprinted_rows());
+        if self.views.len() == 1 {
+            rows.extend(self.unstored_rows(cols, 0));
+        }
+        let mut out = format!("{}{LEAVE}\x1b[r\x1b[?25h", self.pictures.clear());
+        for row in rows {
+            out.push_str(&format!("\r{row}\x1b[0m\x1b[K\r\n"));
+        }
+        let hint = "any key goes back · the terminal's own select, copy and find work here";
+        let hint = crate::width::fit(hint, cols.saturating_sub(3));
+        out.push_str(&format!("\r\n  {}", self.ui.dim(&hint)));
+        out
+    }
+
+    /// Returns what to write. The hint goes, since the scrollback outlives it.
+    pub(crate) fn step_back(&mut self) -> String {
+        self.stepped_out = false;
+        STEPPED_OUT.store(false, Ordering::Relaxed);
+        self.pictures.forget();
+        format!("\r\x1b[2K{ENTER}\x1b[?25l")
+    }
+
+    pub(crate) fn stepped_out(&self) -> bool {
+        self.stepped_out
     }
 
     /// `typing` is whether the composer has anything in it, or any other use
@@ -676,9 +860,15 @@ impl Screen {
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
         // Copying clears the highlight, which frees the next Ctrl+C to
         // interrupt as usual.
-        let highlighted = self.selection.take().filter(|_| self.dragged);
-        if let Some(selection) = highlighted.filter(|_| ctrl && key.code == KeyCode::Char('c')) {
-            return Outcome::Copied(self.selected(selection));
+        let copied = match &self.selection {
+            Some(selection) if selection.covers && ctrl && key.code == KeyCode::Char('c') => {
+                Some(selected(selection))
+            }
+            _ => None,
+        };
+        self.end_selection();
+        if let Some(text) = copied {
+            return Outcome::Copied(text);
         }
         match key.code {
             KeyCode::PageUp => self.page(false),
@@ -853,7 +1043,8 @@ impl Screen {
             return;
         }
         let session = self.views[0].session.clone();
-        let mut view = View::new(self.ui.clone(), Detail::All, "", Some("help".into()));
+        let title = Some("help".into());
+        let mut view = View::new(self.ui.clone(), Detail::All, "", title, PathBuf::new());
         view.is_help = true;
         view.doc.note(help::lines(&self.ui, &session));
         view.doc.scroll_to_start();
@@ -869,7 +1060,7 @@ impl Screen {
     }
 
     pub(crate) fn uncover_draft(&mut self) {
-        self.selection = None;
+        self.end_selection();
         self.views.truncate(1);
         self.focus = Focus::Composer;
         self.doc().set_query("");
@@ -897,6 +1088,7 @@ impl Screen {
             detail,
             &agent.session,
             Some(format!("agent {}", agent.name)),
+            workspace_of(&self.store, &agent.session),
         );
         self.views.push(view);
         self.focus = Focus::Browse;
@@ -920,17 +1112,24 @@ impl Screen {
         let inside = at.0 < self.height;
         match mouse.kind {
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
-                self.selection = None;
                 let down = mouse.kind == MouseEventKind::ScrollDown;
                 let rows = if down { WHEEL_ROWS } else { -WHEEL_ROWS };
-                self.doc().scroll_by(rows);
+                let height = self.height;
+                match self.selection.as_mut().filter(|s| s.pressed) {
+                    Some(selection) => {
+                        selection.pointer = at;
+                        selection.scroll_by(rows, height);
+                    }
+                    None => {
+                        self.end_selection();
+                        self.doc().scroll_by(rows);
+                    }
+                }
             }
             MouseEventKind::Down(MouseButton::Left) => {
                 self.unselect();
-                self.dragged = false;
                 if inside {
-                    self.selection = Some(Selection { from: at, to: at });
-                    self.doc().hold();
+                    self.start_selection(at);
                 }
                 let (rule, help) = self.rule_at.get();
                 if at.0 == rule && at.1 >= help && !self.view().is_help {
@@ -940,18 +1139,19 @@ impl Screen {
                 }
             }
             MouseEventKind::Drag(MouseButton::Left) => {
-                let last = self.height.saturating_sub(1);
+                let height = self.height;
                 let Some(selection) = self.selection.as_mut() else {
                     return Outcome::Ignored;
                 };
-                selection.to = (at.0.min(last), at.1);
-                self.dragged |= selection.to != selection.from;
+                selection.pointer = at;
+                selection.scroll_by(selection.pull(height), height);
             }
             MouseEventKind::Up(MouseButton::Left) => {
-                if self.selection.is_none() {
+                let Some(selection) = self.selection.as_mut() else {
                     return Outcome::Ignored;
-                }
-                if !self.dragged {
+                };
+                selection.pressed = false;
+                if !selection.covers {
                     // Opening a step scrolls to it, and letting go of the window
                     // afterwards would move it away again.
                     self.unselect();
@@ -967,9 +1167,55 @@ impl Screen {
         self.clipboard.copy(text);
     }
 
+    fn start_selection(&mut self, at: (usize, usize)) {
+        let clicks = match self.clicked {
+            Some((when, place, clicks)) if place == at && when.elapsed() < DOUBLE_CLICK => {
+                clicks.saturating_add(1)
+            }
+            _ => 1,
+        };
+        self.clicked = Some((Instant::now(), at, clicks));
+        let (still, top) = self.doc().hold();
+        let place = (top + at.0, at.1);
+        let mut selection = Selection {
+            still,
+            top,
+            from: place,
+            to: place,
+            pointer: at,
+            pressed: true,
+            covers: false,
+            scrolled: false,
+        };
+        if clicks > 1 {
+            selection.widen(clicks);
+        }
+        self.selection = Some(selection);
+    }
+
+    /// Whether a drag is held where it keeps scrolling, with no event to say so.
+    pub(crate) fn drag_pulls(&self) -> bool {
+        let pull = self.selection.as_ref().map(|s| s.pull(self.height));
+        pull.is_some_and(|rows| rows != 0)
+    }
+
+    pub(crate) fn drag_on(&mut self) {
+        let height = self.height;
+        if let Some(selection) = &mut self.selection {
+            selection.scroll_by(selection.pull(height), height);
+        }
+    }
+
     pub(crate) fn unselect(&mut self) {
-        self.selection = None;
+        self.end_selection();
         self.let_go();
+    }
+
+    /// The window stays where the selection was scrolled to.
+    fn end_selection(&mut self) {
+        if let Some(selection) = self.selection.take().filter(|s| s.scrolled) {
+            self.doc().rest_at(&selection.still, selection.top);
+        }
     }
 
     fn let_go(&mut self) {
@@ -991,15 +1237,18 @@ impl Screen {
         self.doc().point_at(id);
         self.open(false);
     }
+}
 
-    fn selected(&self, selection: Selection) -> String {
-        let rows = self.shown.iter().enumerate().filter_map(|(n, row)| {
-            let (left, right) = selection.columns(n)?;
-            let text = doc::plain(&row.text);
-            Some(cells(&text, left, right).trim_end().to_string())
-        });
-        rows.collect::<Vec<_>>().join("\n")
-    }
+fn selected(selection: &Selection) -> String {
+    let (start, end) = selection.ends();
+    let rows = selection.still.rows(start.0..end.0 + 1);
+    let rows = rows.into_iter().enumerate().filter_map(|(n, row)| {
+        let (left, right) = selection.columns(start.0 + n)?;
+        let text = pictures::as_text(vec![row.text]).pop()?;
+        let text = cells(&doc::plain(&text), left, right);
+        Some(text.trim_end().to_string())
+    });
+    rows.collect::<Vec<_>>().join("\n")
 }
 
 fn without_last_word(text: &str) -> String {

@@ -1244,3 +1244,25 @@ fn a_retried_reply_starts_over_under_the_question() {
     assert_eq!(shown("a first guess"), 0, "{rows:?}");
     assert_eq!(shown("what is six times seven"), 1, "{rows:?}");
 }
+
+#[test]
+fn stepping_out_leaves_the_terminal_alone_until_a_key_comes_back() {
+    let store = std::sync::Arc::new(harness_store::HistoryStore::open_in_memory().unwrap());
+    let session = store.create_session(&Default::default()).unwrap();
+    let message = serde_json::json!({"role": "user", "content": "the only question"});
+    store.append_message(&session, &message).unwrap();
+    let (mut live, handle) = capture_live(80, 20);
+    let window = crate::screen::Screen::new(live.ui.clone(), store, &session, "");
+    live.use_screen(std::rc::Rc::new(std::cell::RefCell::new(window)));
+    live.composer.set_text("a draft");
+    live.render();
+    live.handle_key(crate::live::test_support::ctrl(KeyCode::Char('t')), 0);
+    let out = handle.bytes().len();
+    live.render_forcing_region();
+    live.tick_spinner();
+    assert_eq!(handle.bytes().len(), out, "nothing draws over it");
+    live.handle_key(key(KeyCode::Char('x')), 0);
+    let back = String::from_utf8_lossy(&handle.bytes()[out..]).into_owned();
+    assert!(back.contains("\x1b[?1049h") && back.contains("a draft"));
+    assert_eq!(live.composer.text(), "a draft", "the key only came back");
+}

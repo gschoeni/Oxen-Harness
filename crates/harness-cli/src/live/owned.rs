@@ -10,17 +10,20 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent,
 use harness_agent::AgentEvent;
 
 use crate::ansi::{SYNC_BEGIN, SYNC_END};
-use crate::screen::Outcome;
+use crate::screen::{pictures, Outcome};
 use crate::width::char_width;
 
 use super::composer::expand_pastes;
 use super::keys::Mode;
 use super::pinned::{PinnedPlan, SectionKind};
+use super::terminal::{pop_keys, push_keys};
 use super::{KeyAction, Live};
 
 /// Text arrives faster than it can be read. Drawing it this often is smooth
 /// to the eye and leaves the rest of the time to the turn.
 const FRAME: Duration = Duration::from_millis(33);
+
+const DRAG_TICK: Duration = Duration::from_millis(50);
 
 /// Its ends are places in the draft's text, which lets a copy give back what was
 /// typed without the wrapping or the prompt.
@@ -77,6 +80,7 @@ impl Live {
                     | AgentEvent::ToolEnd { .. }
                     | AgentEvent::ToolPending { .. }
                     | AgentEvent::Interjected { .. }
+                    | AgentEvent::ImageAttached { .. }
             )
     }
 
@@ -90,12 +94,49 @@ impl Live {
 
     pub(super) fn screen_tick_due(&self) -> Option<Instant> {
         let screen = self.screen.as_ref()?;
-        let due = screen.borrow().needs_ticks();
-        due.then(|| Instant::now() + Duration::from_millis(500))
+        let screen = screen.borrow();
+        let wait = if screen.drag_pulls() {
+            DRAG_TICK
+        } else if screen.needs_ticks() {
+            Duration::from_millis(500)
+        } else {
+            return None;
+        };
+        Some(Instant::now() + wait)
+    }
+
+    pub(super) fn drag_on(&mut self) {
+        if let Some(screen) = &self.screen {
+            screen.borrow_mut().drag_on();
+        }
     }
 
     pub(super) fn tick_screen(&mut self) -> bool {
+        self.drag_on();
         self.screen_tick_due().is_some() && self.sync_screen()
+    }
+
+    pub(super) fn stepped_out(&self) -> bool {
+        let screen = self.screen.as_ref();
+        screen.is_some_and(|s| s.borrow().stepped_out())
+    }
+
+    fn step_out(&mut self) {
+        let Some(screen) = self.screen.clone() else {
+            return;
+        };
+        let shown = screen.borrow_mut().step_out(self.cols as usize);
+        let _ = write!(self.out, "{}{shown}", pop_keys());
+        let _ = self.out.flush();
+    }
+
+    pub(super) fn step_back(&mut self) {
+        let Some(screen) = self.screen.clone() else {
+            return;
+        };
+        let entered = screen.borrow_mut().step_back();
+        let _ = write!(self.out, "{entered}{}", push_keys());
+        self.render_forcing_region();
     }
 
     /// Until the agent stores the prompt, this is all there is to show of it.
@@ -211,9 +252,17 @@ impl Live {
     /// `None` leaves the key to the composer.
     pub(super) fn screen_key(&mut self, key: KeyEvent) -> Option<KeyAction> {
         let screen = self.screen.clone()?;
+        if self.stepped_out() {
+            self.step_back();
+            return Some(KeyAction::Redraw);
+        }
         let span = self.draft_span();
         self.draft_selection = None;
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char('t') {
+            self.step_out();
+            return Some(KeyAction::None);
+        }
         if let Some(span) = span.filter(|_| ctrl && key.code == KeyCode::Char('c')) {
             let typed: String = self.composer.chars()[span].iter().collect();
             return self.settle(Outcome::Copied(expand_pastes(&typed)));
@@ -299,11 +348,15 @@ impl Live {
             self.drawn.clear();
             buf.push_str("\x1b[r\x1b[0m");
         }
+        let mut rewritten = everything;
         for (n, row) in frame.iter().enumerate() {
             if self.drawn.get(n) != Some(row) {
+                rewritten |= pictures::is_part(row);
+                let row = pictures::without_mark(row);
                 buf.push_str(&format!("\x1b[{};1H\x1b[0m{row}\x1b[0m\x1b[K", n + 1));
             }
         }
+        buf.push_str(&screen.borrow_mut().pictures.draw(&frame, rewritten));
         self.drawn = frame;
         self.drawn_at = Some(Instant::now());
         self.region_bottom = bottom;

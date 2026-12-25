@@ -612,10 +612,12 @@ copies, and **Esc** goes back to writing. Clicking folds too, dragging
 selects, and **Ctrl+C** copies the selection. When you leave, the conversation is printed into your terminal at the
 level it was showing.
 
-The terminal can't select, copy, or find in this conversation the way it does
-in its own scrollback. Dragging covers only what the window shows, and **y**
-copies a whole message. If the harness is killed, the terminal is left without
-the conversation, and `oxen-harness -c` reopens it.
+A drag held at the window's edge keeps scrolling, so a selection can be longer
+than the window. A double click takes a word and a triple click a line. For the
+terminal's own select, copy, and find, **Ctrl+T** puts the conversation into its
+scrollback, even during a turn, and any key comes back. If the harness is
+killed, the conversation is printed into the terminal too, and
+`oxen-harness -c` reopens it.
 
 `--inline` (or `OXEN_HARNESS_INLINE=1`) prints the conversation straight into
 the terminal's scrollback, where Ctrl+O shows the last tool result. Windows
@@ -693,10 +695,9 @@ removes the whole chip). At send time the image is shrunk to a 1568 px
 longest edge (tiny icons are grown to 200 px, which some providers insist
 on), and the echo says what went — `shot.png (1568×882, from 4000×2250)`. For
 images the agent reads, `read_file` on a PNG hands the model the picture
-instead of bytes, after `🖼 image attached for the model`. The harness's own
-screen doesn't draw pictures yet and shows where each one is saved. With
-`--inline`, a terminal that draws pictures (kitty, Ghostty, WezTerm, iTerm2)
-shows the ones you attach and the ones the agent makes or reads. Set
+instead of bytes. A terminal that draws pictures (kitty, Ghostty, WezTerm,
+iTerm2) shows the ones you attach and the ones the agent makes or reads, in
+place in the conversation. Any other shows where each one is saved. Set
 `OXEN_HARNESS_IMAGES=off` to keep them out of the transcript. Copying a
 file in Finder and pasting attaches the file, not Finder's icon. Links in
 replies are clickable where the terminal supports it, and **Ctrl+G** opens the
@@ -728,8 +729,8 @@ a stronger model, and saves everything under `generations/` in the project
   every call.
 - **Seeing it.** The desktop shows each generation in the chat and in a
   Gallery dock (a Midjourney-style feed of the project's media, with
-  use-as-reference, open, and copy-prompt). With `--inline`, the terminal
-  draws images (kitty, ghostty, WezTerm, iTerm2), and `/gallery` opens a picker over past
+  use-as-reference, open, and copy-prompt). The terminal draws images inline
+  (kitty, ghostty, WezTerm, iTerm2) and `/gallery` opens a picker over past
   generations to open one or stage it as a reference chip. Videos render in
   the background and their result is delivered to the agent when done.
 - **From the terminal to the desktop.** `oxen-harness ui <dir> --gallery`

@@ -805,6 +805,7 @@ async fn run_one_turn(
                     s.request_paint();
                 }
                 s.tick_spinner();
+                s.drag_on();
                 s.sync_screen();
                 // The meter line's spinner + whole-second timer (and the
                 // matching terminal title) ride this same tick.

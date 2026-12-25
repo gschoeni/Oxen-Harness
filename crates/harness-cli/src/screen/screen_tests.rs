@@ -432,29 +432,122 @@ fn clicking_a_reply_longer_than_the_window_keeps_the_place() {
 }
 
 #[test]
-fn a_line_marks_where_the_model_has_less_than_what_shows() {
-    let (store, session) = store();
-    for text in ["first", "second", "third"] {
-        say(&store, &session, "user", text);
+fn a_drag_past_the_edge_selects_more_than_the_window_shows() {
+    let (_, _, mut screen) = long_chat();
+    let (row, column) = cell(&mut screen, "answer 3 line 19");
+    let left = MouseButton::Left;
+    screen.mouse(at(MouseEventKind::Down(left), row, column + 15));
+    screen.mouse(at(MouseEventKind::Drag(left), 0, column));
+    assert!(screen.drag_pulls(), "held there, it goes on by itself");
+    for _ in 0..40 {
+        screen.drag_on();
     }
-    let compact = |through| {
-        let kept: [Value; 0] = [];
-        store
-            .save_context_snapshot(&session, through, &kept)
-            .unwrap();
+    screen.mouse(at(MouseEventKind::Up(left), 0, column));
+    assert!(!screen.drag_pulls());
+    let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+    let Outcome::Copied(text) = screen.key(ctrl_c, false) else {
+        panic!("nothing was copied");
     };
-    compact(0);
+    for line in 1..=18 {
+        assert!(text.contains(&format!("answer 3 line {line}\n")), "{text}");
+    }
+    assert!(text.ends_with("answer 3 line 19"), "{text}");
+    assert!(shows(&mut screen, "answer 1"), "the window stays there");
+}
+
+#[test]
+fn a_drag_below_the_window_scrolls_down_and_the_wheel_extends_it() {
+    let (_, _, mut screen) = long_chat();
+    top(&mut screen);
+    screen.doc().scroll_to_start();
+    let (row, column) = cell(&mut screen, "answer 1 line 2");
+    let left = MouseButton::Left;
+    screen.mouse(at(MouseEventKind::Down(left), row, column));
+    screen.mouse(at(MouseEventKind::Drag(left), 13, column + 40));
+    screen.drag_on();
+    screen.mouse(at(MouseEventKind::ScrollDown, 11, column + 40));
+    screen.mouse(at(MouseEventKind::Up(left), 11, column + 40));
+    let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+    let Outcome::Copied(text) = screen.key(ctrl_c, false) else {
+        panic!("nothing was copied");
+    };
+    assert!(text.starts_with("answer 1 line 2\n"), "{text}");
+    assert!(text.contains("answer 1 line 15"), "{text}");
+}
+
+#[test]
+fn a_double_click_takes_a_word_and_a_third_the_line() {
+    let (store, session) = store();
+    say(&store, &session, "user", "see src/main.rs for it");
     let mut screen = screen(&store, &session);
-    let line = |screen: &mut Screen| {
-        let rows = rows(screen);
-        let marks: Vec<usize> = (0..rows.len())
-            .filter(|n| rows[*n].contains("shortened copy"))
-            .collect();
-        assert_eq!(marks.len(), 1, "{rows:?}");
-        rows[marks[0] - 1].trim().to_string()
-    };
-    assert_eq!(line(&mut screen), "❯ first");
-    compact(1);
+    let (row, column) = cell(&mut screen, "main.rs");
+    let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+    click(&mut screen, row, column);
+    click(&mut screen, row, column);
+    let copied = screen.key(ctrl_c, false);
+    assert_eq!(copied, Outcome::Copied("src/main.rs".into()));
+    click(&mut screen, row, column);
+    let copied = screen.key(ctrl_c, false);
+    assert_eq!(copied, Outcome::Copied("❯ see src/main.rs for it".into()));
+}
+
+#[test]
+fn stepping_out_prints_each_message_into_the_terminal_once() {
+    let (store, session) = store();
+    say(&store, &session, "user", "first question");
+    let mut screen = screen(&store, &session);
+    let shown = screen.step_out(60);
+    let (left, printed) = shown.split_once("first question").unwrap();
+    assert!(left.contains(LEAVE), "{left:?}");
+    assert!(printed.contains("any key goes back"), "{printed:?}");
+    assert!(screen.stepped_out());
+    assert!(screen.step_back().contains(ENTER));
+    assert!(!screen.stepped_out());
+
+    say(&store, &session, "assistant", "second answer");
     screen.sync();
-    assert_eq!(line(&mut screen), "❯ second");
+    let shown = screen.step_out(60);
+    assert!(!shown.contains("first question") && shown.contains("second answer"));
+    screen.step_back();
+    assert!(screen.parting_rows().is_empty(), "all of it is there");
+    screen.doc().set_detail(Detail::All);
+    let again = screen.parting_rows().join("\n");
+    assert!(again.contains("first question"), "another level is news");
+}
+
+#[test]
+fn a_picture_takes_its_rows_and_a_missing_one_says_where_it_was() {
+    use crate::graphics::Protocol;
+    pictures::PROTOCOL.with(|p| p.set(Protocol::Kitty));
+    let dir = tempfile::tempdir().unwrap();
+    image::RgbImage::new(40, 40)
+        .save(dir.path().join("ox.png"))
+        .unwrap();
+    let store = Arc::new(HistoryStore::open_in_memory().unwrap());
+    let meta = SessionMeta {
+        workspace: dir.path().display().to_string(),
+        ..SessionMeta::default()
+    };
+    let session = store.create_session(&meta).unwrap();
+    let part = |url: &str| json!({"type": "image_url", "image_url": {"url": url}});
+    let content = json!([{"type": "text", "text": "look"}, part("ox.png"), part("gone.png")]);
+    let message = json!({"role": "user", "content": content});
+    store.append_message(&session, &message).unwrap();
+    let mut screen = screen(&store, &session);
+    let drawn = screen.frame(60, 14, Vec::new());
+    let part_of = drawn.iter().filter(|r| pictures::is_part(r));
+    assert_eq!(part_of.count(), 8, "{drawn:?}");
+    assert!(shows(&mut screen, "[image: gone.png]"));
+
+    let left = MouseButton::Left;
+    screen.mouse(at(MouseEventKind::Down(left), 0, 0));
+    screen.mouse(at(MouseEventKind::Drag(left), 11, 50));
+    let drawn = screen.frame(60, 14, Vec::new());
+    let part_of = drawn.iter().filter(|r| pictures::is_part(r));
+    assert_eq!(part_of.count(), 8, "a selection leaves it in view");
+    let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+    let Outcome::Copied(text) = screen.key(ctrl_c, false) else {
+        panic!("nothing was copied");
+    };
+    assert_eq!(text.matches("ox.png").count(), 1, "{text}");
 }

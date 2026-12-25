@@ -46,7 +46,7 @@ fn fill(doc: &mut Doc, messages: Vec<StoredMessage>) {
 }
 
 fn doc(detail: Detail, height: usize) -> Doc {
-    let mut doc = Doc::new(Ui::plain(), detail);
+    let mut doc = Doc::new(Ui::plain(), detail, PathBuf::new());
     doc.resize(60, height);
     fill(&mut doc, conversation());
     doc
@@ -173,7 +173,7 @@ fn raw_shows_the_stored_message() {
 
 #[test]
 fn new_messages_move_the_window_only_when_it_is_at_the_end() {
-    let mut doc = Doc::new(Ui::plain(), Detail::Steps);
+    let mut doc = Doc::new(Ui::plain(), Detail::Steps, PathBuf::new());
     doc.resize(60, 6);
     fill(&mut doc, long_conversation(20));
     assert!(has(&mut doc, "answer 19"));
@@ -191,7 +191,7 @@ fn new_messages_move_the_window_only_when_it_is_at_the_end() {
 
 #[test]
 fn a_reply_taller_than_the_window_can_be_scrolled_while_it_is_written() {
-    let mut doc = Doc::new(Ui::plain(), Detail::All);
+    let mut doc = Doc::new(Ui::plain(), Detail::All, PathBuf::new());
     doc.resize(60, 6);
     fill(&mut doc, long_conversation(3));
     let thought = |rows: usize| {
@@ -216,7 +216,7 @@ fn a_reply_taller_than_the_window_can_be_scrolled_while_it_is_written() {
 
 #[test]
 fn the_reading_position_survives_a_resize_and_folds_above_it() {
-    let mut doc = Doc::new(Ui::plain(), Detail::Steps);
+    let mut doc = Doc::new(Ui::plain(), Detail::Steps, PathBuf::new());
     doc.resize(60, 6);
     let mut messages = conversation();
     messages.extend(long_conversation(30).into_iter().map(|mut m| {
@@ -235,7 +235,7 @@ fn the_reading_position_survives_a_resize_and_folds_above_it() {
 
 #[test]
 fn stepping_back_a_turn_lands_on_what_was_asked() {
-    let mut doc = Doc::new(Ui::plain(), Detail::Steps);
+    let mut doc = Doc::new(Ui::plain(), Detail::Steps, PathBuf::new());
     doc.resize(60, 6);
     fill(&mut doc, long_conversation(20));
     doc.start_browsing(true);
@@ -262,7 +262,7 @@ fn search_opens_what_the_match_is_folded_inside() {
 
 #[test]
 fn agents_sit_between_their_call_and_the_next_one() {
-    let mut doc = Doc::new(Ui::plain(), Detail::Steps);
+    let mut doc = Doc::new(Ui::plain(), Detail::Steps, PathBuf::new());
     doc.resize(80, 20);
     let agents = json!({"agents": [{"name": "left", "prompt": "go left"},
                                    {"name": "right", "prompt": "go right"}]});
@@ -304,7 +304,7 @@ fn a_notice_stays_where_it_was_said() {
 
 #[test]
 fn control_characters_in_output_never_reach_the_screen() {
-    let mut doc = Doc::new(Ui::plain(), Detail::All);
+    let mut doc = Doc::new(Ui::plain(), Detail::All, PathBuf::new());
     doc.resize(60, 30);
     let edit =
         json!({"path": "a.go", "old_string": "\tx := 1\u{1b}[2J", "new_string": "\tx := 2\r"});
@@ -339,7 +339,7 @@ fn control_characters_in_output_never_reach_the_screen() {
 
 #[test]
 fn indentation_in_code_and_output_is_kept() {
-    let mut doc = Doc::new(Ui::plain(), Detail::All);
+    let mut doc = Doc::new(Ui::plain(), Detail::All, PathBuf::new());
     doc.resize(40, 20);
     let run = call("a", "run_shell", json!({"command": "x"}));
     let output = "def f():\n    return  1";
@@ -388,7 +388,7 @@ fn a_log_line_is_a_step_and_never_part_of_the_conversation() {
 
 #[test]
 fn the_banner_leaves_the_conversation_level_once_there_is_one() {
-    let mut doc = Doc::new(Ui::plain(), Detail::Talk);
+    let mut doc = Doc::new(Ui::plain(), Detail::Talk, PathBuf::new());
     doc.resize(60, 20);
     doc.note(vec!["BANNER".into(); 10]);
     assert!(has(&mut doc, "BANNER"));
@@ -405,7 +405,7 @@ fn an_image_says_where_it_is() {
     let path = ".oxen-harness/attachments/ox.png";
     let content = json!([{"type": "text", "text": "look"}, image(path),
                          image("data:image/png;base64,AAAA")]);
-    let mut doc = Doc::new(Ui::plain(), Detail::Steps);
+    let mut doc = Doc::new(Ui::plain(), Detail::Steps, PathBuf::new());
     doc.resize(60, 20);
     doc.append(stored(0, json!({"role": "user", "content": content})));
     let wanted = ["  ❯ look", &format!("    [image: {path}]"), "    [image]"];

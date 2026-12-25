@@ -6,6 +6,8 @@
 //! summarized or old results cut. Nothing in this file touches the terminal.
 
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use harness_store::StoredMessage;
@@ -14,6 +16,8 @@ use serde_json::Value;
 use crate::markdown::{wrap_styled, MarkdownStream};
 use crate::theme::Ui;
 use crate::width::{fit, str_width};
+
+use super::pictures;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub(crate) enum Detail {
@@ -32,6 +36,11 @@ impl Detail {
             Detail::Steps => Detail::All,
             Detail::All => Detail::Talk,
         }
+    }
+
+    pub(super) fn named(name: &str) -> Option<Self> {
+        let all = [Detail::Talk, Detail::Steps, Detail::All];
+        all.into_iter().find(|detail| detail.name() == name)
     }
 
     pub(crate) fn name(self) -> &'static str {
@@ -64,8 +73,9 @@ const QUESTION_ROWS: usize = 4;
 /// Above every real part, which sorts a notice after the message it followed.
 const NOTE_PART: u32 = 1 << 30;
 
-/// Sorts under a message and what it started, and above any notice after it.
-const COMPACTED_PART: u32 = NOTE_PART - 1;
+/// The most cells a picture you attached is drawn in. You know what it shows.
+const YOUR_PICTURE: (usize, usize) = (32, 8);
+const PICTURE: (usize, usize) = (crate::graphics::MAX_COLS, crate::graphics::MAX_ROWS);
 
 const OPENING: ItemId = ItemId {
     seq: -1,
@@ -90,6 +100,12 @@ enum Body {
     /// Something the harness printed, like a warning or a command's output.
     Note(Vec<String>),
     Log(String),
+    Image {
+        /// `None` when the picture is stored inside the message.
+        path: Option<String>,
+        /// You attached it. A tool made or read any other.
+        yours: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -111,7 +127,10 @@ struct Item {
 
 impl Item {
     fn is_talk(&self) -> bool {
-        matches!(self.body, Body::User(_) | Body::Say(_) | Body::Note(_))
+        matches!(
+            self.body,
+            Body::User(_) | Body::Say(_) | Body::Note(_) | Body::Image { yours: true, .. }
+        )
     }
 
     /// What you or the model said never folds, because folding it hides the
@@ -169,6 +188,53 @@ impl Block {
     }
 }
 
+/// The conversation as it was at one moment, which a selection is made on. What
+/// arrives later can't move the text under it.
+pub(crate) struct Still {
+    blocks: Vec<Block>,
+    live: Vec<String>,
+}
+
+impl Still {
+    pub(crate) fn height(&self) -> usize {
+        self.blocks.iter().map(Block::height).sum::<usize>() + self.live.len()
+    }
+
+    pub(crate) fn rows(&self, wanted: Range<usize>) -> Vec<Row> {
+        rows_within(&self.blocks, &self.live, wanted)
+    }
+}
+
+fn rows_within(blocks: &[Block], live: &[String], wanted: Range<usize>) -> Vec<Row> {
+    let mut rows = Vec::new();
+    let mut at = 0;
+    for block in blocks {
+        let height = block.height();
+        if at + height > wanted.start && at < wanted.end {
+            let lead = usize::from(block.spaced);
+            for n in (0..height).filter(|n| wanted.contains(&(at + n))) {
+                let text = n.checked_sub(lead).map(|n| block.rows[n].clone());
+                rows.push(Row {
+                    item: text.is_some().then_some(block.id),
+                    text: text.unwrap_or_default(),
+                    asked: None,
+                });
+            }
+        }
+        at += height;
+    }
+    for (n, text) in live.iter().enumerate() {
+        if wanted.contains(&(at + n)) {
+            rows.push(Row {
+                text: text.clone(),
+                item: None,
+                asked: None,
+            });
+        }
+    }
+    rows
+}
+
 fn anchor_at(blocks: &[Block], top: usize) -> Scroll {
     let mut at = 0;
     for block in blocks {
@@ -196,8 +262,11 @@ pub(crate) struct Doc {
     turn: usize,
     /// What was said here that no message holds.
     asides: Vec<Body>,
-    /// The line that says the model has less than what is above it.
-    compacted: Option<ItemId>,
+    /// What the paths of pictures are relative to.
+    root: PathBuf,
+    /// The last item in the terminal's own scrollback, and the level it was
+    /// printed at.
+    printed: Option<(Detail, ItemId)>,
     pub(crate) detail: Detail,
     folds: HashMap<ItemId, Fold>,
     /// Turns whose steps were opened while only the conversation shows.
@@ -219,7 +288,7 @@ pub(crate) struct Doc {
 }
 
 impl Doc {
-    pub(crate) fn new(ui: Ui, detail: Detail) -> Self {
+    pub(crate) fn new(ui: Ui, detail: Detail, root: PathBuf) -> Self {
         Self {
             ui,
             items: Vec::new(),
@@ -227,7 +296,8 @@ impl Doc {
             last_seq: -1,
             turn: 0,
             asides: Vec::new(),
-            compacted: None,
+            root,
+            printed: None,
             detail,
             folds: HashMap::new(),
             opened_turns: HashSet::new(),
@@ -275,10 +345,17 @@ impl Doc {
         };
         match message.get("role").and_then(Value::as_str) {
             Some("system") => add(self, Body::System(text)),
-            Some("user") if stored.synthetic => add(self, Body::Told(text)),
             Some("user") => {
-                self.turn += 1;
-                add(self, Body::User(text));
+                let yours = !stored.synthetic;
+                if yours {
+                    self.turn += 1;
+                    add(self, Body::User(text));
+                } else {
+                    add(self, Body::Told(text));
+                }
+                for path in image_paths(message.get("content")) {
+                    add(self, Body::Image { path, yours });
+                }
             }
             Some("assistant") => {
                 let thought = message.get("reasoning_content").and_then(Value::as_str);
@@ -366,35 +443,6 @@ impl Doc {
             answer: false,
         });
         self.asides.push(body);
-    }
-
-    /// `through` is the last message the model has only a shorter version of. A
-    /// later compaction covers what an earlier one did, and the one line moves to it.
-    pub(crate) fn mark_compacted(&mut self, through: i64) {
-        let id = ItemId {
-            seq: through,
-            part: COMPACTED_PART,
-        };
-        let above = self.items.partition_point(|i| i.id < id);
-        if self.compacted == Some(id) || above == 0 {
-            return;
-        }
-        let line = format!(
-            "  {} {}",
-            self.ui.brown("⊙"),
-            self.ui
-                .dim("the model now has a shortened copy of everything above this line")
-        );
-        let item = Item {
-            id,
-            turn: self.items[above - 1].turn,
-            body: Body::Note(vec![line]),
-            answer: false,
-        };
-        self.items.insert(above, item);
-        if let Some(before) = self.compacted.replace(id) {
-            self.items.retain(|i| i.id != before);
-        }
     }
 
     pub(crate) fn agent_tasks(&self) -> Vec<(ItemId, String, String)> {
@@ -496,7 +544,7 @@ impl Doc {
             return true;
         }
         match item.body {
-            Body::User(_) | Body::Note(_) => true,
+            Body::User(_) | Body::Note(_) | Body::Image { yours: true, .. } => true,
             Body::Say(_) => item.answer,
             _ => false,
         }
@@ -507,7 +555,10 @@ impl Doc {
             let long_note = matches!(&item.body, Body::Note(lines) if lines.len() > NOTICE_ROWS);
             if long_note && self.detail == Detail::Talk {
                 Fold::Closed
-            } else if item.is_talk() || (self.detail == Detail::All && !is_system(item)) {
+            } else if item.is_talk()
+                || matches!(item.body, Body::Image { .. })
+                || (self.detail == Detail::All && !is_system(item))
+            {
                 Fold::Open
             } else {
                 Fold::Closed
@@ -616,6 +667,20 @@ impl Doc {
                 vec![self.header("▸", "output", &said.unwrap_or_default(), &size, width)]
             }
             Body::Note(lines) => lines.iter().flat_map(|l| wrap_drawn(l, width)).collect(),
+            Body::Image { path, .. } if !open => {
+                let path = path.as_deref().unwrap_or_default();
+                vec![self.header("▸", "image", path, "", width)]
+            }
+            Body::Image { path, yours } => {
+                let most = if *yours { YOUR_PICTURE } else { PICTURE };
+                let file = path.as_ref().map(|path| self.root.join(path));
+                let drawn =
+                    file.and_then(|f| pictures::rows(&f.display().to_string(), width, most));
+                drawn.unwrap_or_else(|| {
+                    let lines = wrap_exact(&pictures::label(path.as_deref()), width - 4);
+                    prefixed(lines, "    ", "    ", |l| ui.cream(l))
+                })
+            }
             Body::Agent(link) => {
                 let state = format!("{} messages · {}", link.messages, link.state);
                 let name = format!("  {}", ui.accent(&fit(&link.name, width / 2)));
@@ -723,36 +788,7 @@ impl Doc {
     pub(crate) fn window(&mut self) -> (Vec<Row>, usize) {
         let blocks = self.blocks();
         let (top, total) = self.top_of(&blocks);
-        let mut rows = Vec::with_capacity(self.height);
-        let mut at = 0;
-        let wanted = top..top + self.height;
-        for block in &blocks {
-            let height = block.height();
-            if at + height > wanted.start && at < wanted.end {
-                let lead = usize::from(block.spaced);
-                for n in 0..height {
-                    if !wanted.contains(&(at + n)) {
-                        continue;
-                    }
-                    let text = n.checked_sub(lead).map(|n| block.rows[n].clone());
-                    rows.push(Row {
-                        item: text.is_some().then_some(block.id),
-                        text: text.unwrap_or_default(),
-                        asked: None,
-                    });
-                }
-            }
-            at += height;
-        }
-        for (n, text) in self.live.iter().enumerate() {
-            if wanted.contains(&(at + n)) {
-                rows.push(Row {
-                    text: text.clone(),
-                    item: None,
-                    asked: None,
-                });
-            }
-        }
+        let mut rows = rows_within(&blocks, &self.live, top..top + self.height);
         rows.resize(self.height, Row::default());
         if let Some(cursor) = self.cursor {
             for row in rows.iter_mut().filter(|r| r.item == Some(cursor)) {
@@ -896,7 +932,8 @@ impl Doc {
     }
 
     /// Keep the window where it is, whatever arrives, until [`Doc::let_go`].
-    pub(crate) fn hold(&mut self) {
+    /// Returns what it held still, and the row of it the window starts at.
+    pub(crate) fn hold(&mut self) -> (Still, usize) {
         let blocks = self.blocks();
         let (top, _) = self.top_of(&blocks);
         if self.following() {
@@ -904,6 +941,14 @@ impl Doc {
         }
         self.held = Some(self.following());
         self.scroll = anchor_at(&blocks, top);
+        let live = self.live.clone();
+        (Still { blocks, live }, top)
+    }
+
+    /// Stay where a selection was scrolled to.
+    pub(crate) fn rest_at(&mut self, still: &Still, top: usize) {
+        self.held = None;
+        self.scroll = anchor_at(&still.blocks, top);
     }
 
     /// Go back to following the end if that is what [`Doc::hold`] stopped.
@@ -1118,7 +1163,7 @@ impl Doc {
         let id = item.id;
         if self.folds.get(&id) == Some(&Fold::Raw) {
             self.folds.remove(&id);
-        } else if self.stored.contains_key(&id.seq) && id.part < COMPACTED_PART {
+        } else if self.stored.contains_key(&id.seq) && id.part < NOTE_PART {
             self.folds.insert(id, Fold::Raw);
         }
         self.reveal(id);
@@ -1213,10 +1258,14 @@ impl Doc {
         rows_in(self.blocks())
     }
 
-    /// The opening stays out, since it was printed into the terminal at the start.
-    pub(crate) fn parting_rows(&mut self) -> Vec<String> {
+    /// What the terminal's own scrollback doesn't have yet. The opening was
+    /// printed there at the start, and the rest is only printed once unless
+    /// another level of detail is asked for.
+    pub(crate) fn unprinted_rows(&mut self) -> Vec<String> {
+        let printed = self.printed.filter(|(detail, _)| *detail == self.detail);
         let mut blocks = self.blocks();
-        blocks.retain(|b| b.id != OPENING);
+        blocks.retain(|b| b.id != OPENING && printed.is_none_or(|(_, last)| b.id > last));
+        self.printed = self.items.last().map(|last| (self.detail, last.id));
         rows_in(blocks)
     }
 }
@@ -1365,6 +1414,7 @@ fn item_text(item: &Item) -> String {
             format!("{}\n{result}", readable_args(name, args))
         }
         Body::Agent(link) => link.name.clone(),
+        Body::Image { path, .. } => pictures::label(path.as_deref()),
         Body::Note(lines) => lines
             .iter()
             .map(|l| plain(l))
@@ -1379,7 +1429,7 @@ fn content_text(content: Option<&Value>) -> String {
         Some(Value::Array(parts)) => {
             let part = |p: &Value| match p.get("type").and_then(Value::as_str) {
                 Some("text") => p.get("text").and_then(Value::as_str).map(str::to_string),
-                Some("image_url") => Some(image_text(p)),
+                Some("image_url") => None,
                 Some(other) => Some(format!("[{other}]")),
                 None => None,
             };
@@ -1389,13 +1439,13 @@ fn content_text(content: Option<&Value>) -> String {
     }
 }
 
-/// This screen doesn't draw images, and a path at least lets the reader open one.
-fn image_text(part: &Value) -> String {
-    let at = part.pointer("/image_url/url").and_then(Value::as_str);
-    match at.filter(|at| !at.starts_with("data:")) {
-        Some(at) => format!("[image: {at}]"),
-        None => "[image]".into(),
-    }
+fn image_paths(content: Option<&Value>) -> Vec<Option<String>> {
+    let parts = content.and_then(Value::as_array).map(Vec::as_slice);
+    let path = |part: &Value| {
+        let at = part.get("image_url")?.get("url").and_then(Value::as_str);
+        Some(at.filter(|at| !at.starts_with("data:")).map(str::to_string))
+    };
+    parts.unwrap_or_default().iter().filter_map(path).collect()
 }
 
 fn amount(text: &str) -> String {
