@@ -124,24 +124,21 @@ class Oxen(BaseAgent):
             value = os.environ.get("OXEN_HARBOR_" + flag.upper().replace("-", "_"))
             if value:
                 args.extend(["--" + flag, value])
+        command = f"{shlex.join(args)} -p < {TASK} > /tmp/oxen-stdout.log 2> /tmp/oxen-stderr.log"
+        result = None
         try:
-            result = await environment.exec(
-                f"{shlex.join(args)} -p < {TASK} > /tmp/oxen-stdout.log 2> /tmp/oxen-stderr.log",
-                env=env,
-            )
-        except (asyncio.CancelledError, TimeoutError):
-            await self._recover_trace(environment)
-            raise
-        failure = (
-            f"oxen-harness exited {result.return_code}. See {self.logs_dir}/stderr.log"
-        )
-        try:
+            result = await environment.exec(command, env=env)
+            failure = f"oxen-harness exited {result.return_code}. See {self.logs_dir}/stderr.log"
             await environment.download_file(
                 "/tmp/oxen-stderr.log", self.logs_dir / "stderr.log"
             )
             trace = await self._download_trace(environment)
+        except (asyncio.CancelledError, TimeoutError):
+            # A deadline can also interrupt the log transfers after exec.
+            await self._recover_trace(environment)
+            raise
         except Exception as error:
-            if result.return_code:
+            if result is not None and result.return_code:
                 raise RuntimeError(
                     f"{failure}. Could not collect complete logs"
                 ) from error

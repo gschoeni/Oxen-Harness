@@ -122,10 +122,10 @@ impl<'a> Trajectory<'a> {
     }
 
     fn checkpoint(&mut self, store: &HistoryStore, session: &str, model: &str) -> Result<()> {
-        let rows = store.stored_messages_after(session, self.last_seq)?;
+        let mut rows = store.stored_messages_after(session, self.last_seq)?;
         let mut history = rows
-            .iter()
-            .map(|row| serde_json::from_value::<ChatMessage>(row.message.clone()))
+            .iter_mut()
+            .map(|row| serde_json::from_value::<ChatMessage>(row.message.take()))
             .collect::<serde_json::Result<Vec<_>>>()?;
         // Calls and their observations are persisted separately. Leave a
         // pending batch behind the cursor until its final result lands.
@@ -139,29 +139,29 @@ impl<'a> Trajectory<'a> {
         let Some(last) = history.len().checked_sub(1).and_then(|i| rows.get(i)) else {
             return Ok(());
         };
-        let mut new_steps = steps(&history)?;
+        let new_steps = steps(&history, self.published)?;
+        let added = new_steps.len();
         let mut bytes = Vec::new();
         if self.published == 0 {
             let mut header = atif(session, model);
-            header["steps"] = Value::Array(Vec::new());
+            header["steps"] = Value::Array(new_steps);
             serde_json::to_writer(&mut bytes, &header)?;
-            bytes.truncate(bytes.len() - 2);
+            ensure!(
+                bytes.ends_with(b"]}"),
+                "Expected steps last in ATIF checkpoint"
+            );
         } else {
+            for step in new_steps {
+                bytes.push(b',');
+                serde_json::to_writer(&mut bytes, &step)?;
+            }
+            bytes.extend_from_slice(b"]}");
             // Only replace the closing ]}. Never reopen a path the agent controls.
             self.file.seek(SeekFrom::End(-2))?;
         }
-        for (i, step) in new_steps.iter_mut().enumerate() {
-            let number = self.published + i + 1;
-            if number > 1 {
-                bytes.push(b',');
-            }
-            step["step_id"] = number.into();
-            serde_json::to_writer(&mut bytes, step)?;
-        }
-        bytes.extend_from_slice(b"]}");
         self.file.write_all(&bytes)?;
         self.last_seq = last.seq;
-        self.published += new_steps.len();
+        self.published += added;
         Ok(())
     }
 
@@ -170,7 +170,7 @@ impl<'a> Trajectory<'a> {
             .usage_store()
             .messages_typed_after::<ChatMessage>(agent.session_id(), -1)
             .context("Loading session for ATIF export")?;
-        let steps = steps(&history)?;
+        let steps = steps(&history, 0)?;
         let mut data = atif(agent.session_id(), agent.model());
         data["final_metrics"] = json!({
             "total_steps": steps.len(),
@@ -188,7 +188,9 @@ impl<'a> Trajectory<'a> {
         writer
             .flush()
             .with_context(|| format!("Flushing trajectory {}", self.path.display()))?;
-        let end = writer.stream_position()?;
+        let end = writer
+            .stream_position()
+            .with_context(|| format!("Sizing trajectory {}", self.path.display()))?;
         writer
             .get_ref()
             .set_len(end)
@@ -204,7 +206,7 @@ fn atif(session: &str, model: &str) -> Value {
     })
 }
 
-fn steps(history: &[ChatMessage]) -> Result<Vec<Value>> {
+fn steps(history: &[ChatMessage], published: usize) -> Result<Vec<Value>> {
     let mut steps = Vec::new();
     let mut messages = history.iter().peekable();
     while let Some(message) = messages.next() {
@@ -213,11 +215,11 @@ fn steps(history: &[ChatMessage]) -> Result<Vec<Value>> {
             "user" | "system" => &message.role,
             role => anyhow::bail!(
                 "Unexpected {role} message in trajectory at step {}",
-                steps.len() + 1
+                published + steps.len() + 1
             ),
         };
         let mut step = json!({
-            "step_id": steps.len() + 1,
+            "step_id": published + steps.len() + 1,
             "source": source,
             "message": message.content_text().unwrap_or_default(),
         });
@@ -337,7 +339,7 @@ mod tests {
             {"role":"assistant","content":"Found one file"}
         ]))
         .unwrap();
-        let steps = steps(&history).unwrap();
+        let steps = steps(&history, 0).unwrap();
         assert_eq!(steps.len(), 3);
         assert_eq!(steps[1]["source"], "agent");
         assert_eq!(steps[1]["tool_calls"][1]["arguments"]["_raw"], "{");

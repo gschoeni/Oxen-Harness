@@ -140,7 +140,12 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
                 "steps": [{"step_id": 1, "source": "user", "message": "Read"}],
             }
         )
-        for data in (trial, "{", ""):
+        for data, phase in [
+            (trial, "exec"),
+            (trial, "stderr"),
+            ("{", "exec"),
+            ("", "exec"),
+        ]:
             with (
                 TemporaryDirectory() as tmp,
                 patch.dict(
@@ -154,11 +159,14 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
                 root = Path(tmp)
                 agent = Oxen(logs_dir=root, model_name="model", skip_model_parsing=True)
                 env = AsyncMock()
-                env.exec.side_effect = asyncio.CancelledError
+                if phase == "exec":
+                    env.exec.side_effect = asyncio.CancelledError
+                else:
+                    env.exec.return_value.return_code = 0
 
                 def download(source_path, target_path, data=data):
                     if "stderr" in source_path:
-                        raise FileNotFoundError("logs unavailable")
+                        raise asyncio.CancelledError
                     Path(target_path).write_text(data)
 
                 env.download_file.side_effect = download
