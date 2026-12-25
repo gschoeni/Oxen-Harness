@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, patch
 
 from harbor.models.agent.context import AgentContext
 from harbor.models.trajectories.trajectory import Trajectory
+
 from oxen import Oxen
 
 
@@ -121,3 +122,49 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(ValueError, "sandbox"):
                 await agent.run("task", env, AgentContext())
             env.exec.assert_not_awaited()
+
+    async def test_cancellation_collects_only_valid_partial_traces_and_stays_cancelled(
+        self,
+    ):
+        import asyncio
+
+        trial = json.dumps(
+            {
+                "schema_version": "ATIF-v1.6",
+                "session_id": "partial",
+                "agent": {
+                    "name": "oxen-harness",
+                    "version": "1",
+                    "model_name": "model",
+                },
+                "steps": [{"step_id": 1, "source": "user", "message": "Read"}],
+            }
+        )
+        for data in (trial, "{", ""):
+            with (
+                TemporaryDirectory() as tmp,
+                patch.dict(
+                    "os.environ",
+                    {
+                        "OXEN_HARBOR_URL": "http://meter:8000/v1",
+                        "OXEN_HARBOR_KEY": "dummy-key",
+                    },
+                ),
+            ):
+                root = Path(tmp)
+                agent = Oxen(logs_dir=root, model_name="model", skip_model_parsing=True)
+                env = AsyncMock()
+                env.exec.side_effect = asyncio.CancelledError
+
+                def download(source_path, target_path, data=data):
+                    if "stderr" in source_path:
+                        raise FileNotFoundError("logs unavailable")
+                    Path(target_path).write_text(data)
+
+                env.download_file.side_effect = download
+                context = AgentContext()
+                with self.assertRaises(asyncio.CancelledError):
+                    await agent.run("task", env, context)
+                self.assertEqual((root / "trajectory.json").is_file(), data == trial)
+                self.assertIsNone(context.n_input_tokens)
+                env.exec.assert_awaited_once()

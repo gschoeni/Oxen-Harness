@@ -1,5 +1,6 @@
 """Harbor 0.31 agent for a pinned Linux oxen-harness and a sandbox model proxy."""
 
+import asyncio
 import os
 import shlex
 from pathlib import Path
@@ -68,6 +69,24 @@ class Oxen(BaseAgent):
         self._version = version.strip().removeprefix("oxen-harness ")
         self._time_budget = budget if "--time-budget-secs" in help_text else None
 
+    async def _download_trace(self, environment):
+        # Never expose an empty reservation or torn checkpoint to live reports.
+        with TemporaryDirectory(dir=self.logs_dir) as tmp:
+            target = Path(tmp) / "trajectory.json"
+            await environment.download_file(TRACE, target)
+            trace = Trajectory.model_validate_json(target.read_bytes())
+            target.replace(self.logs_dir / "trajectory.json")
+            return trace
+
+    async def _recover_trace(self, environment):
+        try:
+            await asyncio.wait_for(self._download_trace(environment), timeout=5)
+        except Exception as error:  # noqa: BLE001 - cancellation takes precedence over all download failures
+            # Validation errors can include private tool arguments.
+            self.logger.warning(
+                "Could not recover trajectory (%s)", type(error).__name__
+            )
+
     async def run(
         self,
         instruction: str,
@@ -105,10 +124,14 @@ class Oxen(BaseAgent):
             value = os.environ.get("OXEN_HARBOR_" + flag.upper().replace("-", "_"))
             if value:
                 args.extend(["--" + flag, value])
-        result = await environment.exec(
-            f"{shlex.join(args)} -p < {TASK} > /tmp/oxen-stdout.log 2> /tmp/oxen-stderr.log",
-            env=env,
-        )
+        try:
+            result = await environment.exec(
+                f"{shlex.join(args)} -p < {TASK} > /tmp/oxen-stdout.log 2> /tmp/oxen-stderr.log",
+                env=env,
+            )
+        except (asyncio.CancelledError, TimeoutError):
+            await self._recover_trace(environment)
+            raise
         failure = (
             f"oxen-harness exited {result.return_code}. See {self.logs_dir}/stderr.log"
         )
@@ -116,9 +139,7 @@ class Oxen(BaseAgent):
             await environment.download_file(
                 "/tmp/oxen-stderr.log", self.logs_dir / "stderr.log"
             )
-            target = self.logs_dir / "trajectory.json"
-            await environment.download_file(TRACE, target)
-            trace = Trajectory.model_validate_json(target.read_bytes())
+            trace = await self._download_trace(environment)
         except Exception as error:
             if result.return_code:
                 raise RuntimeError(

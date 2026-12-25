@@ -1,13 +1,14 @@
 //! Explicit endpoint limits and opt-in Harbor traces for fresh headless runs.
 //! The persisted transcript retains steps evicted by context compaction.
 use std::fs::{File, OpenOptions};
-use std::io::{BufWriter, Write};
+use std::io::{BufWriter, Seek, SeekFrom, Write};
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::path::{Path, PathBuf};
 
 use anyhow::{ensure, Context, Result};
 use harness_agent::{Agent, AgentConfig, RoleEfforts};
 use harness_llm::ChatMessage;
+use harness_store::HistoryStore;
 use serde_json::{json, Value};
 
 #[derive(Debug, clap::Args)]
@@ -72,6 +73,8 @@ impl Headless {
 pub(super) struct Trajectory<'a> {
     path: &'a Path,
     file: File,
+    last_seq: i64,
+    published: usize,
 }
 
 impl<'a> Trajectory<'a> {
@@ -88,34 +91,117 @@ impl<'a> Trajectory<'a> {
         let file = options
             .open(path)
             .with_context(|| format!("Creating trajectory {}", path.display()))?;
-        Ok(Self { path, file })
+        Ok(Self {
+            path,
+            file,
+            last_seq: -1,
+            published: 0,
+        })
     }
 
-    pub(super) fn export(self, agent: &Agent) -> Result<()> {
+    pub(super) async fn capture(
+        &mut self,
+        run: impl std::future::Future<Output = i32>,
+        store: &HistoryStore,
+        session: &str,
+        model: &str,
+    ) -> i32 {
+        tokio::pin!(run);
+        loop {
+            tokio::select! {
+                code = &mut run => return code,
+                _ = tokio::time::sleep(std::time::Duration::from_secs(5)) => {
+                    if let Err(error) = self.checkpoint(store, session, model) {
+                        // Preserve the paid turn. The final export can still rebuild from SQLite.
+                        eprintln!("Cannot checkpoint {}: {error:#}", self.path.display());
+                        return run.await;
+                    }
+                }
+            }
+        }
+    }
+
+    fn checkpoint(&mut self, store: &HistoryStore, session: &str, model: &str) -> Result<()> {
+        let rows = store.stored_messages_after(session, self.last_seq)?;
+        let mut history = rows
+            .iter()
+            .map(|row| serde_json::from_value::<ChatMessage>(row.message.clone()))
+            .collect::<serde_json::Result<Vec<_>>>()?;
+        // Calls and their observations are persisted separately. Leave a
+        // pending batch behind the cursor until its final result lands.
+        if let Some(index) = history.iter().rposition(|m| m.role != "tool") {
+            if let Some(calls) = &history[index].tool_calls {
+                if calls.len() > history.len() - index - 1 {
+                    history.truncate(index);
+                }
+            }
+        }
+        let Some(last) = history.len().checked_sub(1).and_then(|i| rows.get(i)) else {
+            return Ok(());
+        };
+        let mut new_steps = steps(&history)?;
+        let mut bytes = Vec::new();
+        if self.published == 0 {
+            let mut header = atif(session, model);
+            header["steps"] = Value::Array(Vec::new());
+            serde_json::to_writer(&mut bytes, &header)?;
+            bytes.truncate(bytes.len() - 2);
+        } else {
+            // Only replace the closing ]}. Never reopen a path the agent controls.
+            self.file.seek(SeekFrom::End(-2))?;
+        }
+        for (i, step) in new_steps.iter_mut().enumerate() {
+            let number = self.published + i + 1;
+            if number > 1 {
+                bytes.push(b',');
+            }
+            step["step_id"] = number.into();
+            serde_json::to_writer(&mut bytes, step)?;
+        }
+        bytes.extend_from_slice(b"]}");
+        self.file.write_all(&bytes)?;
+        self.last_seq = last.seq;
+        self.published += new_steps.len();
+        Ok(())
+    }
+
+    pub(super) fn export(mut self, agent: &Agent) -> Result<()> {
         let history = agent
             .usage_store()
             .messages_typed_after::<ChatMessage>(agent.session_id(), -1)
             .context("Loading session for ATIF export")?;
         let steps = steps(&history)?;
-        let mut data = json!({
-            "schema_version": "ATIF-v1.6",
-            "session_id": agent.session_id(),
-            "agent": {"name": "oxen-harness", "version": env!("CARGO_PKG_VERSION"), "model_name": agent.model()},
-            "final_metrics": {
-                "total_steps": steps.len(),
-                "total_prompt_tokens": agent.prompt_tokens_used(),
-                "total_completion_tokens": agent.completion_tokens_used(),
-                "total_cached_tokens": agent.cached_prompt_tokens_used(),
-            },
+        let mut data = atif(agent.session_id(), agent.model());
+        data["final_metrics"] = json!({
+            "total_steps": steps.len(),
+            "total_prompt_tokens": agent.prompt_tokens_used(),
+            "total_completion_tokens": agent.completion_tokens_used(),
+            "total_cached_tokens": agent.cached_prompt_tokens_used(),
         });
         data["steps"] = Value::Array(steps);
+        self.file
+            .rewind()
+            .with_context(|| format!("Rewinding trajectory {}", self.path.display()))?;
         let mut writer = BufWriter::new(self.file);
         serde_json::to_writer(&mut writer, &data)
             .with_context(|| format!("Writing trajectory {}", self.path.display()))?;
         writer
             .flush()
-            .with_context(|| format!("Flushing trajectory {}", self.path.display()))
+            .with_context(|| format!("Flushing trajectory {}", self.path.display()))?;
+        let end = writer.stream_position()?;
+        writer
+            .get_ref()
+            .set_len(end)
+            .with_context(|| format!("Finishing trajectory {}", self.path.display()))
     }
+}
+
+fn atif(session: &str, model: &str) -> Value {
+    json!({
+        "schema_version":"ATIF-v1.6",
+        "session_id":session,
+        "agent":{"name":"oxen-harness","version":env!("CARGO_PKG_VERSION"),"model_name":model},
+    })
 }
 
 fn steps(history: &[ChatMessage]) -> Result<Vec<Value>> {
@@ -189,6 +275,53 @@ mod tests {
         let error = Trajectory::create(&path).err().unwrap();
         assert!(error.to_string().contains("trial.json"));
         assert_eq!(std::fs::read_to_string(path).unwrap(), "original");
+    }
+
+    #[test]
+    fn checkpoints_only_publish_complete_steps_and_never_estimate_final_usage() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("trial.json");
+        let mut target = Trajectory::create(&path).unwrap();
+        let store = harness_store::HistoryStore::open_in_memory().unwrap();
+        let session = store
+            .create_session(&harness_store::SessionMeta::default())
+            .unwrap();
+        let snapshot = || serde_json::from_slice::<Value>(&std::fs::read(&path).unwrap()).unwrap();
+        store
+            .append_message(&session, &ChatMessage::user("Read"))
+            .unwrap();
+        store
+            .append_message(
+                &session,
+                &json!({"role":"assistant","tool_calls":[
+                    {"id":"a","function":{"name":"read","arguments":"{}"}},
+                    {"id":"b","function":{"name":"read","arguments":"{}"}}
+                ]}),
+            )
+            .unwrap();
+        store
+            .append_message(&session, &ChatMessage::tool_result("a", "first"))
+            .unwrap();
+        target.checkpoint(&store, &session, "model").unwrap();
+        assert_eq!(snapshot()["steps"].as_array().unwrap().len(), 1);
+        assert!(snapshot().get("final_metrics").is_none());
+        store
+            .append_message(&session, &ChatMessage::tool_result("b", "second"))
+            .unwrap();
+        target.checkpoint(&store, &session, "model").unwrap();
+        target.checkpoint(&store, &session, "model").unwrap();
+        let partial = snapshot();
+        assert_eq!(partial["steps"].as_array().unwrap().len(), 2);
+        assert_eq!(partial["steps"][1]["step_id"], 2);
+        assert_eq!(
+            partial["steps"][1]["observation"]["results"][1]["content"],
+            "second"
+        );
+        store
+            .append_message(&session, &ChatMessage::assistant("Finished"))
+            .unwrap();
+        target.checkpoint(&store, &session, "model").unwrap();
+        assert_eq!(snapshot()["steps"][2]["message"], "Finished");
     }
 
     #[test]

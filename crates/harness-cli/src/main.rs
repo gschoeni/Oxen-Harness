@@ -583,8 +583,12 @@ async fn main() -> Result<()> {
         if args.yolo {
             eprintln!("{}", commands::permissions::yolo_notice(&ui, false));
         }
-        let trajectory = args.headless.reserve_trajectory()?;
-        let code = commands::print::run(&mut agent, &ui, prompt, &args, workspace.root()).await;
+        let mut trajectory = args.headless.reserve_trajectory()?;
+        let run = commands::print::run(&mut agent, &ui, prompt, &args, workspace.root());
+        let code = match &mut trajectory {
+            Some(target) => target.capture(run, &store, &session, &model).await,
+            None => run.await,
+        };
         let export = trajectory.map(|target| target.export(&agent)).transpose();
         preview::shutdown().await;
         // `exit` runs no destructors: stop the local model now.
