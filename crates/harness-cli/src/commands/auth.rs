@@ -200,7 +200,9 @@ fn apply(
     // Swap a client carrying the new endpoint/key into the running agent —
     // same model, same transcript — and carry it to the fleet spawner too, so
     // spawn_agents lanes launched after this don't keep using the old one.
-    let client = OxenClient::new(&base_url, resolved_key.unwrap_or_default(), agent.model());
+    let resolved_key = resolved_key.unwrap_or_default();
+    crate::mcp::key_changed(&base_url, &resolved_key);
+    let client = OxenClient::new(&base_url, resolved_key, agent.model());
     agent.set_client(client.clone());
     crate::endpoint::update_fleet_endpoint(Some(&client), None);
     Ok(())

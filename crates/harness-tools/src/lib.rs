@@ -35,6 +35,7 @@ pub mod ask;
 pub mod canvas;
 pub mod fs;
 mod http_body;
+pub mod mcp;
 pub mod path_lock;
 pub mod plan;
 pub mod process;
@@ -395,21 +396,7 @@ fn strip_meta(value: &mut serde_json::Value) {
                     map.remove("minimum");
                 }
             }
-            // `Option<T>` derives `"type": ["T", "null"]`; optionality is
-            // already conveyed by absence from `required`.
-            if let Some(types) = map.get("type").and_then(|t| t.as_array()) {
-                if types.len() == 2 && types.contains(&serde_json::Value::from("null")) {
-                    let other = types.iter().find(|t| *t != "null").cloned();
-                    if let Some(other) = other {
-                        map.insert("type".into(), other);
-                    }
-                }
-            }
-            // …and `Option<Enum>` also appends `null` to the value list, which
-            // breaks chat templates that `join` the values (gpt-oss's does).
-            if let Some(values) = map.get_mut("enum").and_then(|e| e.as_array_mut()) {
-                values.retain(|v| !v.is_null());
-            }
+            plain_optional(map);
             if let Some((values, docs)) = documented_enum(map.get("oneOf")) {
                 map.remove("oneOf");
                 map.insert("type".into(), "string".into());
@@ -437,6 +424,37 @@ fn strip_meta(value: &mut serde_json::Value) {
             }
         }
         _ => {}
+    }
+}
+
+/// Say that an argument is optional only by its absence from `required`, all
+/// through a schema somebody else wrote.
+pub(crate) fn plain_optionals(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(map) => {
+            plain_optional(map);
+            map.values_mut().for_each(plain_optionals);
+        }
+        serde_json::Value::Array(items) => items.iter_mut().for_each(plain_optionals),
+        _ => {}
+    }
+}
+
+fn plain_optional(map: &mut serde_json::Map<String, serde_json::Value>) {
+    // `Option<T>` derives `"type": ["T", "null"]`; optionality is already
+    // conveyed by absence from `required`.
+    if let Some(types) = map.get("type").and_then(|t| t.as_array()) {
+        if types.len() == 2 && types.contains(&serde_json::Value::from("null")) {
+            let other = types.iter().find(|t| *t != "null").cloned();
+            if let Some(other) = other {
+                map.insert("type".into(), other);
+            }
+        }
+    }
+    // …and `Option<Enum>` also appends `null` to the value list, which
+    // breaks chat templates that `join` the values (gpt-oss's does).
+    if let Some(values) = map.get_mut("enum").and_then(|e| e.as_array_mut()) {
+        values.retain(|v| !v.is_null());
     }
 }
 

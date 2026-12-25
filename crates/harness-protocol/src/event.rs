@@ -34,6 +34,7 @@ pub enum ApprovalKind {
     Shell,
     FileEdit,
     TaskKill,
+    McpTool,
     /// Never sent now that commits and pushes are `run_shell` commands (they
     /// ask as [`Self::Shell`]); kept, with [`Self::Ship`], so clients that
     /// match on the full set still parse.

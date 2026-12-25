@@ -27,6 +27,7 @@ mod interrupt;
 mod live;
 mod local;
 mod markdown;
+mod mcp;
 mod media;
 mod memory_gauge;
 mod picker;
@@ -454,13 +455,19 @@ async fn main() -> Result<()> {
 
     let base_url = client.base_url().to_string();
     let hub_base_url = endpoint::hub_base_url(&args);
+    let mut mcp_problems = Vec::new();
     let mut tools = if args.coding {
         endpoint::coding_tools(&workspace, &harness_runtime::tools::load())
     } else {
-        build_tool_registry(&workspace, &ui, &hub_base_url)
+        let mut tools = build_tool_registry(&workspace, &ui, &hub_base_url);
+        mcp_problems = mcp::connect(&hub_base_url, &mut tools).await;
+        tools
     };
     if !interactive {
         tools.remove(harness_tools::ASK_USER_TOOL);
+        for problem in &mcp_problems {
+            eprintln!("note: {problem}");
+        }
     }
     let mut config = agent_config(&model, context_window, &tools, &workspace, &ui, args.coding);
     args.headless.apply(&mut config)?;
@@ -633,6 +640,11 @@ async fn main() -> Result<()> {
         notices.push(String::new());
         let mid_turn = ends_mid_turn(agent.messages());
         notices.extend(commands::resume::restored_lines(&ui, n, mid_turn));
+    }
+    if !mcp_problems.is_empty() {
+        notices.push(String::new());
+        let problems = mcp_problems.iter();
+        notices.extend(problems.map(|p| format!("  {} {}", ui.red("⚠"), ui.cream(p))));
     }
     for line in &notices {
         println!("{line}");

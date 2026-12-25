@@ -14,7 +14,7 @@ pub(crate) async fn read(mut response: Response, max_bytes: usize) -> Result<Vec
     while let Some(chunk) = response
         .chunk()
         .await
-        .map_err(|e| format!("could not read response: {e}"))?
+        .map_err(|e| format!("could not read response: {}", e.without_url()))?
     {
         if body.len().saturating_add(chunk.len()) > max_bytes {
             return Err(format!("response exceeds the {max_bytes}-byte limit"));

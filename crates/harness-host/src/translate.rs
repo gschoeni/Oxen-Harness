@@ -367,6 +367,7 @@ pub fn approval_kind(kind: harness_permissions::ApprovalKind) -> harness_protoco
         harness_permissions::ApprovalKind::Shell => harness_protocol::ApprovalKind::Shell,
         harness_permissions::ApprovalKind::FileEdit => harness_protocol::ApprovalKind::FileEdit,
         harness_permissions::ApprovalKind::TaskKill => harness_protocol::ApprovalKind::TaskKill,
+        harness_permissions::ApprovalKind::McpTool => harness_protocol::ApprovalKind::McpTool,
     }
 }
 

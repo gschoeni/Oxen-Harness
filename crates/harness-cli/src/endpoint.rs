@@ -526,9 +526,11 @@ pub(crate) fn agent_config(
         )
     };
     let system_prompt = format!(
-        "{instructions}{}{}",
-        // The repository's own conventions (AGENTS.md and friends) before the
-        // user's project metadata: general to specific, most authoritative last.
+        "{instructions}{}{}{}",
+        // What MCP servers say about themselves, then the repository's own
+        // conventions (AGENTS.md and friends), then the user's project
+        // metadata: general to specific, most authoritative last.
+        crate::mcp::prompt_section(),
         conventions.prompt_section(),
         harness_runtime::project::prompt_section(workspace.root())
     );

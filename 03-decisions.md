@@ -620,6 +620,27 @@ the CLI `/skills` command surface them. Rejected: injecting all skills into the
 system prompt (pays for every skill on every call), a per-skill tool (tool-list
 bloat), and a bespoke format (Claude Code compatibility is free adoption).
 
+**MCP servers' tools, over HTTP** (2026-12-23)
+The June tool set left MCP out to keep the codebase simple, as a future opt-in. Since then the Oxen
+Hub has started serving its own MCP server, for generating media and working with a project's files,
+and the harness couldn't use it. The client speaks streamable HTTP, which is how remote servers like
+the Hub's are reached. Running servers as local commands (stdio) would mean spawning and supervising
+processes, and nothing has needed it yet, so those entries are skipped with a note. The tools register
+beside the built-ins, named `mcp__<server>__<tool>` the way Claude Code names them. Only the terminal
+connects to servers for now; the desktop app doesn't.
+The client is handwritten because the official crate, `rmcp`, would add 39 crates to the harness's 419,
+among them `aws-lc-sys` (a C library) and a second `reqwest`.
+
+Servers come only from the user's own `~/.oxen-harness/mcp.json`. A repository's file (Claude Code reads
+`.mcp.json`) could add a server the user never agreed to, whose instructions join the system prompt and
+whose tools run without asking, or take the name of one the user already has. Claude Code asks before
+using a project's servers, and reading those files here should wait for the same question.
+
+In `cautious` mode a server's tool asks before it runs unless the server marks it read-only. `relaxed`
+mode, the default, asks only about dangerous shell commands, and custom HTTP tools already run there
+without asking, so MCP tools do too. Redirects are followed only on the same host, since a key in a
+custom header would otherwise go along.
+
 ## Attachments (drag-and-drop)
 
 **Dropped files become content parts; text documents are inlined** (2026-06-23)

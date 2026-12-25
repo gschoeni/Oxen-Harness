@@ -106,6 +106,7 @@ fn question_text(request: &ApprovalRequest) -> String {
         ApprovalKind::Shell => "The agent wants to run:",
         ApprovalKind::FileEdit => "The agent wants to write:",
         ApprovalKind::TaskKill => "The agent wants to kill a background task:",
+        ApprovalKind::McpTool => "The agent wants to use an MCP server's tool:",
     };
     let mut text = format!("{action}\n\n{}\n", command_block(&request.command));
     if !request.reasons.is_empty() {

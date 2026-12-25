@@ -21,6 +21,7 @@ const ACTION_LABEL: Record<ApprovalRequestEvent["kind"], string> = {
   file_edit: "wants to write",
   git_commit: "wants to commit",
   task_kill: "wants to kill a background task",
+  mcp_tool: "wants to use an MCP server's tool",
   ship: "wants to publish to the remote",
 };
 

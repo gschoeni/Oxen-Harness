@@ -32,6 +32,7 @@
 //!
 //! [`for_subagent`]: PermissionGate::for_subagent
 
+use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
@@ -67,6 +68,8 @@ struct SessionGrants {
     edits: bool,
     /// Cautious mode: background-task kills approved for the session.
     kills: bool,
+    /// Cautious mode: MCP tools approved for the session, by name.
+    mcp_tools: BTreeSet<String>,
 }
 
 /// The gate's verdict before any user interaction.
@@ -110,6 +113,9 @@ pub enum ToolEffect {
     /// Writes, runs a process, or has effects the harness can't see.
     Mutating,
 }
+
+/// How every tool from an MCP server is named: `mcp__<server>__<tool>`.
+const MCP_PREFIX: &str = "mcp__";
 
 /// Shell rc files a tool must never write: they execute on the user's next
 /// shell start, making them a self-privilege-escalation vector.
@@ -254,6 +260,9 @@ impl PermissionGate {
             "run_shell" => self.review_shell(args),
             "write_file" | "edit_file" => self.review_file_edit(tool, args),
             "kill_task" => self.review_kill_task(args),
+            _ if tool.starts_with(MCP_PREFIX) && effect == ToolEffect::Mutating => {
+                self.review_mcp(tool, args)
+            }
             _ => GateReview::Allow,
         }
     }
@@ -485,6 +494,27 @@ impl PermissionGate {
         }))
     }
 
+    /// A tool on somebody else's server can spend money or change a repository,
+    /// so cautious mode asks unless the server marks it read-only. Approving one
+    /// for the session says nothing about the server's other tools.
+    fn review_mcp(&self, tool: &str, args: &serde_json::Value) -> GateReview {
+        let mode = self.policy.read().expect("policy poisoned").mode;
+        let grants = self.grants.read().expect("grants poisoned");
+        if mode != PermissionMode::Cautious || grants.mcp_tools.contains(tool) {
+            return GateReview::Allow;
+        }
+        GateReview::Ask(Box::new(ApprovalRequest {
+            kind: ApprovalKind::McpTool,
+            tool: tool.to_string(),
+            command: format!("{tool}\n{args:#}"),
+            risk: Risk::Unknown,
+            reasons: Vec::new(),
+            grant_label: format!("`{tool}`"),
+            offer_project_grant: false,
+            offer_trash: false,
+        }))
+    }
+
     /// Second stage: put an [`ApprovalRequest`] in front of the approver and
     /// act on the decision (record grants, persist project rules, snapshot
     /// before approved-dangerous, rewrite to trash).
@@ -656,6 +686,9 @@ impl PermissionGate {
             }
             ApprovalKind::FileEdit => grants.edits = true,
             ApprovalKind::TaskKill => grants.kills = true,
+            ApprovalKind::McpTool => {
+                grants.mcp_tools.insert(request.tool.clone());
+            }
         }
     }
 
@@ -1101,6 +1134,37 @@ mod tests {
             GateReview::Deny { .. }
         ));
         std::env::remove_var("OXEN_HARNESS_DIR");
+    }
+
+    #[tokio::test]
+    async fn cautious_mode_asks_before_an_mcp_tool_that_can_change_things() {
+        let _env = testutil::env_guard();
+        let (_home, _ws, gate) = gate(Some(ApprovalDecision::AllowSession));
+        let args = serde_json::json!({"prompt": "an ox"});
+        let review = |tool: &str, effect| gate.review(tool, &args, effect);
+        let render = "mcp__oxen__generate";
+        assert!(
+            matches!(review(render, ToolEffect::Mutating), GateReview::Allow),
+            "relaxed mode asks only about dangerous commands"
+        );
+        gate.set_session_mode(PermissionMode::Cautious);
+        assert!(matches!(
+            review("mcp__oxen__list", ToolEffect::ReadOnly),
+            GateReview::Allow
+        ));
+        let GateReview::Ask(request) = review(render, ToolEffect::Mutating) else {
+            panic!("expected cautious mode to ask");
+        };
+        assert!(request.command.contains(render) && request.command.contains("an ox"));
+        gate.resolve(*request).await;
+        assert!(matches!(
+            review(render, ToolEffect::Mutating),
+            GateReview::Allow
+        ));
+        assert!(matches!(
+            review("mcp__oxen__delete", ToolEffect::Mutating),
+            GateReview::Ask(_)
+        ));
     }
 
     #[test]
