@@ -129,6 +129,9 @@ impl Live {
                 | AgentEvent::ToolProgress { .. }
         ) {
             self.sync_screen();
+            if let Some(screen) = &self.screen {
+                screen.borrow_mut().track_call(event);
+            }
         }
         if let (AgentEvent::Retrying { .. }, Some(screen)) = (event, &self.screen) {
             screen.borrow_mut().writing.start_over();

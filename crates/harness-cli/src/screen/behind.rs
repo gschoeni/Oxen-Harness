@@ -15,6 +15,8 @@ use crossterm::event::{Event, KeyCode, KeyEventKind, MouseEventKind};
 use super::WHEEL_ROWS;
 use crate::ansi::{SYNC_BEGIN, SYNC_END};
 
+const MORE_ABOVE: &str = "  \x1b[7m ↑ PgUp shows the rest of this question \x1b[27m";
+
 static BEHIND: Mutex<Option<Behind>> = Mutex::new(None);
 
 /// Held for as long as a picker may draw the conversation behind it.
@@ -91,12 +93,26 @@ impl Behind {
     }
 
     fn frame(&mut self, card: &[String], height: usize) -> Vec<String> {
-        // A card taller than the terminal keeps its end, where the options are.
-        let card = &card[card.len().saturating_sub(height)..];
+        // Of a card taller than the terminal, only the end stays in place, where
+        // the options are. The rest scrolls with the conversation, since nobody
+        // should have to approve a command they can't read.
+        let stays = if card.len() > height {
+            (height * 2 / 3).max(1)
+        } else {
+            card.len()
+        };
+        let (head, card) = card.split_at(card.len() - stays.min(card.len()));
         self.height = height - card.len();
-        self.below = self.below.min(self.rows.len().saturating_sub(self.height));
-        let end = self.rows.len() - self.below;
-        let mut frame = self.rows[end.saturating_sub(self.height)..end].to_vec();
+        let total = self.rows.len() + head.len();
+        self.below = self.below.min(total.saturating_sub(self.height));
+        let end = total - self.below;
+        let start = end.saturating_sub(self.height);
+        let above = self.rows.iter().chain(head);
+        let mut frame: Vec<String> = above.skip(start).take(end - start).cloned().collect();
+        let unread = start > self.rows.len();
+        if let Some(first) = frame.first_mut().filter(|_| unread) {
+            *first = MORE_ABOVE.to_string();
+        }
         frame.extend_from_slice(card);
         frame.resize(height, String::new());
         frame
@@ -183,5 +199,24 @@ mod tests {
             ["hello", "question", "answer", "", ""]
         );
         assert_eq!(behind.frame(&card, 1), ["answer"], "a tiny terminal");
+    }
+
+    #[test]
+    fn all_of_a_question_taller_than_the_terminal_can_be_read() {
+        let mut behind = Behind::new(vec!["hello".into()]);
+        let mut card: Vec<String> = (1..=30).map(|n| format!("command {n}")).collect();
+        card.extend(["approve".into(), "deny".into()]);
+        let mut read = std::collections::HashSet::new();
+        let first = behind.frame(&card, 12);
+        assert_eq!(first[0], MORE_ABOVE);
+        for _ in 0..20 {
+            let frame = behind.frame(&card, 12);
+            assert_eq!(frame.len(), 12);
+            assert_eq!(frame[10..], card[30..], "the options stay in place");
+            read.extend(frame);
+            behind.scroll(&key(KeyCode::PageUp));
+        }
+        assert!(card.iter().all(|row| read.contains(row)));
+        assert!(read.contains("hello"));
     }
 }

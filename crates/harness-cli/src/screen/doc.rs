@@ -68,6 +68,10 @@ const PART_STEP: u32 = 1 << 10;
 /// warning fits; a command's output doesn't.
 const NOTICE_ROWS: usize = 3;
 
+/// The most of a tool's name or its exit code to show. Models invent the one,
+/// and a command can print the other.
+const LABEL_COLS: usize = 40;
+
 const QUESTION_ROWS: usize = 4;
 
 /// Above every real part, which sorts a notice after the message it followed.
@@ -94,6 +98,10 @@ enum Body {
         call_id: String,
         name: String,
         args: String,
+        /// What it ran with, when that isn't what the model wrote. Names get
+        /// corrected, broken JSON repaired, and commands rewritten.
+        ran: Option<String>,
+        started: bool,
         result: Option<String>,
     },
     Agent(AgentLink),
@@ -106,6 +114,18 @@ enum Body {
         /// You attached it. A tool made or read any other.
         yours: bool,
     },
+}
+
+/// What a call without a result is doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub(crate) enum Activity {
+    /// No turn is running here, so nothing will come of it.
+    #[default]
+    Idle,
+    /// A turn is running, and says when each call starts.
+    Told,
+    /// An agent is running, whose calls are only seen once they are stored.
+    Untold,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -267,6 +287,11 @@ pub(crate) struct Doc {
     /// The last item in the terminal's own scrollback, and the level it was
     /// printed at.
     printed: Option<(Detail, ItemId)>,
+    /// Calls that had no result yet when they were printed there.
+    unfinished: HashSet<ItemId>,
+    /// Notes that were in the scrollback before the session began.
+    printed_before: HashSet<ItemId>,
+    activity: Activity,
     pub(crate) detail: Detail,
     folds: HashMap<ItemId, Fold>,
     /// Turns whose steps were opened while only the conversation shows.
@@ -298,6 +323,9 @@ impl Doc {
             asides: Vec::new(),
             root,
             printed: None,
+            unfinished: HashSet::new(),
+            printed_before: HashSet::from([OPENING]),
+            activity: Activity::default(),
             detail,
             folds: HashMap::new(),
             opened_turns: HashSet::new(),
@@ -358,8 +386,7 @@ impl Doc {
                 }
             }
             Some("assistant") => {
-                let thought = message.get("reasoning_content").and_then(Value::as_str);
-                if let Some(thought) = thought.filter(|t| !t.trim().is_empty()) {
+                if let Some(thought) = thought_in(message) {
                     add(self, Body::Thought(thought.trim().to_string()));
                 }
                 let calls = message.get("tool_calls").and_then(Value::as_array);
@@ -377,6 +404,8 @@ impl Doc {
                         call_id: field("/id"),
                         name: field("/function/name"),
                         args: field("/function/arguments"),
+                        ran: None,
+                        started: false,
                         result: None,
                     };
                     add(self, body);
@@ -405,23 +434,56 @@ impl Doc {
         }
     }
 
-    pub(crate) fn set_result(&mut self, id: &str, text: &str) {
+    /// The newest call with this id, since some models number them from zero
+    /// in every reply.
+    fn update_call(&mut self, id: &str, update: impl FnOnce(&mut Body)) {
         for item in self.items.iter_mut().rev() {
-            if let Body::Call {
-                call_id, result, ..
-            } = &mut item.body
-            {
-                if call_id == id {
-                    *result = Some(text.to_string());
-                    self.cache.remove(&item.id);
-                    return;
-                }
+            if matches!(&item.body, Body::Call { call_id, .. } if call_id == id) {
+                update(&mut item.body);
+                self.cache.remove(&item.id);
+                return;
             }
         }
     }
 
+    pub(crate) fn set_result(&mut self, id: &str, text: &str) {
+        self.update_call(id, |call| {
+            if let Body::Call { result, .. } = call {
+                *result = Some(text.to_string());
+            }
+        });
+    }
+
+    pub(crate) fn start_call(&mut self, id: &str, arguments: &str) {
+        // Long arguments arrive cut short, and then they no longer parse.
+        let whole = serde_json::from_str::<Value>(arguments).is_ok();
+        self.update_call(id, |call| {
+            if let Body::Call {
+                args, ran, started, ..
+            } = call
+            {
+                *started = true;
+                *ran = (whole && args != arguments).then(|| arguments.to_string());
+            }
+        });
+    }
+
+    pub(crate) fn set_activity(&mut self, activity: Activity) {
+        self.activity = activity;
+    }
+
+    pub(crate) fn is_idle(&self) -> bool {
+        self.activity == Activity::Idle
+    }
+
     pub(crate) fn note(&mut self, lines: Vec<String>) {
         self.aside(Body::Note(lines));
+    }
+
+    /// A note the terminal's own scrollback already has.
+    pub(crate) fn note_again(&mut self, lines: Vec<String>) {
+        self.note(lines);
+        self.printed_before.extend(self.items.last().map(|i| i.id));
     }
 
     pub(crate) fn log(&mut self, line: &str) {
@@ -448,12 +510,16 @@ impl Doc {
     pub(crate) fn agent_tasks(&self) -> Vec<(ItemId, String, String)> {
         let mut out = Vec::new();
         for item in &self.items {
-            let Body::Call { name, args, .. } = &item.body else {
+            let Body::Call {
+                name, args, ran, ..
+            } = &item.body
+            else {
                 continue;
             };
             if name != harness_agent::FLEET_TOOL {
                 continue;
             }
+            let args = ran.as_ref().unwrap_or(args);
             let args: Value = serde_json::from_str(args).unwrap_or_default();
             let agents = args.get("agents").and_then(Value::as_array);
             for agent in agents.map(Vec::as_slice).unwrap_or_default() {
@@ -604,7 +670,7 @@ impl Doc {
         let item = &self.items[at];
         let (fold, hides) = (self.fold(item), self.hides_steps(item));
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        (self.width, fold, hides, &self.query).hash(&mut hasher);
+        (self.width, fold, hides, &self.query, self.activity).hash(&mut hasher);
         let key = hasher.finish();
         if let Some((cached, rows)) = self.cache.get(&item.id) {
             if *cached == key {
@@ -683,12 +749,26 @@ impl Doc {
             }
             Body::Agent(link) => {
                 let state = format!("{} messages · {}", link.messages, link.state);
-                let name = format!("  {}", ui.accent(&fit(&link.name, width / 2)));
+                let name = format!("  {}", ui.accent(&fit(&clean(&link.name), width / 2)));
                 vec![format!("  {}{name}  {}", ui.dim("▸ agent"), ui.dim(&state))]
             }
             Body::Call {
-                name, args, result, ..
-            } => self.draw_call(name, args, result.as_deref(), open, width),
+                name,
+                args,
+                ran,
+                started,
+                result,
+                ..
+            } => {
+                let waiting = match self.activity {
+                    Activity::Idle => "interrupted",
+                    Activity::Told if !started => "waiting",
+                    Activity::Told | Activity::Untold => "running",
+                };
+                let outcome = Outcome::of(result.as_deref(), waiting);
+                let args = ran.as_ref().unwrap_or(args);
+                self.draw_call(name, args, result.as_deref(), &outcome, open, width)
+            }
         }
     }
 
@@ -724,6 +804,7 @@ impl Doc {
         name: &str,
         args: &str,
         result: Option<&str>,
+        outcome: &Outcome,
         open: bool,
         width: usize,
     ) -> Vec<String> {
@@ -733,10 +814,10 @@ impl Doc {
                 return plan.iter().flat_map(|l| wrap_drawn(l, width)).collect();
             }
         }
-        let outcome = Outcome::of(result);
         let state = outcome.words();
         let target = crate::live::tool_target(args).unwrap_or_else(|| call_gist(name, args));
-        let label = call_label(name);
+        let label = fit(&clean(call_label(name)), LABEL_COLS);
+        let label = label.as_str();
         let room = width.saturating_sub(10 + str_width(label) + str_width(&state));
         let state = match outcome {
             Outcome::Failed(_) => ui.red(&state),
@@ -754,7 +835,7 @@ impl Doc {
             return rows;
         }
         match call_picture(ui, name, args) {
-            Some(diff) => rows.extend(diff.iter().flat_map(|l| wrap_drawn(l, width))),
+            Some(diff) => rows.extend(diff.iter().flat_map(|l| wrap_drawn_exact(l, width))),
             None => {
                 let lines = wrap_exact(&readable_args(name, args), width - 6);
                 rows.extend(gutter(ui, lines, "│", |l| ui.cream(l)));
@@ -1217,6 +1298,15 @@ impl Doc {
         (at.map_or(0, |n| n + 1), self.found.len())
     }
 
+    /// Show where the item under the cursor matches. False when it doesn't.
+    pub(crate) fn show_match(&mut self) -> bool {
+        let here = self.cursor.filter(|id| self.found.contains(id));
+        if let Some(id) = here {
+            self.go_to_match(id);
+        }
+        here.is_some()
+    }
+
     pub(crate) fn step_match(&mut self, down: bool) {
         let found = &self.found;
         let here = self.cursor.unwrap_or(ItemId { seq: -1, part: 0 });
@@ -1225,7 +1315,12 @@ impl Doc {
         } else {
             found.iter().rev().find(|id| **id < here).or(found.last())
         };
-        let Some(id) = next.copied() else { return };
+        if let Some(id) = next.copied() {
+            self.go_to_match(id);
+        }
+    }
+
+    fn go_to_match(&mut self, id: ItemId) {
         self.cursor = Some(id);
         let Some(item) = self.item(id) else { return };
         let turn = item.turn;
@@ -1263,9 +1358,26 @@ impl Doc {
     /// another level of detail is asked for.
     pub(crate) fn unprinted_rows(&mut self) -> Vec<String> {
         let printed = self.printed.filter(|(detail, _)| *detail == self.detail);
+        let finished: HashSet<ItemId> = match printed {
+            Some(_) => self
+                .unfinished
+                .iter()
+                .copied()
+                .filter(|id| self.finished(*id))
+                .collect(),
+            None => HashSet::new(),
+        };
         let mut blocks = self.blocks();
-        blocks.retain(|b| b.id != OPENING && printed.is_none_or(|(_, last)| b.id > last));
+        blocks.retain(|b| {
+            let new = printed.is_none_or(|(_, last)| b.id > last) || finished.contains(&b.id);
+            new && !self.printed_before.contains(&b.id)
+        });
         self.printed = self.items.last().map(|last| (self.detail, last.id));
+        let calls = self
+            .items
+            .iter()
+            .filter(|i| matches!(i.body, Body::Call { result: None, .. }));
+        self.unfinished = calls.map(|i| i.id).collect();
         rows_in(blocks)
     }
 }
@@ -1286,7 +1398,7 @@ fn is_system(item: &Item) -> bool {
 }
 
 enum Outcome {
-    Running,
+    Outstanding(&'static str),
     /// The call returned and left a command running.
     Background,
     Ok(usize),
@@ -1294,9 +1406,9 @@ enum Outcome {
 }
 
 impl Outcome {
-    fn of(result: Option<&str>) -> Self {
+    fn of(result: Option<&str>, outstanding: &'static str) -> Self {
         let Some(result) = result else {
-            return Outcome::Running;
+            return Outcome::Outstanding(outstanding);
         };
         if result.starts_with("tool error") {
             return Outcome::Failed("failed".into());
@@ -1308,13 +1420,13 @@ impl Outcome {
         {
             Some("0") | None => Outcome::Ok(result.trim_end().lines().count()),
             Some("still-running") => Outcome::Background,
-            Some(code) => Outcome::Failed(format!("exit {code}")),
+            Some(code) => Outcome::Failed(format!("exit {}", fit(&clean(code), LABEL_COLS))),
         }
     }
 
     fn words(&self) -> String {
         match self {
-            Outcome::Running => "running".into(),
+            Outcome::Outstanding(state) => (*state).into(),
             Outcome::Background => "left running".into(),
             Outcome::Ok(1) => "1 line".into(),
             Outcome::Ok(n) => format!("{n} lines"),
@@ -1408,8 +1520,13 @@ fn item_text(item: &Item) -> String {
         | Body::Thought(t)
         | Body::Log(t) => t.clone(),
         Body::Call {
-            name, args, result, ..
+            name,
+            args,
+            ran,
+            result,
+            ..
         } => {
+            let args = ran.as_ref().unwrap_or(args);
             let result = result.as_deref().unwrap_or_default();
             format!("{}\n{result}", readable_args(name, args))
         }
@@ -1437,6 +1554,14 @@ fn content_text(content: Option<&Value>) -> String {
         }
         _ => String::new(),
     }
+}
+
+/// Our own messages keep it beside the model that wrote it. Some endpoints and
+/// imported conversations have a field of their own for it.
+fn thought_in(message: &Value) -> Option<&str> {
+    let places = ["/kept_reasoning/text", "/reasoning_content", "/reasoning"];
+    let mut thoughts = places.iter().filter_map(|at| message.pointer(at)?.as_str());
+    thoughts.find(|t| !t.trim().is_empty())
 }
 
 fn image_paths(content: Option<&Value>) -> Vec<Option<String>> {
@@ -1512,6 +1637,18 @@ pub(super) fn wrap_drawn(line: &str, width: usize) -> Vec<String> {
     wrap_styled(line, width)
 }
 
+/// Break a line that carries its own colors anywhere, which keeps every space
+/// in it. Markdown wraps its own prose, so what is still too long is code.
+pub(super) fn wrap_drawn_exact(line: &str, width: usize) -> Vec<String> {
+    /// Never assigned, and not a space to break at.
+    const SPACE: &str = "\u{10fffd}";
+    if str_width(&plain(line)) <= width {
+        return vec![line.to_string()];
+    }
+    let rows = wrap_styled(&line.replace(' ', SPACE), width);
+    rows.into_iter().map(|r| r.replace(SPACE, " ")).collect()
+}
+
 fn at_least_one(rows: Vec<String>) -> Vec<String> {
     if rows.is_empty() {
         vec![String::new()]
@@ -1555,7 +1692,7 @@ pub(crate) fn markdown_rows(ui: &Ui, text: &str, width: usize) -> Vec<String> {
     let mut rows: Vec<String> = text
         .trim_end_matches('\n')
         .split('\n')
-        .flat_map(|l| wrap_drawn(l, width))
+        .flat_map(|l| wrap_drawn_exact(l, width))
         .collect();
     // Rows that only carry styling would read as stray blank lines.
     while rows.first().is_some_and(|r| plain(r).trim().is_empty()) && rows.len() > 1 {

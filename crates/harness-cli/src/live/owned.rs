@@ -84,6 +84,12 @@ impl Live {
             )
     }
 
+    pub(super) fn set_screen_turn(&self, running: bool) {
+        if let Some(screen) = &self.screen {
+            screen.borrow_mut().set_turn(running);
+        }
+    }
+
     pub(super) fn sync_screen(&mut self) -> bool {
         let Some(screen) = &self.screen else {
             return false;
@@ -199,7 +205,12 @@ impl Live {
                 if !selection.dragged {
                     let clicked = selection.from.before;
                     self.draft_selection = None;
-                    self.composer.open_paste_at(clicked);
+                    if let Err(e) = self.composer.open_paste_at(clicked) {
+                        let notice = format!("  the paste can't be opened: {e}");
+                        self.notice = Some(self.ui.red(&notice));
+                        self.request_paint();
+                        return Some(Outcome::Ignored);
+                    }
                 }
             }
             _ => return None,

@@ -70,6 +70,24 @@ impl PinnedPlan {
         term_rows.saturating_sub(self.rows()).max(1)
     }
 
+    /// Give up rows until one is left for the conversation. The composer goes
+    /// last, and from its top, since the caret is near its end.
+    pub(super) fn fit(&mut self, term_rows: u16) {
+        use SectionKind::*;
+        let mut over = (self.rows() + 1).saturating_sub(term_rows) as usize;
+        for kind in [Spacer, Media, Fleet, ToolCard, Status, Queue, Divider] {
+            for section in self.sections.iter_mut().filter(|s| s.kind == kind) {
+                let cut = over.min(section.lines.len());
+                section.lines.truncate(section.lines.len() - cut);
+                over -= cut;
+            }
+        }
+        for section in self.sections.iter_mut().filter(|s| s.kind == Composer) {
+            let cut = over.min(section.lines.len().saturating_sub(1));
+            section.lines.drain(..cut);
+        }
+    }
+
     /// The lines of a section, for tests and targeted inspection.
     #[cfg(test)]
     pub(super) fn section(&self, kind: SectionKind) -> Option<&Section> {
@@ -95,6 +113,28 @@ mod tests {
         ]);
         assert_eq!(p.rows(), 5);
         assert_eq!(p.region_bottom(24), 19);
+    }
+
+    #[test]
+    fn a_short_terminal_keeps_the_end_of_the_composer() {
+        let sections = || {
+            plan(vec![
+                Section::blank(SectionKind::Spacer, 1),
+                Section::new(SectionKind::Status, vec!["a".into(), "b".into()]),
+                Section::new(SectionKind::Divider, vec!["─".into()]),
+                Section::new(SectionKind::Composer, vec!["one".into(), "two".into()]),
+            ])
+        };
+        let mut p = sections();
+        p.fit(24);
+        assert_eq!(p.rows(), 6, "nothing goes when all of it fits");
+        for rows in 2..7 {
+            let mut p = sections();
+            p.fit(rows);
+            assert!(p.rows() < rows, "{rows}");
+            let composer = p.section(SectionKind::Composer).map(|s| s.lines.clone());
+            assert_eq!(composer.unwrap_or_default().last().unwrap(), "two");
+        }
     }
 
     #[test]

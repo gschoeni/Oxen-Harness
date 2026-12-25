@@ -115,14 +115,14 @@ async fn run(
         ReviewRunner::new(config, target.clone(), workspace_root).with_cancel(cancel.clone());
     let display = Rc::new(RefCell::new(ReviewDisplay::new(ui.clone(), cancel.clone())));
     let d = display.clone();
-    let _interrupts = crate::screen::TakesInterrupts::new();
+    let mut interrupts = crate::screen::TakesInterrupts::new();
     let result = {
         let run = runner.run(agent, |ev| d.borrow_mut().on_event(ev));
         tokio::pin!(run);
         loop {
             tokio::select! {
                 res = &mut run => break res,
-                _ = tokio::signal::ctrl_c(), if !cancel.is_cancelled() => cancel.cancel(),
+                () = interrupts.next(), if !cancel.is_cancelled() => cancel.cancel(),
             }
         }
     };

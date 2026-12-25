@@ -511,6 +511,8 @@ pub struct ChildSession {
     pub messages: usize,
     pub first_prompt: Option<serde_json::Value>,
     pub last_message: Option<serde_json::Value>,
+    /// The persisted [`LANE_STATE`] record, once it has finished.
+    pub record: Option<serde_json::Value>,
 }
 
 /// One stored message, for showing a conversation rather than resuming it.
@@ -1189,21 +1191,29 @@ impl HistoryStore {
                     (SELECT raw_json FROM messages m WHERE m.session_id = s.id
                       AND m.role = 'user' ORDER BY seq ASC LIMIT 1),
                     (SELECT raw_json FROM messages m WHERE m.session_id = s.id
-                      ORDER BY seq DESC LIMIT 1)
+                      ORDER BY seq DESC LIMIT 1),
+                    (SELECT raw_json FROM session_state l WHERE l.session_id = s.id
+                      AND l.key = ?2)
              FROM sessions s WHERE s.parent_session = ?1
              ORDER BY s.created_at ASC, s.id ASC",
         )?;
-        let parse = |raw: Option<String>| raw.and_then(|raw| serde_json::from_str(&raw).ok());
-        let rows = stmt.query_map([session_id], |row| {
-            Ok(ChildSession {
-                id: row.get(0)?,
-                messages: row.get(1)?,
-                first_prompt: parse(row.get(2)?),
-                last_message: parse(row.get(3)?),
-            })
+        let rows = stmt.query_map(rusqlite::params![session_id, LANE_STATE], |row| {
+            let raw = |n| row.get::<_, Option<String>>(n);
+            Ok((row.get(0)?, row.get(1)?, raw(2)?, raw(3)?, raw(4)?))
         })?;
-        rows.collect::<Result<Vec<_>, _>>()
-            .map_err(HistoryError::from)
+        let parse = |raw: Option<String>| raw.map(|raw| serde_json::from_str(&raw)).transpose();
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, messages, first_prompt, last_message, record) = row?;
+            out.push(ChildSession {
+                id,
+                messages,
+                first_prompt: parse(first_prompt)?,
+                last_message: parse(last_message)?,
+                record: parse(record)?,
+            });
+        }
+        Ok(out)
     }
 
     /// Save the agent's compact active context through a persisted message seq.

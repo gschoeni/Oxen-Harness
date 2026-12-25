@@ -623,15 +623,18 @@ async fn main() -> Result<()> {
     print!("{banner}");
     // No blank line after the banner: the idle prompt sets itself off with
     // one, and the cursor's own row is the spacer above the pinned meters.
+    let mut notices = Vec::new();
     if args.yolo {
-        println!();
-        println!("{}", commands::permissions::yolo_notice(&ui, true));
+        notices.push(String::new());
+        notices.push(commands::permissions::yolo_notice(&ui, true));
     }
     if let Some(n) = resumed_entries {
-        println!();
-        for line in commands::resume::restored_lines(&ui, n, ends_mid_turn(agent.messages())) {
-            println!("{line}");
-        }
+        notices.push(String::new());
+        let mid_turn = ends_mid_turn(agent.messages());
+        notices.extend(commands::resume::restored_lines(&ui, n, mid_turn));
+    }
+    for line in &notices {
+        println!("{line}");
     }
 
     // Custom slash commands (Markdown templates under .oxen-harness/commands
@@ -652,8 +655,8 @@ async fn main() -> Result<()> {
     // an explicit `OXEN_HARNESS_CLASSIC_INPUT` fall back to the classic readline.
     let use_box = live_enabled(&ui) && std::env::var_os("OXEN_HARNESS_CLASSIC_INPUT").is_none();
     let result = if use_box {
-        let _screen =
-            owns_screen(&args).then(|| screen::Session::open(&ui, &store, &session, &banner));
+        let _screen = owns_screen(&args)
+            .then(|| screen::Session::open(&ui, &store, &session, &banner, notices));
         run_box_repl(&mut agent, &mut ui, &ctx).await
     } else {
         run_classic_repl(&mut agent, &mut ui, &ctx).await

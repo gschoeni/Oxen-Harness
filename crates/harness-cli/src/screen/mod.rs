@@ -22,20 +22,24 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
-use harness_store::{ChildSession, HistoryStore};
+use harness_agent::{AgentEvent, LaneStatus, SubagentResult};
+use harness_store::{ChildSession, HistoryError, HistoryStore};
+use tokio::sync::watch;
 
 use crate::theme::Ui;
-use doc::{AgentLink, Detail, Doc, ItemId, News, Row, Still};
+use doc::{Activity, AgentLink, Detail, Doc, ItemId, News, Row, Still};
 pub(crate) use writing::Writing;
 
 /// Alternate screen, with clicks, drags, and the wheel reported to us.
 const ENTER: &str = "\x1b[?1049h\x1b[?1002h\x1b[?1006h";
-const LEAVE: &str = "\x1b[?1006l\x1b[?1002l\x1b[?1049l";
-const RESTORE: &str = "\x1b[r\x1b[?2004l\x1b[?25h";
+/// The scrolling region is reset first. That moves the cursor, which has to
+/// happen before the one from the other screen comes back.
+const LEAVE: &str = "\x1b[r\x1b[?1006l\x1b[?1002l\x1b[?1049l";
+const RESTORE: &str = "\x1b[?2004l\x1b[?25h";
 pub(crate) const MOUSE_OFF: &str = "\x1b[?1006l\x1b[?1002l";
 
 const WHEEL_ROWS: isize = 3;
@@ -66,11 +70,28 @@ pub(crate) fn current() -> Option<Rc<RefCell<Screen>>> {
 pub(crate) struct Session(());
 
 impl Session {
-    pub(crate) fn open(ui: &Ui, store: &Arc<HistoryStore>, session: &str, opening: &str) -> Self {
+    /// `notices` were printed under the opening and have to be seen here too.
+    pub(crate) fn open(
+        ui: &Ui,
+        store: &Arc<HistoryStore>,
+        session: &str,
+        opening: &str,
+        notices: Vec<String>,
+    ) -> Self {
         let mut screen = Screen::new(ui.clone(), store.clone(), session, opening);
+        if !notices.is_empty() {
+            screen.doc().note_again(notices);
+        }
         #[cfg(unix)]
         {
-            screen.logs = logs::Logs::begin().ok();
+            use std::io::IsTerminal;
+            if std::io::stderr().is_terminal() {
+                screen.takes_stderr = true;
+                match logs::Logs::begin() {
+                    Ok(logs) => screen.logs = Some(logs),
+                    Err(e) => screen.warn(&format!("warnings may be drawn over the screen: {e}")),
+                }
+            }
             if let Ok(out) = rustix::io::fcntl_dupfd_cloexec(rustix::stdio::stdout(), 3) {
                 let _ = TERMINAL.set(out.into());
             }
@@ -97,7 +118,7 @@ impl Drop for Session {
         #[cfg(unix)]
         logs::end();
         let mut out = std::io::stdout();
-        let _ = write!(out, "{}", leave());
+        let _ = write!(out, "{}{RESTORE}", leave());
         let mut screen = screen.borrow_mut();
         for row in screen.parting_rows() {
             let _ = writeln!(out, "{row}");
@@ -123,27 +144,40 @@ fn leave() -> &'static str {
     }
 }
 
-static INTERRUPTS_TAKEN: AtomicBool = AtomicBool::new(false);
+/// Counts the Ctrl-Cs that arrive as a signal. One listener gets each of them
+/// and either passes it on through here or ends the program. If the command
+/// listened for itself, it could be done with the signal, and gone, before the
+/// other had looked whether anyone wanted it.
+static INTERRUPTS: LazyLock<watch::Sender<u64>> = LazyLock::new(|| watch::Sender::new(0));
+
+/// Whether that listener is there, which it only is on the harness's own screen.
+static PASSES_INTERRUPTS: AtomicBool = AtomicBool::new(false);
 
 /// Held by a command that has its own use for Ctrl-C. During any other one it
 /// ends the program, as it does outside the harness's own screen.
-pub(crate) struct TakesInterrupts(());
+pub(crate) struct TakesInterrupts(watch::Receiver<u64>);
 
 impl TakesInterrupts {
     pub(crate) fn new() -> Self {
-        INTERRUPTS_TAKEN.store(true, Ordering::Relaxed);
-        Self(())
+        Self(INTERRUPTS.subscribe())
+    }
+
+    pub(crate) async fn next(&mut self) {
+        if !PASSES_INTERRUPTS.load(Ordering::Relaxed) {
+            if let Err(e) = tokio::signal::ctrl_c().await {
+                tracing::warn!("Ctrl-C can't be listened for: {e}");
+                std::future::pending::<()>().await;
+            }
+        } else if self.0.changed().await.is_err() {
+            std::future::pending::<()>().await;
+        }
     }
 }
 
-pub(crate) fn interrupts_taken() -> bool {
-    INTERRUPTS_TAKEN.load(Ordering::Relaxed)
-}
-
-impl Drop for TakesInterrupts {
-    fn drop(&mut self) {
-        INTERRUPTS_TAKEN.store(false, Ordering::Relaxed);
-    }
+/// False when no command wants it.
+fn pass_interrupt() -> bool {
+    INTERRUPTS.send_modify(|n| *n += 1);
+    INTERRUPTS.receiver_count() > 0
 }
 
 /// Being killed runs no destructors, and a shell can't be used from the
@@ -160,10 +194,13 @@ fn leave_when_killed() {
         let Ok(mut killed) = signal(kind) else {
             continue;
         };
+        if code == 130 {
+            PASSES_INTERRUPTS.store(true, Ordering::Relaxed);
+        }
         tokio::spawn(async move {
             loop {
                 killed.recv().await;
-                if code != 130 || !interrupts_taken() {
+                if code != 130 || !pass_interrupt() {
                     break;
                 }
             }
@@ -222,7 +259,20 @@ pub(crate) fn hand_over(make_room: String) {
             true => String::new(),
             false => format!("{}{MOUSE_OFF}{make_room}", screen.pictures.clear()),
         };
-        screen.printing = capture::Capture::begin(cols, rows, make_room).ok();
+        match capture::Capture::begin(cols, rows, make_room, screen.takes_stderr) {
+            Ok(capture) => screen.printing = Some(capture),
+            Err(e) => {
+                screen.warn(&format!(
+                    "what commands print is only in the terminal itself (Ctrl+T): {e}"
+                ));
+                if !screen.stepped_out {
+                    screen.uncaptured = true;
+                    let mut out = std::io::stdout();
+                    let _ = write!(out, "{LEAVE}\x1b[?25h");
+                    let _ = out.flush();
+                }
+            }
+        }
     }
     #[cfg(not(unix))]
     let _ = (screen, cols, rows, make_room);
@@ -232,6 +282,9 @@ pub(crate) fn take_back() {
     let Some(screen) = current() else { return };
     #[cfg(unix)]
     {
+        if std::mem::take(&mut screen.borrow_mut().uncaptured) {
+            enter();
+        }
         let printing = screen.borrow_mut().printing.take();
         if let Some(lines) = printing.and_then(capture::Capture::end) {
             // Only now, because a terminal may blank the alternate screen when
@@ -280,6 +333,8 @@ struct View {
     is_help: bool,
     agents: HashMap<ItemId, Vec<AgentLink>>,
     checked: Instant,
+    /// Some agent is running, so more of them may show up.
+    expects_agents: bool,
 }
 
 impl View {
@@ -291,54 +346,53 @@ impl View {
             is_help: false,
             agents: HashMap::new(),
             checked: Instant::now() - AGENT_NEWS,
+            expects_agents: false,
         }
     }
 
     /// Looking past the last message is enough. Nothing already read changes,
     /// since a rewind goes on in a copy of the session. True when there was more.
-    fn sync(&mut self, store: &HistoryStore) -> bool {
+    fn sync(&mut self, store: &HistoryStore) -> Result<bool, HistoryError> {
         let last = self.doc.last_seq();
-        let Ok(news) = store.stored_messages_after(&self.session, last) else {
-            return false;
-        };
+        let news = store.stored_messages_after(&self.session, last)?;
         let any = !news.is_empty();
         for message in news {
             self.doc.append(message);
         }
-        any
+        Ok(any)
     }
 
-    fn sync_agents(&mut self, store: &HistoryStore) {
+    fn sync_agents(&mut self, store: &HistoryStore) -> Result<(), HistoryError> {
         if self.checked.elapsed() < AGENT_NEWS {
-            return;
+            return Ok(());
         }
         self.checked = Instant::now();
         let tasks = self.doc.agent_tasks();
-        if tasks.is_empty() || !self.has_agent_news(&tasks) {
-            return;
+        if tasks.is_empty() {
+            return Ok(());
         }
-        let Ok(children) = store.child_sessions(&self.session) else {
-            return;
-        };
-        let mut children: Vec<Option<ChildSession>> = children.into_iter().map(Some).collect();
+        let running = crate::endpoint::live_lanes();
+        // Agents of a call that returned at once can still be waiting to start.
+        self.expects_agents = !running.is_empty();
+        if running.is_empty() && !self.has_agent_news(&tasks) {
+            return Ok(());
+        }
+        let mut children: Vec<Agent> = store
+            .child_sessions(&self.session)?
+            .into_iter()
+            .map(|child| Agent::new(child, &running))
+            .collect();
         let mut links: HashMap<ItemId, Vec<AgentLink>> = HashMap::new();
         for (call, name, prompt) in tasks {
-            let child = children
-                .iter_mut()
-                .find(|c| c.as_ref().is_some_and(|c| was_asked(c, &prompt)))
-                .and_then(Option::take);
-            let Some(child) = child else { continue };
-            let state = if has_replied(&child) {
-                "done"
-            } else if self.doc.finished(call) {
-                "no final reply"
-            } else {
-                "working"
-            };
+            let own = children.iter().enumerate();
+            let own = own.filter_map(|(n, child)| Some((child.fits(&name, &prompt)?, n)));
+            let Some((_, n)) = own.min() else { continue };
+            let child = children.remove(n);
+            let state = child.state(self.doc.finished(call) || self.doc.is_idle());
             links.entry(call).or_default().push(AgentLink {
-                session: child.id,
-                name,
-                messages: child.messages,
+                session: child.session.id,
+                name: doc::clean(&name),
+                messages: child.session.messages,
                 state,
             });
         }
@@ -348,21 +402,76 @@ impl View {
                 self.agents.insert(call, agents);
             }
         }
+        Ok(())
     }
 
     fn has_agent_news(&self, tasks: &[(ItemId, String, String)]) -> bool {
         let settled = |call: &ItemId| {
             let known = self.agents.get(call);
-            known.is_some_and(|a| a.iter().all(|a| a.state == "done"))
+            let asked = tasks.iter().filter(|(c, _, _)| c == call).count();
+            known.is_some_and(|a| {
+                a.len() == asked && a.iter().all(|a| ![WORKING, NO_REPLY].contains(&a.state))
+            })
         };
         !tasks.iter().all(|(call, _, _)| settled(call))
     }
 }
 
-fn was_asked(child: &ChildSession, prompt: &str) -> bool {
-    let asked = child.first_prompt.as_ref();
-    let asked = asked.and_then(|m| m.get("content")?.as_str());
-    asked.is_some_and(|asked| asked.trim_start().starts_with(prompt.trim()))
+const WORKING: &str = "working";
+/// It may only look that way so far.
+const NO_REPLY: &str = "no final reply";
+
+/// A session an agent worked in, and what is known about it.
+struct Agent {
+    session: ChildSession,
+    running: bool,
+    /// How it ended, once it has.
+    record: Option<SubagentResult>,
+    label: Option<String>,
+}
+
+impl Agent {
+    fn new(session: ChildSession, running: &[harness_agent::LiveLaneInfo]) -> Self {
+        let lane = running.iter().find(|lane| lane.id == session.id);
+        // Older records may lack a field. What was asked still identifies it.
+        let record = session.record.clone();
+        let record: Option<SubagentResult> = record.and_then(|r| serde_json::from_value(r).ok());
+        let label = lane.map(|lane| lane.label.clone());
+        Self {
+            running: lane.is_some(),
+            label: label.or_else(|| record.as_ref().map(|r| r.label.clone())),
+            session,
+            record,
+        }
+    }
+
+    /// `None` when it is some other agent. Otherwise the smaller, the likelier:
+    /// what it was asked can begin with what another one was asked in full.
+    fn fits(&self, name: &str, prompt: &str) -> Option<(bool, usize)> {
+        if self.label.as_ref().is_some_and(|label| label != name) {
+            return None;
+        }
+        let asked = self.session.first_prompt.as_ref();
+        let asked = asked.and_then(|m| m.get("content")?.as_str())?.trim_start();
+        let rest = asked.strip_prefix(prompt.trim())?;
+        Some((self.label.is_none(), rest.len()))
+    }
+
+    fn state(&self, over: bool) -> &'static str {
+        if self.running {
+            return WORKING;
+        }
+        match &self.record {
+            Some(record) => match record.status {
+                LaneStatus::Done => "done",
+                LaneStatus::Partial => "stopped early",
+                LaneStatus::Failed => "failed",
+            },
+            None if has_replied(&self.session) => "done",
+            None if over => NO_REPLY,
+            None => WORKING,
+        }
+    }
 }
 
 fn has_replied(child: &ChildSession) -> bool {
@@ -514,6 +623,13 @@ pub(crate) struct Screen {
     pub(crate) pictures: pictures::Pictures,
     /// The terminal shows its own scrollback for now.
     stepped_out: bool,
+    /// The last thing that went wrong, which is only worth saying once.
+    trouble: Option<String>,
+    #[cfg(unix)]
+    takes_stderr: bool,
+    /// A command prints straight into the scrollback, since it can't be captured.
+    #[cfg(unix)]
+    uncaptured: bool,
     clipboard: Clipboard,
     #[cfg(unix)]
     printing: Option<capture::Capture>,
@@ -548,6 +664,11 @@ impl Screen {
             clicked: None,
             pictures: pictures::Pictures::default(),
             stepped_out: false,
+            trouble: None,
+            #[cfg(unix)]
+            takes_stderr: false,
+            #[cfg(unix)]
+            uncaptured: false,
             clipboard: Clipboard::default(),
             #[cfg(unix)]
             printing: None,
@@ -612,25 +733,77 @@ impl Screen {
     }
 
     pub(crate) fn sync(&mut self) {
-        if self.views[0].sync(&self.store) {
-            self.writing.stored();
+        let store = self.store.clone();
+        if let Err(e) = self.sync_views(&store) {
+            let session = &self.views[0].session;
+            self.warn(&format!(
+                "the history of session {session} can't be read: {e}"
+            ));
         }
         #[cfg(unix)]
         for line in self.logs.iter().flat_map(logs::Logs::take) {
             self.views[0].doc.log(&line);
         }
-        let store = self.store.clone();
+    }
+
+    fn sync_views(&mut self, store: &HistoryStore) -> Result<(), HistoryError> {
+        if self.views[0].sync(store)? {
+            self.writing.stored();
+        }
         let top = self.views.len() - 1;
         if top > 0 {
-            self.views[top].sync(&store);
+            let view = &mut self.views[top];
+            view.sync(store)?;
+            let running = crate::endpoint::live_lanes();
+            let running = running.iter().any(|lane| lane.id == view.session);
+            view.doc.set_activity(match running {
+                true => Activity::Untold,
+                false => Activity::Idle,
+            });
         }
-        self.views[top].sync_agents(&store);
+        self.views[top].sync_agents(store)
+    }
+
+    fn warn(&mut self, trouble: &str) {
+        if self.trouble.as_deref() != Some(trouble) {
+            self.trouble = Some(trouble.to_string());
+            let line = format!(
+                "  {} {}",
+                self.ui.red("⚠"),
+                self.ui.cream(&doc::clean(trouble))
+            );
+            self.views[0].doc.note(vec![line]);
+        }
+    }
+
+    pub(crate) fn set_turn(&mut self, running: bool) {
+        self.views[0].doc.set_activity(match running {
+            true => Activity::Told,
+            false => Activity::Idle,
+        });
+    }
+
+    /// What the turn says about a call before its result is stored, which
+    /// happens only once every call made with it has one.
+    pub(crate) fn track_call(&mut self, event: &AgentEvent) {
+        let doc = &mut self.views[0].doc;
+        match event {
+            AgentEvent::ToolStart {
+                call_id, arguments, ..
+            } => doc.start_call(call_id, arguments),
+            AgentEvent::ToolEnd {
+                call_id, result, ..
+            } => doc.set_result(call_id, result),
+            _ => {}
+        }
     }
 
     /// Whether something can change here with no event to say so.
     pub(crate) fn needs_ticks(&self) -> bool {
         let top = &self.views[self.views.len() - 1];
-        self.views.len() > 1 || top.agents.values().flatten().any(|a| a.state == "working")
+        self.views.len() > 1
+            || top.expects_agents
+            || top.agents.values().flatten().any(|a| a.state == WORKING)
     }
 
     /// `activity` goes under whatever is being written, like a running command's
@@ -824,7 +997,7 @@ impl Screen {
         if self.views.len() == 1 {
             rows.extend(self.unstored_rows(cols, 0));
         }
-        let mut out = format!("{}{LEAVE}\x1b[r\x1b[?25h", self.pictures.clear());
+        let mut out = format!("{}{LEAVE}\x1b[?25h", self.pictures.clear());
         for row in rows {
             out.push_str(&format!("\r{row}\x1b[0m\x1b[K\r\n"));
         }
@@ -929,7 +1102,7 @@ impl Screen {
 
     fn find(&mut self, text: String) {
         self.doc().set_query(&text);
-        if self.doc().matches().0 == 0 {
+        if !self.doc().show_match() {
             self.doc().step_match(false);
         }
         if let Focus::Find(finding, _) = &mut self.focus {
@@ -1200,6 +1373,9 @@ impl Screen {
     }
 
     pub(crate) fn drag_on(&mut self) {
+        if !self.drag_pulls() {
+            return;
+        }
         let height = self.height;
         if let Some(selection) = &mut self.selection {
             selection.scroll_by(selection.pull(height), height);

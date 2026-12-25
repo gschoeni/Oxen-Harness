@@ -25,7 +25,8 @@ const POLL_MS: i64 = 20;
 
 pub(super) struct Capture {
     stdout: OwnedFd,
-    stderr: OwnedFd,
+    /// `None` when stderr was sent somewhere else to begin with.
+    stderr: Option<OwnedFd>,
     done: Arc<AtomicBool>,
     reader: JoinHandle<Option<Vec<String>>>,
 }
@@ -33,7 +34,12 @@ pub(super) struct Capture {
 impl Capture {
     /// `make_room` waits for the first output, since a command that prints
     /// nothing shouldn't move anything.
-    pub(super) fn begin(cols: u16, rows: u16, make_room: String) -> io::Result<Self> {
+    pub(super) fn begin(
+        cols: u16,
+        rows: u16,
+        make_room: String,
+        takes_stderr: bool,
+    ) -> io::Result<Self> {
         io::stdout().flush()?;
         let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY)?;
         grantpt(&master)?;
@@ -49,13 +55,22 @@ impl Capture {
         tcsetwinsize(&slave, size)?;
         let stdout = rustix::io::fcntl_dupfd_cloexec(rustix::stdio::stdout(), 3)?;
         let terminal = std::fs::File::from(stdout.try_clone()?);
+        let stderr = match takes_stderr {
+            true => Some(rustix::io::fcntl_dupfd_cloexec(rustix::stdio::stderr(), 3)?),
+            false => None,
+        };
+        rustix::stdio::dup2_stdout(&slave)?;
+        if stderr.is_some() {
+            if let Err(e) = rustix::stdio::dup2_stderr(&slave) {
+                // Nobody reads the pseudo terminal yet, so stdout has to go back.
+                rustix::stdio::dup2_stdout(&stdout)?;
+                return Err(e.into());
+            }
+        }
         let done = Arc::new(AtomicBool::new(false));
         let finished = done.clone();
         let reader =
             std::thread::spawn(move || relay(master, terminal, cols, &make_room, &finished));
-        let stderr = rustix::io::fcntl_dupfd_cloexec(rustix::stdio::stderr(), 3)?;
-        rustix::stdio::dup2_stdout(&slave)?;
-        rustix::stdio::dup2_stderr(&slave)?;
         Ok(Self {
             stdout,
             stderr,
@@ -68,7 +83,9 @@ impl Capture {
     pub(super) fn end(self) -> Option<Vec<String>> {
         let _ = io::stdout().flush();
         let _ = rustix::stdio::dup2_stdout(&self.stdout);
-        let _ = rustix::stdio::dup2_stderr(&self.stderr);
+        if let Some(stderr) = &self.stderr {
+            let _ = rustix::stdio::dup2_stderr(stderr);
+        }
         self.done.store(true, Ordering::Release);
         self.reader.join().unwrap_or_default()
     }

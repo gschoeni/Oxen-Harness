@@ -161,6 +161,7 @@ impl Live {
         // that doesn't fit shows its newest rows.
         let card_budget = media_budget.saturating_sub(media_lines.len());
         // On its own screen the card belongs to the conversation.
+        let owns_screen = screen.is_some();
         let mut card_lines = match screen {
             Some(_) => Vec::new(),
             None => self.tool_card_lines(),
@@ -176,7 +177,11 @@ impl Live {
         sections.push(Section::new(SectionKind::Divider, divider));
         sections.push(Section::new(SectionKind::Queue, queue_lines));
         sections.push(composer);
-        PinnedPlan { sections }
+        let mut plan = PinnedPlan { sections };
+        if owns_screen {
+            plan.fit(self.rows);
+        }
+        plan
     }
 
     /// The scroll region's bottom row for this paint. Anchored, it is the
@@ -522,16 +527,18 @@ impl Live {
 
         // Window the visible rows around the caret when there are more than fit.
         let total = rows.len();
-        let lo = if total <= MAX_INPUT_ROWS {
+        let most = match self.owns_screen() {
+            true => MAX_INPUT_ROWS.min((self.rows as usize).saturating_sub(2).max(1)),
+            false => MAX_INPUT_ROWS,
+        };
+        let lo = if total <= most {
             0
         } else {
             let caret_row = caret.map_or(0, |(row, _)| row);
-            caret_row
-                .saturating_sub(MAX_INPUT_ROWS / 2)
-                .min(total - MAX_INPUT_ROWS)
+            caret_row.saturating_sub(most / 2).min(total - most)
         };
         rows.drain(..lo);
-        rows.truncate(MAX_INPUT_ROWS);
+        rows.truncate(most);
         DraftRows {
             rows,
             prompt_w,

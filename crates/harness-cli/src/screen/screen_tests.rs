@@ -136,7 +136,10 @@ fn an_agent_opens_as_a_conversation_of_its_own() {
     };
     let agent = store.create_session(&meta).unwrap();
     say(&store, &agent, "user", "look around, then report");
-    let mut screen = screen(&store, &session);
+    let mut screen = Screen::new(Ui::plain(), store.clone(), &session, "");
+    screen.set_turn(true);
+    screen.view().checked = Instant::now() - AGENT_NEWS;
+    screen.sync();
     assert!(shows(&mut screen, "scout  1 messages · working"));
     assert!(screen.needs_ticks());
 
@@ -550,4 +553,103 @@ fn a_picture_takes_its_rows_and_a_missing_one_says_where_it_was() {
         panic!("nothing was copied");
     };
     assert_eq!(text.matches("ox.png").count(), 1, "{text}");
+}
+
+#[test]
+fn a_double_click_during_a_turn_keeps_the_whole_word() {
+    let (store, session) = store();
+    say(&store, &session, "user", "see src/main.rs for it");
+    let mut screen = screen(&store, &session);
+    let (row, column) = cell(&mut screen, "main.rs");
+    click(&mut screen, row, column);
+    click(&mut screen, row, column);
+    screen.drag_on();
+    let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+    let copied = screen.key(ctrl_c, false);
+    assert_eq!(copied, Outcome::Copied("src/main.rs".into()));
+}
+
+#[test]
+fn finding_goes_to_the_match_inside_the_item_it_starts_on() {
+    let (store, session) = store();
+    let lines: Vec<String> = (1..=40).map(|l| format!("- line {l} of it")).collect();
+    say(&store, &session, "assistant", &lines.join("\n"));
+    let mut screen = screen(&store, &session);
+    rows(&mut screen);
+    press_ctrl(&mut screen, 'f');
+    for c in "line 3 of".chars() {
+        press(&mut screen, KeyCode::Char(c));
+    }
+    assert!(shows(&mut screen, "line 3 of it"));
+}
+
+#[test]
+fn agents_with_alike_prompts_each_get_their_own_conversation() {
+    let (store, session) = store();
+    let agents = json!({"agents": [{"name": "a", "prompt": "scan"},
+                                   {"name": "b", "prompt": "scan tests"}]});
+    let call = json!({"id": "x", "type": "function",
+                      "function": {"name": "spawn_agents", "arguments": agents.to_string()}});
+    let message = json!({"role": "assistant", "tool_calls": [call]});
+    store.append_message(&session, &message).unwrap();
+    let meta = SessionMeta {
+        parent_session: session.clone(),
+        ..SessionMeta::default()
+    };
+    for prompt in ["scan tests", "scan"] {
+        let agent = store.create_session(&meta).unwrap();
+        say(&store, &agent, "user", prompt);
+        say(&store, &agent, "assistant", &format!("did {prompt}."));
+    }
+    let mut screen = screen(&store, &session);
+    let links = screen.views[0].agents.values().next().unwrap().clone();
+    let asked = |n: usize| {
+        let all = store.stored_messages_after(&links[n].session, -1).unwrap();
+        all[0].message["content"].clone()
+    };
+    assert_eq!((links[0].name.as_str(), asked(0)), ("a", json!("scan")));
+    assert_eq!(asked(1), json!("scan tests"));
+    assert!(shows(&mut screen, "b  2 messages · done"));
+}
+
+#[test]
+fn trouble_reading_the_history_is_said_once() {
+    let (store, session) = store();
+    let mut screen = screen(&store, &session);
+    store
+        .append_raw_message(&session, "user", None, "not json")
+        .unwrap();
+    screen.sync();
+    screen.sync();
+    let rows = rows(&mut screen);
+    let said = rows.iter().filter(|r| r.contains("can't be read"));
+    assert_eq!(said.count(), 1, "{rows:?}");
+}
+
+#[test]
+fn what_the_terminal_showed_at_the_start_is_seen_here_but_not_printed_again() {
+    let (store, session) = store();
+    say(&store, &session, "user", "from before");
+    let mut screen = screen(&store, &session);
+    screen.doc().note_again(vec!["  approvals are OFF".into()]);
+    assert!(shows(&mut screen, "approvals are OFF"));
+    let printed = screen.parting_rows().join("\n");
+    assert!(printed.contains("from before") && !printed.contains("OFF"));
+}
+
+#[test]
+fn the_region_is_reset_before_the_terminals_own_cursor_comes_back() {
+    let (region, screen) = (LEAVE.find("\x1b[r"), LEAVE.find("\x1b[?1049l"));
+    assert!(region.is_some() && region < screen);
+    assert!(!RESTORE.contains("\x1b[r"));
+}
+
+#[tokio::test]
+async fn each_interrupt_goes_to_the_command_that_takes_it() {
+    PASSES_INTERRUPTS.store(true, Ordering::Relaxed);
+    let mut taken = TakesInterrupts::new();
+    assert!(pass_interrupt());
+    taken.next().await;
+    assert!(pass_interrupt());
+    taken.next().await;
 }

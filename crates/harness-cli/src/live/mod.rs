@@ -500,6 +500,7 @@ impl Live {
     /// Start the meter line's elapsed clock (and the working title).
     pub(super) fn begin_elapsed(&mut self) {
         self.turn_started = Some(std::time::Instant::now());
+        self.set_screen_turn(true);
         self.refresh_title();
     }
 
@@ -507,6 +508,7 @@ impl Live {
     /// goes back to idle.
     pub(super) fn end_elapsed(&mut self) {
         self.turn_started = None;
+        self.set_screen_turn(false);
         self.refresh_title();
     }
 

@@ -411,3 +411,73 @@ fn an_image_says_where_it_is() {
     let wanted = ["  ❯ look", &format!("    [image: {path}]"), "    [image]"];
     assert_eq!(text(&mut doc), wanted);
 }
+
+#[test]
+fn a_thought_shows_the_way_our_own_messages_store_it() {
+    for message in [
+        json!({"role": "assistant", "content": "ok",
+               "kept_reasoning": {"author": "m", "field": "reasoning", "text": "hm, oxen"}}),
+        json!({"role": "assistant", "content": "ok", "reasoning": "hm, oxen"}),
+    ] {
+        let mut doc = Doc::new(Ui::plain(), Detail::Steps, PathBuf::new());
+        doc.resize(60, 20);
+        doc.append(stored(0, message));
+        assert!(has(&mut doc, "hm, oxen"));
+    }
+}
+
+fn calling(name: &str, args: &str) -> Doc {
+    let mut doc = Doc::new(Ui::plain(), Detail::All, PathBuf::new());
+    doc.resize(60, 30);
+    let call = json!({"id": "c", "type": "function",
+                      "function": {"name": name, "arguments": args}});
+    doc.append(stored(
+        0,
+        json!({"role": "assistant", "tool_calls": [call]}),
+    ));
+    doc
+}
+
+#[test]
+fn a_call_says_whether_it_waits_runs_or_was_cut_off() {
+    let mut doc = calling("run_shell", r#"{"command":"ls"}"#);
+    assert!(has(&mut doc, "interrupted"));
+    doc.set_activity(Activity::Told);
+    assert!(has(&mut doc, "waiting"));
+    doc.start_call("c", r#"{"command":"ls -la"}"#);
+    assert!(has(&mut doc, "running"));
+    assert!(has(&mut doc, "ls -la"), "it shows what really ran");
+    doc.start_call("c", r#"{"command":"ls -la … [arguments omitted"#);
+    assert!(has(&mut doc, "ls"), "cut arguments show what was asked");
+    doc.set_result("c", "exit_code: 0\nfiles");
+    assert!(has(&mut doc, "2 lines"));
+}
+
+#[test]
+fn a_result_that_came_after_its_call_was_printed_is_printed_too() {
+    let mut doc = calling("run_shell", r#"{"command":"ls"}"#);
+    doc.set_activity(Activity::Told);
+    assert!(!doc.unprinted_rows().is_empty());
+    assert!(doc.unprinted_rows().is_empty());
+    doc.set_result("c", "exit_code: 0\nfound it");
+    assert!(doc.unprinted_rows().join("\n").contains("found it"));
+    assert!(doc.unprinted_rows().is_empty());
+}
+
+#[test]
+fn a_tool_name_or_exit_code_cannot_move_the_cursor() {
+    let mut doc = calling("evil\u{1b}[2J\rtool", "{}");
+    doc.set_result("c", "exit_code: 1\u{1b}[5A\u{7}");
+    let (rows, _) = doc.window();
+    let header = &rows[0].text;
+    assert!(header.contains("tool") && header.contains("exit 1"));
+    assert!(!header.contains(char::is_control), "{header:?}");
+}
+
+#[test]
+fn long_code_keeps_every_space_when_it_wraps() {
+    let line = format!("    let s = \"a   b\";{}  // end", "  x".repeat(20));
+    let rows = markdown_rows(&Ui::plain(), &format!("```\n{line}\n```"), 40);
+    let joined: String = rows.iter().map(|r| plain(r)).collect();
+    assert!(joined.contains(&line), "{rows:?}");
+}

@@ -7,7 +7,7 @@ use std::rc::Rc;
 use crate::markdown::MarkdownStream;
 use crate::theme::Ui;
 
-use super::doc::{clean_lines, gutter, markdown_rows, wrap_drawn, wrap_exact, wrap_plain};
+use super::doc::{clean_lines, gutter, markdown_rows, wrap_drawn_exact, wrap_exact, wrap_plain};
 
 #[derive(Default)]
 pub(crate) struct Writing {
@@ -138,7 +138,8 @@ impl Reply {
             let done: Vec<u8> = out.drain(..=end).collect();
             let done = String::from_utf8_lossy(&done);
             let lines = done.trim_end_matches('\n').split('\n');
-            self.rows.extend(lines.flat_map(|l| wrap_drawn(l, width)));
+            self.rows
+                .extend(lines.flat_map(|l| wrap_drawn_exact(l, width)));
         }
         drop(out);
         let mut rows = self.rows.clone();

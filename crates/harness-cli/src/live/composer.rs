@@ -45,10 +45,10 @@ pub(super) fn stage_paste(text: &str) -> String {
     label
 }
 
-fn staged(label: &str) -> Option<String> {
-    let staged = PASTES.lock().expect("paste registry poisoned");
-    let (_, body) = staged.iter().find(|(staged, _)| staged == label)?;
-    Some(body.clone())
+fn staged(label: &str) -> Result<Option<String>, String> {
+    let staged = PASTES.lock().map_err(|e| e.to_string())?;
+    let found = staged.iter().find(|(staged, _)| staged == label);
+    Ok(found.map(|(_, body)| body.clone()))
 }
 
 /// Expand every staged paste chip in `text` back to the text it stands for.
@@ -330,21 +330,22 @@ impl Composer {
         true
     }
 
-    pub(super) fn open_paste_at(&mut self, at: usize) -> bool {
+    /// Returns whether there was one to open. A failure leaves the draft alone.
+    pub(super) fn open_paste_at(&mut self, at: usize) -> Result<bool, String> {
         if at >= self.buf.len() {
-            return false;
+            return Ok(false);
         }
         let Some((start, end)) = chip_span(&self.buf, at) else {
-            return false;
+            return Ok(false);
         };
         let label: String = self.buf[start..end].iter().collect();
-        let Some(body) = staged(&label) else {
-            return false;
+        let Some(body) = staged(&label)? else {
+            return Ok(false);
         };
         let body: Vec<char> = body.chars().collect();
         self.cursor = start + body.len();
         self.buf.splice(start..end, body);
-        true
+        Ok(true)
     }
 
     /// Replace the whole buffer (history recall), caret at the end.
