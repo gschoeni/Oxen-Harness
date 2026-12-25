@@ -5,9 +5,11 @@ import math
 import os
 import secrets
 import threading
+from collections import Counter
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from time import monotonic
 
 import httpx
 
@@ -55,6 +57,73 @@ def charge(status, usage):
     return estimate(usage)
 
 
+def budget_summary(path: Path) -> str:
+    # Legacy ledgers have direct charges. New settlements are deltas against
+    # a prior reservation for the same job, even with interleaved workers.
+    pending = Counter()
+    usage = []
+    unpriced = 0
+    with path.open() as stream:
+        for line in stream:
+            row = json.loads(line)
+            job, amount = row["job"], row["charge"]
+            if row["status"] == "reserved":
+                pending[job] += 1
+                continue
+            if pending[job]:
+                amount += RESERVE
+                pending[job] -= 1
+            if amount == RESERVE:
+                unpriced += amount
+            else:
+                usage.append(amount)
+    estimate = math.fsum(usage)
+    unsettled = sum(pending.values()) * RESERVE
+    return (
+        f"Estimated usage ${estimate:.3f} · unpriced ${unpriced:.3f} · "
+        f"unsettled ${unsettled:.3f} · cap total ${estimate + unpriced + unsettled:.3f}"
+    )
+
+
+def retry_seconds(status, headers):
+    delay = headers.get("retry-after", "")
+    if (
+        status in (429, 502, 503, 504, 529)
+        and len(delay) <= 9
+        and delay.isascii()
+        and delay.isdecimal()
+    ):
+        return int(delay)
+    return None
+
+
+class Cooldown:
+    """One provider and credential per meter. Never park a paid slot waiting."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.until = 0
+        self.gateways = 0
+
+    def remaining(self):
+        with self.lock:
+            return max(0, math.ceil(self.until - monotonic()))
+
+    def observe(self, status, delay):
+        with self.lock:
+            if status == 200:
+                self.gateways = 0
+            elif status in (502, 503, 504):
+                # Mirror the client's short exponential backoff for gateway
+                # errors without telling every other worker to try at once.
+                self.gateways = min(self.gateways + 1, 4)
+                if delay is None:
+                    delay = 2 ** (self.gateways - 1)
+            if delay is not None:
+                self.until = max(self.until, monotonic() + delay)
+            return delay
+
+
 class Ledger:
     def __init__(self, path: Path, limit: float):
         if not math.isfinite(limit) or limit < RESERVE:
@@ -98,6 +167,7 @@ def serve(ledger: Ledger, *, model_concurrency: int = 3, queue_timeout: float = 
     if model_concurrency < 1:
         raise ValueError("At least one model request must be allowed")
     slots = threading.BoundedSemaphore(model_concurrency)
+    cooldown = Cooldown()
     token = secrets.token_hex(32)
     key = os.environ["OXEN_API_KEY"]
 
@@ -134,17 +204,26 @@ def serve(ledger: Ledger, *, model_concurrency: int = 3, queue_timeout: float = 
                 self.send_error(429)
                 return
             try:
-                error = self.forward(label, data)
+                if remaining := cooldown.remaining():
+                    error, delay = 429, remaining
+                else:
+                    error, delay = self.forward(label, data)
             finally:
                 slots.release()
             # The caller can retry as soon as it sees a rejection. Settle
             # the previous reservation before making that retry possible.
             if error is not None:
-                self.send_error(error)
+                if delay is None:
+                    self.send_error(error)
+                else:
+                    self.send_response(error)
+                    self.send_header("Retry-After", str(delay))
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
 
-        def forward(self, label, data) -> int | None:
+        def forward(self, label, data) -> tuple[int | None, int | None]:
             if not ledger.reserve(label):
-                return 402
+                return 402, None
             status = 502
             usage = None
             sent = False
@@ -156,8 +235,11 @@ def serve(ledger: Ledger, *, model_concurrency: int = 3, queue_timeout: float = 
                     json=data,
                 ) as response:
                     status = response.status_code
+                    delay = cooldown.observe(
+                        status, retry_seconds(status, response.headers)
+                    )
                     if status != 200:
-                        return status
+                        return status, delay
                     self.send_response(200)
                     self.send_header("Content-Type", "text/event-stream")
                     self.end_headers()
@@ -173,10 +255,10 @@ def serve(ledger: Ledger, *, model_concurrency: int = 3, queue_timeout: float = 
                         self.wfile.write((line + "\n").encode())
             except (OSError, httpx.HTTPError):
                 if not sent:
-                    return 502
+                    return 502, cooldown.observe(502, None)
             finally:
                 ledger.finish(label, status, charge(status, usage))
-            return None
+            return None, None
 
     with (
         httpx.Client(timeout=185) as client,

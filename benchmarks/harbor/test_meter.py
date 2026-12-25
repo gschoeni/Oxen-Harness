@@ -6,6 +6,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import httpx
+
 from meter import MODEL, Ledger, estimate, serve, valid_request
 
 
@@ -130,3 +131,77 @@ class MeterTests(unittest.TestCase):
                 self.assertEqual([job.result() for job in first], [529, 529])
                 self.assertEqual(request(), 529)
                 self.assertEqual(ledger.spent, 0)
+
+    def test_budget_separates_estimates_unpriced_and_unsettled_after_restart(self):
+        from meter import budget_summary
+
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "meter.jsonl"
+            path.write_text('{"job":"legacy","status":200,"charge":0.03}\n')
+            ledger = Ledger(path, 10)
+            self.assertTrue(ledger.reserve("outstanding"))
+            for status, amount in [(503, 1), (200, 1), (200, 0.09), (429, 0)]:
+                self.assertTrue(ledger.reserve("done"))
+                ledger.finish("done", status, amount)
+            summary = budget_summary(path)
+            self.assertIn("usage $0.120", summary)
+            self.assertIn("unpriced $2.000", summary)
+            self.assertIn("unsettled $1.000", summary)
+            self.assertIn("total $3.120", summary)
+            self.assertAlmostEqual(Ledger(path, 10).spent, 3.12)
+
+    def test_workers_share_retry_delays_without_another_request_or_reservation(self):
+        from meter import retry_seconds
+
+        for value in ["+1", "12, 3", "private", "0.5", "1234567890"]:
+            self.assertIsNone(retry_seconds(503, httpx.Headers({"retry-after": value})))
+        self.assertIsNone(retry_seconds(400, httpx.Headers({"retry-after": "3"})))
+        replies = iter(
+            [
+                httpx.Response(
+                    503, headers={"Retry-After": "17", "x-private": "secret"}
+                ),
+                httpx.Response(429),
+            ]
+        )
+        now = 100
+        with (
+            TemporaryDirectory() as tmp,
+            httpx.Client(trust_env=False, timeout=5) as guest,
+            patch.dict("os.environ", {"OXEN_API_KEY": "fake"}),
+            patch(
+                "meter.httpx.Client",
+                return_value=httpx.Client(
+                    transport=httpx.MockTransport(lambda _: next(replies))
+                ),
+            ),
+            patch("meter.monotonic", side_effect=lambda: now),
+        ):
+            ledger = Ledger(Path(tmp) / "ledger.jsonl", 3)
+            with serve(ledger) as (port, token):
+
+                def request(job):
+                    return guest.post(
+                        f"http://127.0.0.1:{port}/{job}/v1/chat/completions",
+                        json={
+                            "model": MODEL,
+                            "stream": True,
+                            "reasoning_effort": "low",
+                            "max_tokens": 10,
+                        },
+                        headers={"Authorization": "Bearer " + token},
+                    )
+
+                first = request("a")
+                self.assertEqual(first.status_code, 503)
+                self.assertEqual(first.headers["retry-after"], "17")
+                self.assertNotIn("x-private", first.headers)
+                now += 2.5
+                second = request("b")
+                self.assertEqual(second.status_code, 429)
+                self.assertEqual(second.headers["retry-after"], "15")
+                self.assertEqual(len(ledger.path.read_text().splitlines()), 2)
+                now += 14.5
+                self.assertEqual(request("c").status_code, 429)
+                self.assertEqual(len(ledger.path.read_text().splitlines()), 4)
+                self.assertEqual(ledger.spent, 1)

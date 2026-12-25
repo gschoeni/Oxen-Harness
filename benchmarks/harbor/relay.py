@@ -5,6 +5,8 @@ import base64
 import os
 
 import httpx
+
+from meter import retry_seconds
 from oxen import Oxen
 
 # Guest requests have no destination or headers. The host fixes both. Use
@@ -21,7 +23,10 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(400)
             return
         print(base64.b64encode(self.rfile.read(size)).decode(),flush=True)
-        self.send_response(int(input()))
+        status, _, delay = input().partition(" ")
+        self.send_response(int(status))
+        if delay:
+            self.send_header("Retry-After",str(int(delay)))
         self.send_header('Content-Type','text/event-stream')
         self.end_headers()
         while line:=input():
@@ -44,7 +49,9 @@ async def pump(process, client, base, token):
                 "Content-Type": "application/json",
             },
         ) as response:
-            process.stdin.write(f"{response.status_code}\n".encode())
+            delay = retry_seconds(response.status_code, response.headers)
+            hint = "" if delay is None else f" {delay}"
+            process.stdin.write(f"{response.status_code}{hint}\n".encode())
             async for block in response.aiter_bytes():
                 if block:
                     process.stdin.write(base64.b64encode(block) + b"\n")
