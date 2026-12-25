@@ -37,6 +37,7 @@ mod queue;
 mod render;
 mod repl;
 mod repl_loop;
+mod screen;
 mod speed;
 mod spend;
 mod theme;
@@ -88,6 +89,12 @@ struct Args {
     /// `--resume` opens a picker over this project's recent trails.
     #[arg(long, value_name = "SESSION_ID", num_args = 0..=1, default_missing_value = "")]
     resume: Option<String>,
+
+    /// Print the conversation into the terminal's own scrollback, leaving out
+    /// the screen that scrolls, folds, and searches it. Also
+    /// `OXEN_HARNESS_INLINE=1`.
+    #[arg(long)]
+    inline: bool,
 
     /// Run one turn headlessly and exit, printing the model's reply on stdout:
     /// `-p "fix the flaky test"`. With no prompt, the whole of a piped stdin is
@@ -594,23 +601,21 @@ async fn main() -> Result<()> {
         &session,
         commands::resume::BANNER_TRAILS,
     );
-    print!(
-        "{}",
-        theme::banner(
-            &ui,
-            &base_url,
-            &model,
-            &workspace.root().display().to_string(),
-            &session,
-            &theme::BannerFacts {
-                tokens_used: commands::usage::total_tokens(&store),
-                spend: commands::usage::total_spend(&store),
-                weather: Some(almanac::weather()),
-                recent: &recent,
-                version: commands::update::banner_value(&ui, commands::update::known()),
-            },
-        )
+    let banner = theme::banner(
+        &ui,
+        &base_url,
+        &model,
+        &workspace.root().display().to_string(),
+        &session,
+        &theme::BannerFacts {
+            tokens_used: commands::usage::total_tokens(&store),
+            spend: commands::usage::total_spend(&store),
+            weather: Some(almanac::weather()),
+            recent: &recent,
+            version: commands::update::banner_value(&ui, commands::update::known()),
+        },
     );
+    print!("{banner}");
     // No blank line after the banner: the idle prompt sets itself off with
     // one, and the cursor's own row is the spacer above the pinned meters.
     if args.yolo {
@@ -642,6 +647,8 @@ async fn main() -> Result<()> {
     // an explicit `OXEN_HARNESS_CLASSIC_INPUT` fall back to the classic readline.
     let use_box = live_enabled(&ui) && std::env::var_os("OXEN_HARNESS_CLASSIC_INPUT").is_none();
     let result = if use_box {
+        let _screen =
+            owns_screen(&args).then(|| screen::Session::open(&ui, &store, &session, &banner));
         run_box_repl(&mut agent, &mut ui, &ctx).await
     } else {
         run_classic_repl(&mut agent, &mut ui, &ctx).await
@@ -656,6 +663,10 @@ async fn main() -> Result<()> {
     result?;
     // `/update` installed a new binary: become it, on the same session.
     commands::update::relaunch_if_requested()
+}
+
+fn owns_screen(args: &Args) -> bool {
+    cfg!(unix) && !args.inline && std::env::var_os("OXEN_HARNESS_INLINE").is_none()
 }
 
 #[cfg(test)]

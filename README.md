@@ -588,13 +588,42 @@ on an empty idle composer opens the rewind picker); **Ctrl-C** is the staged
 clear → confirm → exit. Multi-line pastes keep their lines, and a big paste
 collapses to a `[Paste #1, +240 lines]` chip that expands on send. Type `@`
 and a few letters to complete a workspace path (`look at @src/ma` → `@src/main.rs`),
-and `/help` lists every key.
+and the help page lists every key and command: press `?` with nothing typed, or
+**F1** anywhere, or click `? help`.
 
-While a shell command runs, its last few lines of output stream in a card
+The whole conversation stays in reach, at three levels of detail. **Ctrl+O**
+moves between them:
+
+- **conversation** is what you said and what the agent answered.
+- **steps** adds one line for each thought, tool call, and agent on the way.
+- **everything** opens them all.
+
+Scroll with the wheel or **PgUp**/**PgDn**, even while a reply is streaming or
+a question is waiting: what you are reading stays where it is. The message being answered stays on the
+top line, and clicking it goes there. What arrives meanwhile is counted on the
+line above the composer, and clicking that goes to the end. **Ctrl+P** and
+**Ctrl+N** jump between your messages and **Ctrl+F** finds text, even inside
+folded steps, without leaving your draft.
+
+**Tab** on an empty composer moves the keys into the conversation. From there
+**↑**/**↓** walk it, **Enter** opens or folds the item you are on (an agent
+opens as a whole conversation of its own), **r** shows the stored JSON, **y**
+copies, and **Esc** goes back to writing. Clicking folds too, dragging
+selects, and **Ctrl+C** copies the selection. When you leave, the conversation is printed into your terminal at the
+level it was showing.
+
+The terminal can't select, copy, or find in this conversation the way it does
+in its own scrollback. Dragging covers only what the window shows, and **y**
+copies a whole message. If the harness is killed, the terminal is left without
+the conversation, and `oxen-harness -c` reopens it.
+
+`--inline` (or `OXEN_HARNESS_INLINE=1`) prints the conversation straight into
+the terminal's scrollback, where Ctrl+O shows the last tool result. Windows
+always uses that view.
+
+While a shell command runs, its last few lines of output stream
 under the conversation, so a build or a test run is visibly working instead
-of hiding behind a spinner. When it ends the card seals into one line —
-`└─ exit_code: 0 (+42 lines · ctrl+o expands)` — and **Ctrl+O** prints the
-full result. The meter above the prompt shows the git branch, the permission
+of hiding behind a spinner. The meter above the prompt shows the git branch, the permission
 mode, an elapsed timer while a turn runs, the context fill, and what the
 session has cost (`/usage` and `/model` have the breakdowns); the terminal
 title reads `🐂 ⠋ project` while working and `🐂 ! project` when a question
@@ -662,12 +691,13 @@ Drop a screenshot onto the terminal, paste one with **Ctrl+V**, or type
 `@shot.png`, and it becomes an `[Image #1]` chip in the composer (Backspace
 removes the whole chip). At send time the image is shrunk to a 1568 px
 longest edge (tiny icons are grown to 200 px, which some providers insist
-on), the echo says what went — `shot.png (1568×882, from 4000×2250)` — and on
-a terminal that draws pictures (kitty, Ghostty, WezTerm, iTerm2) a thumbnail
-appears under it. The same goes for images the agent produces or reads:
-`read_file` on a PNG hands the model the picture instead of bytes, and the
-terminal shows it inline after `🖼 image attached for the model`. Set
-`OXEN_HARNESS_IMAGES=off` to keep pictures out of the transcript. Copying a
+on), and the echo says what went — `shot.png (1568×882, from 4000×2250)`. For
+images the agent reads, `read_file` on a PNG hands the model the picture
+instead of bytes, after `🖼 image attached for the model`. The harness's own
+screen doesn't draw pictures yet and shows where each one is saved. With
+`--inline`, a terminal that draws pictures (kitty, Ghostty, WezTerm, iTerm2)
+shows the ones you attach and the ones the agent makes or reads. Set
+`OXEN_HARNESS_IMAGES=off` to keep them out of the transcript. Copying a
 file in Finder and pasting attaches the file, not Finder's icon. Links in
 replies are clickable where the terminal supports it, and **Ctrl+G** opens the
 draft in `$EDITOR`.
@@ -698,8 +728,8 @@ a stronger model, and saves everything under `generations/` in the project
   every call.
 - **Seeing it.** The desktop shows each generation in the chat and in a
   Gallery dock (a Midjourney-style feed of the project's media, with
-  use-as-reference, open, and copy-prompt). The terminal draws images inline
-  (kitty, ghostty, WezTerm, iTerm2) and `/gallery` opens a picker over past
+  use-as-reference, open, and copy-prompt). With `--inline`, the terminal
+  draws images (kitty, ghostty, WezTerm, iTerm2), and `/gallery` opens a picker over past
   generations to open one or stage it as a reference chip. Videos render in
   the background and their result is delivered to the agent when done.
 - **From the terminal to the desktop.** `oxen-harness ui <dir> --gallery`

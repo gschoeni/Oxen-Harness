@@ -505,6 +505,25 @@ pub struct HistoryStore {
     conn: Mutex<Connection>,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChildSession {
+    pub id: String,
+    pub messages: usize,
+    pub first_prompt: Option<serde_json::Value>,
+    pub last_message: Option<serde_json::Value>,
+}
+
+/// One stored message, for showing a conversation rather than resuming it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StoredMessage {
+    pub seq: i64,
+    /// Unix seconds.
+    pub created_at: i64,
+    /// Written by the harness in the user's role.
+    pub synthetic: bool,
+    pub message: serde_json::Value,
+}
+
 impl HistoryStore {
     /// Open (creating if needed) a store at `path`, running migrations.
     ///
@@ -1129,6 +1148,64 @@ impl HistoryStore {
         Ok(out)
     }
 
+    /// Pass -1 for every message.
+    pub fn stored_messages_after(
+        &self,
+        session_id: &str,
+        after_seq: i64,
+    ) -> Result<Vec<StoredMessage>, HistoryError> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT seq, created_at, synthetic, raw_json FROM messages
+             WHERE session_id = ?1 AND seq > ?2 ORDER BY seq ASC",
+        )?;
+        let rows = stmt.query_map(rusqlite::params![session_id, after_seq], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (seq, created_at, synthetic, raw) = row?;
+            out.push(StoredMessage {
+                seq,
+                created_at,
+                synthetic,
+                message: serde_json::from_str(&raw)?,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Only the ones it started directly, oldest first.
+    pub fn child_sessions(&self, session_id: &str) -> Result<Vec<ChildSession>, HistoryError> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT s.id,
+                    (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id),
+                    (SELECT raw_json FROM messages m WHERE m.session_id = s.id
+                      AND m.role = 'user' ORDER BY seq ASC LIMIT 1),
+                    (SELECT raw_json FROM messages m WHERE m.session_id = s.id
+                      ORDER BY seq DESC LIMIT 1)
+             FROM sessions s WHERE s.parent_session = ?1
+             ORDER BY s.created_at ASC, s.id ASC",
+        )?;
+        let parse = |raw: Option<String>| raw.and_then(|raw| serde_json::from_str(&raw).ok());
+        let rows = stmt.query_map([session_id], |row| {
+            Ok(ChildSession {
+                id: row.get(0)?,
+                messages: row.get(1)?,
+                first_prompt: parse(row.get(2)?),
+                last_message: parse(row.get(3)?),
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(HistoryError::from)
+    }
+
     /// Save the agent's compact active context through a persisted message seq.
     pub fn save_context_snapshot<T: Serialize>(
         &self,
@@ -1165,6 +1242,20 @@ impl HistoryStore {
             .optional()?;
         row.map(|(seq, raw)| Ok((seq, serde_json::from_str(&raw)?)))
             .transpose()
+    }
+
+    /// The last message the latest compaction covers. The model has a shorter
+    /// version of everything up to it, and every message after it whole.
+    pub fn compacted_through(&self, session_id: &str) -> Result<Option<i64>, HistoryError> {
+        use rusqlite::OptionalExtension;
+        let conn = self.lock()?;
+        conn.query_row(
+            "SELECT through_seq FROM context_snapshots WHERE session_id = ?1",
+            [session_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(HistoryError::from)
     }
 
     /// Save one compact, typed projection owned by an agent feature.
@@ -2076,6 +2167,7 @@ mod tests {
             store.context_snapshot(&session).unwrap().unwrap();
         let later: Vec<Message> = store.messages_typed_after(&session, seq).unwrap();
         assert_eq!(seq, 0);
+        assert_eq!(store.compacted_through(&session).unwrap(), Some(0));
         assert_eq!(compact[0].content, "summary");
         assert_eq!(later[0].content, "new");
     }
@@ -3185,6 +3277,55 @@ mod tests {
             )
             .unwrap();
         assert_eq!(store.rewind_cut(&empty, 0).unwrap(), -1);
+    }
+
+    #[test]
+    fn child_sessions_say_what_was_asked_and_where_they_got_to() {
+        let store = HistoryStore::open_in_memory().unwrap();
+        let parent = store.create_session(&SessionMeta::default()).unwrap();
+        let child = SessionMeta {
+            parent_session: parent.clone(),
+            ..SessionMeta::default()
+        };
+        let child = store.create_session(&child).unwrap();
+        let say = |role: &str, text: &str| {
+            let message = serde_json::json!({"role": role, "content": text});
+            store.append_message(&child, &message).unwrap();
+        };
+        say("system", "rules");
+        say("user", "look around");
+        say("assistant", "nothing here");
+        let children = store.child_sessions(&parent).unwrap();
+        assert_eq!(children.len(), 1);
+        assert_eq!(
+            (children[0].id.as_str(), children[0].messages),
+            (child.as_str(), 3)
+        );
+        let text = |m: &Option<serde_json::Value>| m.as_ref().unwrap()["content"].clone();
+        assert_eq!(text(&children[0].first_prompt), "look around");
+        assert_eq!(text(&children[0].last_message), "nothing here");
+    }
+
+    #[test]
+    fn stored_messages_come_with_who_wrote_them() {
+        let store = HistoryStore::open_in_memory().unwrap();
+        let session = store.create_session(&SessionMeta::default()).unwrap();
+        for (text, synthetic) in [("typed", false), ("a reminder", true)] {
+            let raw = serde_json::json!({"role": "user", "content": text}).to_string();
+            if synthetic {
+                store
+                    .append_raw_synthetic_message(&session, "user", None, &raw)
+                    .unwrap();
+            } else {
+                store
+                    .append_raw_message(&session, "user", None, &raw)
+                    .unwrap();
+            }
+        }
+        let all = store.stored_messages_after(&session, -1).unwrap();
+        let authors: Vec<_> = all.iter().map(|m| (m.seq, m.synthetic)).collect();
+        assert_eq!(authors, [(0, false), (1, true)]);
+        assert_eq!(store.stored_messages_after(&session, 0).unwrap(), all[1..]);
     }
 
     #[test]

@@ -7,6 +7,7 @@ use std::io::{self, IsTerminal, Write};
 use crossterm::event::{self, Event, KeyEvent, KeyEventKind};
 use crossterm::{cursor, queue, terminal};
 
+use crate::screen::behind;
 use crate::theme::Ui;
 
 use super::core::{on_key, one_line, truncate, wrap, Choice, Outcome, Question, State};
@@ -329,19 +330,19 @@ fn finish(
     selected: &[String],
     prev_lines: usize,
 ) -> io::Result<()> {
-    clear_block(out, prev_lines)?;
-    print_question_line(ui, out, q.header, q.question)?;
-    print_chosen(ui, out, selected)
-}
-
-fn print_question_line(
-    ui: &Ui,
-    out: &mut io::Stdout,
-    header: &str,
-    question: &str,
-) -> io::Result<()> {
     let width = terminal::size().map(|(w, _)| w as usize).unwrap_or(80);
-    for line in question_echo(ui, header, question, width) {
+    let mut answered = question_echo(ui, q.header, q.question, width);
+    answered.push(format!(
+        "  {} {} {}",
+        ui.accent("│"),
+        ui.green("✓ chosen:"),
+        ui.cream(&selected.join(", "))
+    ));
+    if behind::add(&answered) {
+        return Ok(());
+    }
+    clear_block(out, prev_lines)?;
+    for line in answered {
         write!(out, "{line}\r\n")?;
     }
     out.flush()
@@ -394,22 +395,14 @@ fn question_echo(ui: &Ui, header: &str, question: &str, width: usize) -> Vec<Str
         .collect()
 }
 
-fn print_chosen(ui: &Ui, out: &mut io::Stdout, selected: &[String]) -> io::Result<()> {
-    write!(
-        out,
-        "  {} {} {}\r\n",
-        ui.accent("│"),
-        ui.green("✓ chosen:"),
-        ui.cream(&selected.join(", "))
-    )?;
-    out.flush()
-}
-
 /// Redraw a block of lines in place: move up over the previous frame, clear
 /// down, and print the new one — held as one synchronized frame (mode 2026)
 /// so the clear is never visible on its own. Returns the new frame's line
 /// count.
 pub(crate) fn draw_block(out: &mut io::Stdout, lines: &[String], prev: usize) -> io::Result<usize> {
+    if behind::draw(out, lines)? {
+        return Ok(lines.len());
+    }
     write!(out, "{}", crate::ansi::SYNC_BEGIN)?;
     if prev > 0 {
         queue!(
@@ -428,6 +421,9 @@ pub(crate) fn draw_block(out: &mut io::Stdout, lines: &[String], prev: usize) ->
 
 /// Erase a previously drawn block (see [`draw_block`]).
 pub(crate) fn clear_block(out: &mut io::Stdout, prev: usize) -> io::Result<()> {
+    if behind::draw(out, &[])? {
+        return Ok(());
+    }
     if prev > 0 {
         queue!(
             out,
@@ -440,7 +436,11 @@ pub(crate) fn clear_block(out: &mut io::Stdout, prev: usize) -> io::Result<()> {
 }
 
 pub(crate) fn read_key() -> io::Result<Option<KeyEvent>> {
-    match event::read()? {
+    let event = event::read()?;
+    if behind::scroll(&event) {
+        return Ok(None);
+    }
+    match event {
         // Windows reports key release events too; act only on presses.
         Event::Key(k) if k.kind == KeyEventKind::Press => Ok(Some(k)),
         _ => Ok(None),

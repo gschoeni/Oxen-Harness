@@ -53,6 +53,11 @@ impl Live {
         self.md = None;
         self.thinking = Default::default();
         self.writing.clear();
+        if self.owns_screen() {
+            self.begin_thinking();
+            self.render();
+            return;
+        }
         self.write_region("\n");
         self.last_write = LastWrite::Blank;
         // Carve the region before the spinner claims its rows in it.
@@ -63,6 +68,11 @@ impl Live {
 
     /// Flush any open Markdown and stop the spinner at the end of a turn.
     pub(super) fn finish(&mut self) {
+        self.end_attempt();
+        self.keep_unstored();
+    }
+
+    fn end_attempt(&mut self) {
         self.stop_spinner();
         self.flush_thinking();
         self.end_markdown();
@@ -109,6 +119,20 @@ impl Live {
     pub(super) fn on_event(&mut self, event: &AgentEvent, paused: &Arc<AtomicBool>) {
         self.track_writing(event);
         self.track_tool_card(event);
+        // Nearly everything there is to show about an event is in the message
+        // that was stored just before it.
+        if !matches!(
+            event,
+            AgentEvent::Token(_)
+                | AgentEvent::Reasoning(_)
+                | AgentEvent::ToolDelta { .. }
+                | AgentEvent::ToolProgress { .. }
+        ) {
+            self.sync_screen();
+        }
+        if let (AgentEvent::Retrying { .. }, Some(screen)) = (event, &self.screen) {
+            screen.borrow_mut().writing.start_over();
+        }
         let cue = cue_for(&self.ui, event);
         // Tokens arrive at streaming rate and change nothing in the pinned
         // chrome — their text lands instantly through the markdown writer, and
@@ -138,7 +162,7 @@ impl Live {
             Cue::Block { lines, then } => {
                 self.stop_spinner();
                 self.end_markdown();
-                if !lines.is_empty() {
+                if !lines.is_empty() && self.is_news(event) {
                     self.write_region(&format!("{}\n", lines.join("\n")));
                 }
                 self.begin(then);
@@ -149,7 +173,9 @@ impl Live {
             Cue::FleetStart { lines } => {
                 self.stop_spinner();
                 self.end_markdown();
-                self.write_region(&format!("{}\n", lines.join("\n")));
+                if self.is_news(event) {
+                    self.write_region(&format!("{}\n", lines.join("\n")));
+                }
                 self.begin_thinking();
                 self.request_paint();
             }
@@ -221,7 +247,9 @@ impl Live {
         // pinned area dirty. (Events arrive many-per-poll through the turn
         // future's synchronous callback, so the flush lives here, not in the
         // select loop.)
-        if !defer_flush {
+        if defer_flush {
+            self.flush_frame();
+        } else {
             self.flush_paint();
         }
     }
@@ -247,7 +275,7 @@ impl Live {
             }
             // The next attempt writes the call again from the start, which ends
             // this one as surely as an interrupt would.
-            AgentEvent::Retrying { .. } => return self.finish(),
+            AgentEvent::Retrying { .. } => return self.end_attempt(),
             AgentEvent::Throughput(_) | AgentEvent::Usage { .. } => return,
             _ => {
                 if self.writing.is_empty() {
@@ -313,6 +341,13 @@ impl Live {
     }
 
     fn on_token(&mut self, t: &str) {
+        if let Some(screen) = self.screen.clone() {
+            if screen.borrow_mut().writing.say(&self.ui, t) {
+                self.begin_streaming();
+            }
+            self.request_paint();
+            return;
+        }
         if self.md.is_none() {
             self.stop_spinner();
             // Set the text off from the line above it — unless the row above
@@ -349,6 +384,11 @@ impl Live {
     /// Thinking goes into the transcript dimmed behind a rule, a line at a
     /// time, with the spinner still running under it.
     fn on_thinking(&mut self, t: &str) {
+        if let Some(screen) = &self.screen {
+            screen.borrow_mut().writing.think(t);
+            self.request_paint();
+            return;
+        }
         if self.md.is_some() {
             self.stop_spinner();
             self.end_markdown();
@@ -403,6 +443,10 @@ impl Live {
     /// pinned area follows the conversation the region is grown first, so a
     /// freshly started spinner has its rows without scrolling the output.
     pub(super) fn sync_tail(&mut self) {
+        if self.owns_screen() {
+            self.request_paint();
+            return;
+        }
         if self.spinner.is_some() {
             if !self.region.has_tail() {
                 self.follow_conversation();
@@ -428,6 +472,13 @@ impl Live {
     /// write and redrawn below, so mid-turn announcements (steering, retry
     /// notices) can never land on the spinner's line.
     fn write_region(&mut self, text: &str) {
+        if let Some(screen) = &self.screen {
+            let lines: Vec<String> = text.trim_end().lines().map(str::to_string).collect();
+            if !lines.is_empty() {
+                screen.borrow_mut().note(lines);
+            }
+            return;
+        }
         // A line landing right under streamed text gets one blank row first.
         if self.last_write == LastWrite::Text && text != "\n" {
             self.region_write("\n");
@@ -452,6 +503,11 @@ impl Live {
     /// blank rows. Drawn before the rows exist, it spills over the meter and
     /// composer.
     pub(super) fn print_image(&mut self, placed: &crate::graphics::Placed) {
+        // The harness's own screen rewrites its rows one by one as it scrolls,
+        // and a picture spanning several of them wouldn't survive that.
+        if self.owns_screen() {
+            return;
+        }
         if self.last_write == LastWrite::Text {
             self.region_write("\n");
         }

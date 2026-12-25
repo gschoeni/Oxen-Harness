@@ -269,6 +269,7 @@ pub(crate) async fn read_idle(
                 s.fleet_tick_due(),
                 s.media_tick_due(),
                 s.memory_tick_due(),
+                s.screen_tick_due(),
                 board.due(ui, Instant::now()),
             ]
             .into_iter()
@@ -312,6 +313,9 @@ pub(crate) async fn read_idle(
                     if s.tick_memory() {
                         s.request_paint();
                     }
+                    if s.tick_screen() {
+                        s.request_paint();
+                    }
                     s.flush_paint();
                     continue;
                 }
@@ -326,10 +330,9 @@ pub(crate) async fn read_idle(
                 {
                     break Idle::Label;
                 }
-                let action = state.borrow_mut().handle_key(key, queue.len());
+                let action = state.borrow_mut().idle_key(key, queue.len());
                 if !matches!(action, KeyAction::Interrupt) {
                     guard.disarm();
-                    state.borrow_mut().set_notice(None);
                 }
                 let residual = apply_action(&mut state.borrow_mut(), queue, action);
                 match residual {
@@ -412,6 +415,7 @@ pub(crate) async fn read_idle(
                 s.insert_paste(&text);
                 s.render();
             }
+            Some(Event::Mouse(mouse)) => state.borrow_mut().screen_mouse(mouse),
             Some(_) => {}
             None => break Idle::Exit,
         }
@@ -435,8 +439,14 @@ pub(crate) async fn read_idle(
     // one row clear of the reply — the same single blank row that separates
     // every block.
     if let Idle::Submit(text) = &result {
-        let (_, styled) = composer_prompt(ui, queue.len());
-        println!("\n{styled}{}", ui.cream(text));
+        if crate::screen::current().is_none() {
+            let (_, styled) = composer_prompt(ui, queue.len());
+            println!("\n{styled}{}", ui.cream(text));
+        } else if !stackable(text) {
+            // The harness's own screen shows a message as itself. Only a command
+            // leaves nothing else to say what was asked for.
+            println!("  {} {}", ui.accent("❯"), ui.strong(&ui.cream(text)));
+        }
     }
     // The echo above shows what the composer showed (paste chips and all); the
     // caller gets the real text those chips stand for.
@@ -616,6 +626,7 @@ async fn run_one_turn(
 
     {
         let mut s = state.borrow_mut();
+        s.show_asked(&text);
         s.begin_turn(queue.items());
         // Start the meter line's elapsed clock and flip the title to working.
         s.begin_elapsed();
@@ -778,6 +789,7 @@ async fn run_one_turn(
                         s.insert_paste(&text);
                         s.render();
                     }
+                    Some(Event::Mouse(mouse)) => state.borrow_mut().screen_mouse(mouse),
                     Some(_) => {}
                     None => {}
                 }
@@ -793,6 +805,7 @@ async fn run_one_turn(
                     s.request_paint();
                 }
                 s.tick_spinner();
+                s.sync_screen();
                 // The meter line's spinner + whole-second timer (and the
                 // matching terminal title) ride this same tick.
                 s.refresh_title();

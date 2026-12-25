@@ -8,6 +8,8 @@
 
 use super::composer::Composer;
 use crate::theme::Ui;
+use std::ops::Range;
+
 use crate::width::char_width;
 
 /// The window of `chars` visible in `avail` cells around the caret: walk left
@@ -117,27 +119,31 @@ pub(super) fn wrap_line(chars: &[char], width: usize) -> Vec<(usize, Vec<char>)>
 
 /// Render one line of text windowed to `avail` columns, optionally drawing a
 /// reverse-video caret at `caret` (a char offset within the line, or one past
-/// its end). Returns the painted body and its *visible* width (ANSI excluded)
-/// so the box can pad to a fixed cell. Like [`render_buffer`] but for a single
-/// line.
+/// its end) and reversing the chars in `marked`. Returns the painted body and
+/// its *visible* width (ANSI excluded) so the box can pad to a fixed cell.
+/// Like [`render_buffer`] but for a single line.
 pub(super) fn render_text_line(
     chars: &[char],
     caret: Option<usize>,
+    marked: Range<usize>,
     avail: usize,
 ) -> (String, usize) {
     let cur = caret.unwrap_or(0);
     let (start, end) = window(chars, cur, avail);
     let mut body = String::new();
     let mut width = 0;
+    let mut reversed = false;
     for (i, ch) in chars.iter().enumerate().take(end).skip(start) {
-        if caret == Some(i) {
-            body.push_str("\x1b[7m");
-            body.push(*ch);
-            body.push_str("\x1b[0m");
-        } else {
-            body.push(*ch);
+        let reverse = caret == Some(i) || marked.contains(&i);
+        if reverse != reversed {
+            body.push_str(if reverse { "\x1b[7m" } else { "\x1b[0m" });
+            reversed = reverse;
         }
+        body.push(*ch);
         width += char_width(*ch);
+    }
+    if reversed {
+        body.push_str("\x1b[0m");
     }
     if let Some(c) = caret {
         if c >= chars.len() {
@@ -219,7 +225,7 @@ mod tests {
         let chars: Vec<char> = "日本語字".chars().collect();
         // Caret past the end with a 4-cell window: only the last two glyphs
         // (4 cells) fit, and the trailing caret cell paints beyond them.
-        let (body, width) = render_text_line(&chars, Some(4), 4);
+        let (body, width) = render_text_line(&chars, Some(4), 0..0, 4);
         assert!(body.contains("語字"), "tail visible: {body:?}");
         assert!(!body.contains('本'), "head windowed out: {body:?}");
         assert_eq!(width, 5, "two wide glyphs + caret cell");

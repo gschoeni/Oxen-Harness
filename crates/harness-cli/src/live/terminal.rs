@@ -60,6 +60,7 @@ fn keyboard_enhancement_supported() -> bool {
 
 impl LiveTerminal {
     pub(super) fn new(decorates: bool) -> Result<Self> {
+        crate::screen::take_back();
         terminal::enable_raw_mode()?;
         let (cols, rows) = terminal::size().unwrap_or((80, 24));
         // Ask the terminal to disambiguate modified keys (the kitty keyboard
@@ -104,6 +105,13 @@ impl LiveTerminal {
         self.restored = true;
         if self.kbd_enhanced {
             let _ = execute!(io::stdout(), PopKeyboardEnhancementFlags);
+        }
+        if crate::screen::current().is_some() {
+            // The frame stays up, since the next one usually replaces it before
+            // anything else is printed.
+            let _ = terminal::disable_raw_mode();
+            crate::screen::hand_over(suspend_sequence(region_bottom, self.rows));
+            return;
         }
         let mut out = io::stdout();
         let _ = write!(out, "{}", teardown_sequence(region_bottom, self.rows));
@@ -304,6 +312,7 @@ pub(super) fn spawn_input(
             match event::poll(Duration::from_millis(100)) {
                 Ok(true) => match event::read() {
                     Ok(ev @ Event::Key(_))
+                    | Ok(ev @ Event::Mouse(_))
                     | Ok(ev @ Event::Resize(_, _))
                     | Ok(ev @ Event::Paste(_)) => {
                         if tx.send(ev).is_err() {

@@ -332,7 +332,9 @@ pub fn help(ui: &Ui) -> String {
         ));
     }
     out.push_str(&format!("\n  {}\n", ui.title("Keys on the trail")));
-    for (key, what) in KEY_HELP {
+    // The harness's own screen has another use for this one.
+    let inline_only = [("Ctrl+O", "see the last tool result in full")];
+    for (key, what) in crate::screen::help::WRITING.iter().chain(&inline_only) {
         out.push_str(&format!(
             "    {}  {}\n",
             ui.accent(&format!("{key:<12}")),
@@ -342,36 +344,6 @@ pub fn help(ui: &Ui) -> String {
     out.push_str(&format!("\n  {}\n", ui.brown(&v.help_footer)));
     out
 }
-
-/// The composer's keys and the trail-keeping commands, the same in every
-/// theme (a theme changes the voice, not the controls).
-const KEY_HELP: &[(&str, &str)] = &[
-    ("Enter", "send · mid-turn: steer the running turn"),
-    (
-        "Ctrl+Q",
-        "queue as a follow-up (runs after this turn) · Alt+↑ pulls it back",
-    ),
-    (
-        "Esc",
-        "cancel the running turn · Esc Esc at idle: rewind picker",
-    ),
-    ("Ctrl+O", "expand the last tool result in full"),
-    ("Ctrl+G", "edit the draft in $EDITOR"),
-    ("@path", "complete a workspace path to mention it"),
-    ("Tab", "complete a /command or its argument"),
-    (
-        "/resume",
-        "pick up an earlier trail · /fork copies · /rewind goes back",
-    ),
-    (
-        "/plan",
-        "read-only planning; /plan approve executes the plan file",
-    ),
-    (
-        "Ctrl-C",
-        "clear the draft, then confirm · again exits, d labels the run as training data",
-    ),
-];
 
 /// A tombstone "game over" screen shown when the user ends the session — a
 /// random cause of death from the theme, engraved alongside the resume command
@@ -440,7 +412,9 @@ mod tests {
     #[test]
     fn no_color_screens_are_plain() {
         let ui = Ui::plain();
-        assert!(!help(&ui).contains("\x1b["));
+        let help = help(&ui);
+        assert!(!help.contains("\x1b["));
+        assert!(help.contains("Ctrl+O"), "it opens a result only here");
         assert!(!banner(&ui, "u", "m", "w", "s", &BannerFacts::default()).contains("\x1b["));
         assert!(!death_screen(&ui, "abc123").contains("\x1b["));
     }

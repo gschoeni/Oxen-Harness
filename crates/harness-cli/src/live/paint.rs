@@ -124,7 +124,9 @@ impl Live {
             queue_lines.push(self.queue_footer(box_w));
         }
         let meter_lines = self.meter_lines();
-        let divider = vec![self.ui.dim(&"─".repeat(self.cols as usize)); DIVIDER_ROWS];
+        let cols = self.cols as usize;
+        let screen = self.screen.as_ref().map(|s| s.borrow());
+        let divider = vec![self.ui.dim(&"─".repeat(cols)); DIVIDER_ROWS];
 
         // Every section above is bounded (the queue plan caps against `rows`,
         // the composer windows to MAX_INPUT_ROWS), but a running fleet's lanes
@@ -137,7 +139,8 @@ impl Live {
         let mut sections = vec![Section::blank(SectionKind::Spacer, SPACER_ROWS)];
         // The staged-Ctrl-C acknowledgement sits on the very bottom row, under
         // the input, so the ways out are read where the eye already is.
-        let mut composer_lines = self.composer_box_lines();
+        let bar = screen.as_ref().and_then(|s| s.bar(cols));
+        let mut composer_lines = bar.unwrap_or_else(|| self.composer_box_lines());
         composer_lines.extend(self.notice.iter().cloned());
         let composer = Section::new(SectionKind::Composer, composer_lines);
         let fixed = (SPACER_ROWS
@@ -157,7 +160,11 @@ impl Live {
         // The command-output card gets what the fleet and media left; a card
         // that doesn't fit shows its newest rows.
         let card_budget = media_budget.saturating_sub(media_lines.len());
-        let mut card_lines = self.tool_card_lines();
+        // On its own screen the card belongs to the conversation.
+        let mut card_lines = match screen {
+            Some(_) => Vec::new(),
+            None => self.tool_card_lines(),
+        };
         if card_lines.len() > card_budget {
             card_lines.drain(..card_lines.len() - card_budget);
         }
@@ -229,7 +236,7 @@ impl Live {
         let Some(follow) = self.follow else {
             return;
         };
-        if self.suspended() {
+        if self.suspended() || self.owns_screen() {
             return;
         }
         let extra = if self.spinner.is_some() {
@@ -248,6 +255,10 @@ impl Live {
             return;
         }
         let plan = self.pinned_plan();
+        if self.owns_screen() {
+            self.paint_screen(&plan, force_region);
+            return;
+        }
         let new_bottom = self.region_target(&plan, force_region);
         // The spinner's breathing rows need a region three rows tall.
         self.region.set_padded(new_bottom >= 3);
@@ -450,70 +461,121 @@ impl Live {
     /// focus — not while browsing/editing the queue.
     fn composer_box_lines(&self) -> Vec<String> {
         let depth = self.previews.len();
-        let (plain_prompt, styled_prompt) = composer_prompt(&self.ui, depth);
+        let (_, styled_prompt) = composer_prompt(&self.ui, depth);
+        let draft = self.draft_rows();
+        let marked = self.draft_span().unwrap_or(0..0);
+        let mut out: Vec<String> = Vec::new();
+        // The hint makes completions discoverable while composing at idle.
+        // Enter checks the same predicate, which keeps it from accepting
+        // anything that isn't on screen.
+        if self.completion_showing() {
+            out.extend(self.completion_hint(self.queue_box_w()));
+        }
+        for (n, row) in draft.rows.iter().enumerate() {
+            let caret = draft.caret.filter(|(at, _)| *at == n).map(|(_, col)| col);
+            let end = row.start + row.chars.len();
+            let within = |at: usize| at.clamp(row.start, end) - row.start;
+            let marked = within(marked.start)..within(marked.end);
+            let (body, _) = render_text_line(&row.chars, caret, marked, draft.avail);
+            let prefix = match row.index {
+                0 => styled_prompt.clone(),
+                _ => " ".repeat(draft.prompt_w),
+            };
+            out.push(format!("{MARGIN}{prefix}{body}"));
+        }
+        out
+    }
+
+    /// Drawing the draft and finding what a press lands on both start from these
+    /// rows, which keeps the two in agreement.
+    pub(super) fn draft_rows(&self) -> DraftRows {
+        let (plain_prompt, _) = composer_prompt(&self.ui, self.previews.len());
         let prompt_w = str_width(&plain_prompt);
-        let box_w = self.queue_box_w();
         let avail = self.draft_width();
         let caret_on = matches!(self.focus, Focus::Composer) && self.edit.is_none();
-
-        let lines: Vec<Vec<char>> = self
-            .composer
-            .lines()
-            .into_iter()
-            .map(|l| l.chars().collect())
-            .collect();
         let (caret_line, caret_col) = self.composer.line_col();
 
-        // Word-wrap each logical line into visual rows, tracking which visual row
-        // + column the caret lands on.
-        let mut vrows: Vec<Vec<char>> = Vec::new();
-        let mut caret_vrow = 0usize;
-        let mut caret_vcol = 0usize;
-        for (li, line) in lines.iter().enumerate() {
-            for (start, chunk) in wrap_line(line, avail) {
-                let len = chunk.len();
+        let mut rows: Vec<DraftRow> = Vec::new();
+        let mut caret = None;
+        let mut line_start = 0;
+        for (li, line) in self.composer.lines().iter().enumerate() {
+            let line: Vec<char> = line.chars().collect();
+            for (start, chars) in wrap_line(&line, avail) {
+                let end = start + chars.len();
                 let owns_caret = caret_on
                     && li == caret_line
-                    && ((caret_col >= start && caret_col < start + len)
-                        || (caret_col == start + len && start + len == line.len()));
+                    && ((caret_col >= start && caret_col < end)
+                        || (caret_col == end && end == line.len()));
                 if owns_caret {
-                    caret_vrow = vrows.len();
-                    caret_vcol = caret_col - start;
+                    caret = Some((rows.len(), caret_col - start));
                 }
-                vrows.push(chunk);
+                let index = rows.len();
+                let start = line_start + start;
+                rows.push(DraftRow {
+                    index,
+                    start,
+                    chars,
+                });
             }
+            line_start += line.len() + 1;
         }
 
         // Window the visible rows around the caret when there are more than fit.
-        let total = vrows.len();
-        let (lo, hi) = if total <= MAX_INPUT_ROWS {
-            (0, total)
+        let total = rows.len();
+        let lo = if total <= MAX_INPUT_ROWS {
+            0
         } else {
-            let lo = caret_vrow
+            let caret_row = caret.map_or(0, |(row, _)| row);
+            caret_row
                 .saturating_sub(MAX_INPUT_ROWS / 2)
-                .min(total - MAX_INPUT_ROWS);
-            (lo, lo + MAX_INPUT_ROWS)
+                .min(total - MAX_INPUT_ROWS)
         };
+        rows.drain(..lo);
+        rows.truncate(MAX_INPUT_ROWS);
+        DraftRows {
+            rows,
+            prompt_w,
+            caret: caret.map(|(row, col)| (row - lo, col)),
+            avail,
+        }
+    }
 
-        let mut out: Vec<String> = Vec::new();
-        // A slash-command / argument suggestion hint sits just above the input
-        // while composing at idle (no spinner), so completions are discoverable.
-        // Enter's fold keys off the same predicate, so what it accepts is
-        // always what's on screen.
-        if self.completion_showing() {
-            out.extend(self.completion_hint(box_w));
-        }
-        for (vi, row) in vrows.iter().enumerate().take(hi).skip(lo) {
-            let caret = (caret_on && vi == caret_vrow).then_some(caret_vcol);
-            let (body, _) = render_text_line(row, caret, avail);
-            let prefix = if vi == 0 {
-                styled_prompt.clone()
-            } else {
-                " ".repeat(prompt_w)
-            };
-            out.push(format!("  {prefix}{body}"));
-        }
-        out
+    /// A press finds its place in the draft by counting from this row, and
+    /// anything new drawn above the draft has to be counted here too.
+    pub(super) fn draft_top(&self) -> usize {
+        let plan = self.pinned_plan();
+        let pinned = plan.sections.iter();
+        let above = pinned.take_while(|s| s.kind != SectionKind::Composer);
+        let above: usize = above.map(|s| s.lines.len()).sum();
+        let hint = match self.completion_showing() {
+            true => self.completion_hint(self.queue_box_w()).len(),
+            false => 0,
+        };
+        plan.region_bottom(self.rows) as usize + above + hint
+    }
+}
+
+const MARGIN: &str = "  ";
+
+pub(super) struct DraftRow {
+    /// Its place among all the draft's rows. Only the first holds the prompt.
+    index: usize,
+    /// Where its first char sits in the composer's buffer.
+    pub(super) start: usize,
+    pub(super) chars: Vec<char>,
+}
+
+pub(super) struct DraftRows {
+    pub(super) rows: Vec<DraftRow>,
+    prompt_w: usize,
+    /// The caret's row in `rows`, and its column in that row.
+    caret: Option<(usize, usize)>,
+    avail: usize,
+}
+
+impl DraftRows {
+    pub(super) fn indent(&self) -> usize {
+        MARGIN.len() + self.prompt_w
     }
 }
 

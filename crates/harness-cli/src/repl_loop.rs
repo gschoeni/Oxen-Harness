@@ -278,6 +278,9 @@ pub(crate) async fn run_box_repl(
                 ui.dim("— /queue to review, /queue run to send"),
             );
         }
+        if let Some(screen) = crate::screen::current() {
+            screen.borrow_mut().follow_session(&ctx.session());
+        }
         let meters = crate::turn::MeterFacts::of(agent);
         let idle_since = Instant::now();
         let idle = live::read_idle(
@@ -303,7 +306,7 @@ pub(crate) async fn run_box_repl(
                 }
             }
             live::Idle::EditExternally(draft) => {
-                seed = match external_edit(&draft) {
+                seed = match crate::screen::lend(|| external_edit(&draft)) {
                     Ok(edited) => edited,
                     Err(e) => {
                         println!("  {} {}", ui.red("⚠"), ui.dim(&format!("editor: {e}")));
@@ -383,7 +386,10 @@ async fn handle_line(
             print!("{}", theme::death_screen(ui, &ctx.session()));
             return Ok(true);
         }
-        Command::Help => print!("{}", theme::help(ui)),
+        Command::Help => match crate::screen::current() {
+            Some(screen) => screen.borrow_mut().show_help(),
+            None => print!("{}", theme::help(ui)),
+        },
         Command::Update => {
             if commands::update::handle_repl(ui, ctx).await? {
                 return Ok(true);

@@ -623,7 +623,7 @@ fn render_stacked(ui: &Ui, table: &Table, ncols: usize, width: usize) -> String 
 /// carry over a break, closed at the end of one line and reopened at the
 /// start of the next, so each line stands alone. Words longer than `width`
 /// are broken.
-fn wrap_styled(styled: &str, width: usize) -> Vec<String> {
+pub(crate) fn wrap_styled(styled: &str, width: usize) -> Vec<String> {
     let width = width.max(1);
     // Split into escape sequences and visible characters.
     enum Piece {

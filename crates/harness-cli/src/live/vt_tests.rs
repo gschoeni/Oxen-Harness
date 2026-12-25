@@ -1153,3 +1153,94 @@ fn the_task_readout_breathes_below_the_meters_through_streaming_and_changes() {
     assert!(!all.contains("sweep"), "{all}");
     assert!(rows.iter().any(|r| r == "after"), "{all}");
 }
+
+#[test]
+fn its_own_screen_redraws_only_the_rows_that_changed() {
+    let store = std::sync::Arc::new(harness_store::HistoryStore::open_in_memory().unwrap());
+    let session = store.create_session(&Default::default()).unwrap();
+    let say = |role: &str, text: &str| {
+        let message = serde_json::json!({"role": role, "content": text});
+        store.append_message(&session, &message).unwrap();
+    };
+    say("user", "the first question");
+    let (mut live, handle) = capture_live(60, 20);
+    let window = crate::screen::Screen::new(live.ui.clone(), store.clone(), &session, "");
+    live.use_screen(std::rc::Rc::new(std::cell::RefCell::new(window)));
+    live.render();
+    let first = handle.bytes().len();
+
+    say("assistant", "the first answer");
+    live.sync_screen();
+    live.render();
+    let rows = rows_text(&screen(&handle, 60, 20, ""));
+    assert!(
+        rows.iter().any(|r| r.contains("the first question")),
+        "{rows:?}"
+    );
+    assert!(
+        rows.iter().any(|r| r.contains("the first answer")),
+        "{rows:?}"
+    );
+    assert!(rows[19].contains("❯"), "{rows:?}");
+
+    let before = handle.bytes().len();
+    live.composer.insert_char('x');
+    live.render();
+    let typed = handle.bytes().len() - before;
+    assert!(
+        typed * 3 < first,
+        "a keystroke took {typed} bytes of {first}"
+    );
+}
+
+#[test]
+fn scrolling_up_says_at_once_how_much_is_below() {
+    let store = std::sync::Arc::new(harness_store::HistoryStore::open_in_memory().unwrap());
+    let session = store.create_session(&Default::default()).unwrap();
+    for n in 0..30 {
+        let message = serde_json::json!({"role": "user", "content": format!("message {n}")});
+        store.append_message(&session, &message).unwrap();
+    }
+    let (mut live, handle) = capture_live(60, 20);
+    let window = crate::screen::Screen::new(live.ui.clone(), store, &session, "");
+    live.use_screen(std::rc::Rc::new(std::cell::RefCell::new(window)));
+    live.render();
+    live.handle_key(key(KeyCode::PageUp), 0);
+    live.flush_paint();
+    let rows = rows_text(&screen(&handle, 60, 20, ""));
+    assert!(rows.iter().any(|r| r.contains("more")), "{rows:?}");
+}
+
+#[test]
+fn a_retried_reply_starts_over_under_the_question() {
+    let store = std::sync::Arc::new(harness_store::HistoryStore::open_in_memory().unwrap());
+    let session = store.create_session(&Default::default()).unwrap();
+    let (mut live, handle) = capture_live(60, 20);
+    let window = crate::screen::Screen::new(live.ui.clone(), store, &session, "");
+    live.use_screen(std::rc::Rc::new(std::cell::RefCell::new(window)));
+    let paused = Arc::new(AtomicBool::new(false));
+    live.show_asked("what is six times seven");
+    live.begin_turn(&[]);
+    live.on_event(&AgentEvent::Reasoning("a first guess".into()), &paused);
+    live.on_event(&token("The answer is forty"), &paused);
+    let retrying = AgentEvent::Retrying {
+        attempt: 1,
+        max_attempts: 3,
+        delay_ms: 1,
+        error: "cut off".into(),
+        switching_to: None,
+        model: "m".into(),
+        endpoint: "e".into(),
+        status: None,
+        detail: None,
+    };
+    live.on_event(&retrying, &paused);
+    live.on_event(&token("The answer is forty two."), &paused);
+    live.render();
+    let rows = rows_text(&screen(&handle, 60, 20, ""));
+    let shown = |text: &str| rows.iter().filter(|r| r.contains(text)).count();
+    assert_eq!(shown("The answer is forty"), 1, "{rows:?}");
+    assert_eq!(shown("    The answer is forty two."), 1, "{rows:?}");
+    assert_eq!(shown("a first guess"), 0, "{rows:?}");
+    assert_eq!(shown("what is six times seven"), 1, "{rows:?}");
+}

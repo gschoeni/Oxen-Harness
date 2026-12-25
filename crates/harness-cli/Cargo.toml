@@ -54,10 +54,13 @@ async-trait = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tempfile = "3"
+vt100 = "0.15"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["event", "fs", "pipe", "pty", "stdio", "termios"] }
 
 [dev-dependencies]
 mockito = "1"
-vt100 = "0.15"
 
 [lints]
 workspace = true

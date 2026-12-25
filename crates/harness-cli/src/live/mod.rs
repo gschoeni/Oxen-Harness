@@ -54,6 +54,7 @@ mod events;
 mod keys;
 mod layout;
 mod lease;
+mod owned;
 mod paint;
 mod pinned;
 mod region;
@@ -72,7 +73,9 @@ mod vt_tests;
 pub(crate) use card::summarize_result;
 pub(crate) use turn::{read_idle, run_prompt, tool_target, Idle};
 
+use std::cell::RefCell;
 use std::io::Write;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -303,6 +306,10 @@ struct Live {
     /// Ctrl-C's "again leaves · d labels" options. Cleared on any other key so
     /// it never lingers past the moment it applies to.
     notice: Option<String>,
+    screen: Option<Rc<RefCell<crate::screen::Screen>>>,
+    drawn: Vec<String>,
+    drawn_at: Option<std::time::Instant>,
+    draft_selection: Option<owned::DraftSelection>,
 }
 
 impl Live {
@@ -312,12 +319,24 @@ impl Live {
     /// output instead of re-opening a void under it.
     fn new(ui: Ui, cols: u16, rows: u16) -> Self {
         let mut live = Self::with_sink(ui, cols, rows, Sink::stdout());
+        if let Some(screen) = crate::screen::current() {
+            live.use_screen(screen);
+            return live;
+        }
         if CONVERSATION_STARTED.load(Ordering::Relaxed) {
             if let Some(row) = live.out.probe_cursor_row() {
                 live.follow_from(row);
             }
         }
         live
+    }
+
+    /// The scroll region stays silent from here on. Anything written into it
+    /// would land on top of the frame.
+    fn use_screen(&mut self, screen: Rc<RefCell<crate::screen::Screen>>) {
+        screen.borrow_mut().set_ui(&self.ui);
+        self.region.set_muted(true);
+        self.screen = Some(screen);
     }
 
     /// Mark the conversation as begun: every layout from here on follows it
@@ -376,6 +395,10 @@ impl Live {
             results: std::collections::VecDeque::new(),
             last_write: events::LastWrite::Blank,
             notice: None,
+            screen: None,
+            drawn: Vec::new(),
+            drawn_at: None,
+            draft_selection: None,
         }
     }
 
@@ -405,6 +428,9 @@ impl Live {
     /// what it wrote and put the tail back — the one place the lift → write →
     /// grow → redraw order lives.
     pub(super) fn with_tail_lifted(&mut self, write: impl FnOnce(&mut Self)) {
+        if self.owns_screen() {
+            return;
+        }
         let synced = !self.suspended() && self.region.has_tail() && !self.in_frame;
         if synced {
             let _ = write!(self.out, "{}", crate::ansi::SYNC_BEGIN);
@@ -798,12 +824,32 @@ impl Live {
 
     // --- key handling -------------------------------------------------------
 
+    /// The notice answered the key before this one. Clearing it first lets this
+    /// key's own result, like a copy, show.
+    pub(super) fn idle_key(&mut self, key: KeyEvent, queue_len: usize) -> KeyAction {
+        self.set_notice(None);
+        let action = self.handle_key(key, queue_len);
+        // With nothing to interrupt, Ctrl+C clears the draft, which shouldn't
+        // happen to one that is out of sight.
+        if matches!(action, KeyAction::Interrupt) && self.draft_is_covered() {
+            if let Some(screen) = self.screen.as_ref().filter(|_| !self.composer.is_empty()) {
+                screen.borrow_mut().uncover_draft();
+                self.request_paint();
+                return KeyAction::Redraw;
+            }
+        }
+        action
+    }
+
     /// Translate a keystroke into a [`KeyAction`], mutating the composer / focus
     /// / inline-edit buffer in place. Queue mutations are deferred to the loop.
     fn handle_key(&mut self, key: KeyEvent, queue_len: usize) -> KeyAction {
         // Windows reports key releases too; act only on presses.
         if key.kind != KeyEventKind::Press {
             return KeyAction::None;
+        }
+        if let Some(action) = self.screen_key(key) {
+            return action;
         }
         // Fleet lane switching (↑/↓ from an empty box, Esc while watching,
         // alt+digits) outranks composing — but only while a fleet is actually
@@ -992,6 +1038,12 @@ impl Live {
     /// The one exception is the inline queue-item editor, which is a single
     /// line: pasting there still flattens newlines to spaces.
     fn insert_paste(&mut self, text: &str) {
+        if self.draft_is_covered() {
+            if let Some(screen) = &self.screen {
+                screen.borrow_mut().paste(text);
+            }
+            return;
+        }
         let rewritten = crate::media::rewrite_paste(text);
         let text = rewritten.as_deref().unwrap_or(text);
         if let Some(edit) = self.edit.as_mut() {
@@ -1034,6 +1086,7 @@ impl Live {
     /// to an ordinary paste for terminals that pass Ctrl+V through.
     fn paste_clipboard(&mut self) -> KeyAction {
         match crate::media::paste_from_clipboard() {
+            crate::media::ClipboardPaste::Image(_) if self.draft_is_covered() => KeyAction::None,
             crate::media::ClipboardPaste::Image(label) => {
                 self.insert_paste(&format!("{label} "));
                 KeyAction::Redraw
@@ -1085,11 +1138,18 @@ impl Live {
         self.set_title(TitleState::Waiting);
         self.bell();
         self.region.set_muted(true);
+        let behind = self.screen.clone().map(|screen| {
+            // The picker belongs right under the newest message.
+            screen.borrow_mut().show_end();
+            self.render();
+            screen.borrow_mut().lend_to_picker(self.cols as usize)
+        });
         self.suspension = Some(ScreenSuspension::begin(
             self.out.clone(),
             paused,
             self.region_bottom,
             self.rows,
+            behind,
         ));
     }
 
@@ -1102,6 +1162,13 @@ impl Live {
             return;
         };
         let out = self.out.clone();
+        if self.owns_screen() {
+            lease.reclaim(|| None);
+            self.refresh_title();
+            self.begin_thinking();
+            self.render_forcing_region();
+            return;
+        }
         let row = lease.reclaim(|| out.probe_cursor_row());
         self.region.set_muted(false);
         self.refresh_title();
@@ -1131,6 +1198,177 @@ impl Drop for Live {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_key_that_copies_keeps_its_notice() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let mut l = super::test_support::plain_live(80, 24);
+        let store = std::sync::Arc::new(harness_store::HistoryStore::open_in_memory().unwrap());
+        let session = store
+            .create_session(&harness_store::SessionMeta::default())
+            .unwrap();
+        let said = serde_json::json!({"role": "user", "content": "hello world"});
+        store.append_message(&session, &said).unwrap();
+        let screen = crate::screen::Screen::new(crate::theme::Ui::plain(), store, &session, "");
+        l.use_screen(std::rc::Rc::new(std::cell::RefCell::new(screen)));
+        l.screen
+            .as_ref()
+            .unwrap()
+            .borrow_mut()
+            .frame(80, 20, Vec::new());
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        l.idle_key(key(KeyCode::Tab), 0);
+        l.idle_key(key(KeyCode::Char('y')), 0);
+        let notice = l.notice.clone().unwrap_or_default();
+        assert!(notice.contains("copied 11 characters"), "{notice:?}");
+        assert_eq!(crate::screen::copied().as_deref(), Some("hello world"));
+    }
+
+    fn drafting(draft: &str) -> super::Live {
+        let (mut l, _) = super::test_support::capture_live(40, 16);
+        let store = std::sync::Arc::new(harness_store::HistoryStore::open_in_memory().unwrap());
+        let session = store
+            .create_session(&harness_store::SessionMeta::default())
+            .unwrap();
+        let screen = crate::screen::Screen::new(crate::theme::Ui::plain(), store, &session, "");
+        l.use_screen(std::rc::Rc::new(std::cell::RefCell::new(screen)));
+        l.composer.set_text(draft);
+        let plan = l.pinned_plan();
+        l.paint_screen(&plan, true);
+        l
+    }
+
+    fn cell(l: &super::Live, word: &str) -> (u16, u16) {
+        let rows = l.drawn.iter().map(|r| crate::screen::doc::plain(r));
+        let found = rows.enumerate().find_map(|(n, row)| {
+            let byte = row.find(word)?;
+            Some((n as u16, crate::width::str_width(&row[..byte]) as u16))
+        });
+        found.unwrap_or_else(|| panic!("{word:?} is not drawn: {:?}", l.drawn))
+    }
+
+    fn drag(l: &mut super::Live, from: (u16, u16), to: (u16, u16)) {
+        use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+        let left = MouseButton::Left;
+        let kinds = [
+            (MouseEventKind::Down(left), from),
+            (MouseEventKind::Drag(left), to),
+            (MouseEventKind::Up(left), to),
+        ];
+        for (kind, (row, column)) in kinds {
+            let modifiers = KeyModifiers::NONE;
+            l.screen_mouse(MouseEvent {
+                kind,
+                column,
+                row,
+                modifiers,
+            });
+        }
+    }
+
+    fn ctrl_c() -> crossterm::event::KeyEvent {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)
+    }
+
+    #[test]
+    fn a_drag_across_the_draft_copies_what_was_typed() {
+        let mut l = drafting("the quick brown fox jumps over the lazy dog, then naps");
+        let from = cell(&l, "brown");
+        let (row, column) = cell(&l, "naps");
+        assert!(row > from.0, "the draft should wrap: {:?}", l.drawn);
+        drag(&mut l, from, (row, column + 3));
+        assert!(
+            l.drawn.iter().any(|r| r.contains("\x1b[7mbrown")),
+            "{:?}",
+            l.drawn
+        );
+
+        assert!(l.screen_key(ctrl_c()).is_some());
+        let copied = crate::screen::copied();
+        let typed = "brown fox jumps over the lazy dog, then naps";
+        assert_eq!(copied.as_deref(), Some(typed));
+        assert!(
+            l.screen_key(ctrl_c()).is_none(),
+            "the next Ctrl+C is the composer's"
+        );
+    }
+
+    #[test]
+    fn a_draft_out_of_sight_stays_as_it_is() {
+        let mut l = drafting("a long draft");
+        let found = |l: &super::Live| {
+            let bar = l.screen.as_ref().unwrap().borrow().bar(80).unwrap();
+            crate::screen::doc::plain(&bar[0]).trim().to_string()
+        };
+        l.idle_key(ctrl(KeyCode::Char('f')), 0);
+        l.insert_paste("needle in hay\nand more\n");
+        assert_eq!(found(&l), "find needle in hay   nothing found");
+        l.idle_key(ctrl(KeyCode::Char('w')), 0);
+        assert_eq!(found(&l), "find needle in    nothing found");
+        l.idle_key(ctrl(KeyCode::Char('u')), 0);
+        assert_eq!(found(&l), "find");
+        l.insert_paste("if\tx\u{1b}[2J");
+        let bar = l.screen.as_ref().unwrap().borrow().bar(80).unwrap();
+        assert!(bar[0].contains("if    x[2J"), "{bar:?}");
+        l.idle_key(ctrl(KeyCode::Char('u')), 0);
+        for chord in ['k', 'j', 'g', 'q'] {
+            let action = l.idle_key(ctrl(KeyCode::Char(chord)), 0);
+            assert!(matches!(action, KeyAction::Redraw), "{chord} {action:?}");
+        }
+        assert_eq!(l.composer.text(), "a long draft");
+        l.idle_key(ctrl_c(), 0);
+        assert!(!l.draft_is_covered());
+        assert_eq!(l.composer.text(), "a long draft");
+        assert!(matches!(l.idle_key(ctrl_c(), 0), KeyAction::Interrupt));
+
+        l.composer.set_text("");
+        l.idle_key(key(KeyCode::Tab), 0);
+        assert!(l.draft_is_covered());
+        l.composer.set_text("a long draft");
+        l.insert_paste("pasted");
+        l.idle_key(ctrl(KeyCode::Char('u')), 0);
+        assert_eq!(l.composer.text(), "a long draft");
+        // This is the path a key takes during a turn, where Ctrl+C has to stop it.
+        assert!(matches!(l.handle_key(ctrl_c(), 0), KeyAction::Interrupt));
+    }
+
+    #[test]
+    fn copying_a_paste_chip_gives_back_the_paste() {
+        let chip = super::composer::stage_paste("one\ntwo\nthree");
+        let mut l = drafting(&format!("see {chip}"));
+        let end = cell(&l, "lines]");
+        let see = cell(&l, "see");
+        drag(&mut l, see, (end.0, end.1 + 5));
+        l.screen_key(ctrl_c());
+        let copied = crate::screen::copied();
+        assert_eq!(copied.as_deref(), Some("see one\ntwo\nthree"));
+    }
+
+    #[test]
+    fn clicking_a_paste_chip_opens_it_as_text() {
+        let chip = super::composer::stage_paste("one\ntwo\nthree");
+        let mut l = drafting(&format!("see {chip} here"));
+        let see = cell(&l, "see");
+        drag(&mut l, see, see);
+        assert_eq!(l.composer.text(), format!("see {chip} here"));
+        let paste = cell(&l, "Paste");
+        drag(&mut l, paste, paste);
+        assert_eq!(l.composer.text(), "see one\ntwo\nthree here");
+    }
+    #[test]
+    fn a_click_or_a_key_leaves_nothing_selected_in_the_draft() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let mut l = drafting("hello there");
+        let there = cell(&l, "there");
+        drag(&mut l, there, there);
+        assert_eq!(l.draft_span(), None);
+        let hello = cell(&l, "hello");
+        drag(&mut l, hello, there);
+        assert!(l.draft_span().is_some());
+        l.handle_key(KeyEvent::new(KeyCode::Char('!'), KeyModifiers::NONE), 0);
+        assert_eq!(l.draft_span(), None);
+    }
 
     #[test]
     fn the_task_readout_stays_pinned_through_meter_refreshes() {

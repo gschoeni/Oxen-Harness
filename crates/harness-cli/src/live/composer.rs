@@ -45,6 +45,12 @@ pub(super) fn stage_paste(text: &str) -> String {
     label
 }
 
+fn staged(label: &str) -> Option<String> {
+    let staged = PASTES.lock().expect("paste registry poisoned");
+    let (_, body) = staged.iter().find(|(staged, _)| staged == label)?;
+    Some(body.clone())
+}
+
 /// Expand every staged paste chip in `text` back to the text it stands for.
 /// Chips that were never handed out (the user typed those words) are left
 /// alone, and expansion is idempotent for text holding none.
@@ -321,6 +327,23 @@ impl Composer {
         let column = cells(&self.buf[rows[row].0..self.cursor]);
         let fits = (start..=last).take_while(|&at| cells(&self.buf[start..at]) <= column);
         self.cursor = fits.last().unwrap_or(start);
+        true
+    }
+
+    pub(super) fn open_paste_at(&mut self, at: usize) -> bool {
+        if at >= self.buf.len() {
+            return false;
+        }
+        let Some((start, end)) = chip_span(&self.buf, at) else {
+            return false;
+        };
+        let label: String = self.buf[start..end].iter().collect();
+        let Some(body) = staged(&label) else {
+            return false;
+        };
+        let body: Vec<char> = body.chars().collect();
+        self.cursor = start + body.len();
+        self.buf.splice(start..end, body);
         true
     }
 

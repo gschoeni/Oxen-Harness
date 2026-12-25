@@ -1,0 +1,413 @@
+use serde_json::json;
+
+use super::*;
+
+fn stored(seq: i64, message: Value) -> StoredMessage {
+    StoredMessage {
+        seq,
+        created_at: 0,
+        synthetic: false,
+        message,
+    }
+}
+
+fn call(id: &str, name: &str, args: Value) -> Value {
+    json!({"id": id, "type": "function",
+           "function": {"name": name, "arguments": args.to_string()}})
+}
+
+fn conversation() -> Vec<StoredMessage> {
+    vec![
+        stored(0, json!({"role": "system", "content": "You are helpful."})),
+        stored(1, json!({"role": "user", "content": "why is it slow"})),
+        stored(
+            2,
+            json!({"role": "assistant", "content": "Let me look.",
+                   "reasoning_content": "They mean the query.\nCheck the index.",
+                   "tool_calls": [call("a", "run_shell", json!({"command": "cargo bench"}))]}),
+        ),
+        stored(
+            3,
+            json!({"role": "tool", "tool_call_id": "a", "content": "exit_code: 1\nboom at line nine"}),
+        ),
+        stored(
+            4,
+            json!({"role": "assistant", "content": "The index is missing."}),
+        ),
+        stored(5, json!({"role": "user", "content": "thanks"})),
+        stored(6, json!({"role": "assistant", "content": "Any time."})),
+    ]
+}
+
+fn fill(doc: &mut Doc, messages: Vec<StoredMessage>) {
+    for message in messages {
+        doc.append(message);
+    }
+}
+
+fn doc(detail: Detail, height: usize) -> Doc {
+    let mut doc = Doc::new(Ui::plain(), detail);
+    doc.resize(60, height);
+    fill(&mut doc, conversation());
+    doc
+}
+
+fn text(doc: &mut Doc) -> Vec<String> {
+    let (rows, _) = doc.window();
+    let rows = rows
+        .into_iter()
+        .map(|r| plain(&r.text).trim_end().to_string());
+    rows.filter(|r| !r.is_empty()).collect()
+}
+
+fn has(doc: &mut Doc, wanted: &str) -> bool {
+    text(doc).iter().any(|r| r.contains(wanted))
+}
+
+fn long_conversation(turns: i64) -> Vec<StoredMessage> {
+    let turn = |n: i64| {
+        [
+            stored(
+                n * 2,
+                json!({"role": "user", "content": format!("question {n}")}),
+            ),
+            stored(
+                n * 2 + 1,
+                json!({"role": "assistant", "content": format!("answer {n}")}),
+            ),
+        ]
+    };
+    (0..turns).flat_map(turn).collect()
+}
+
+#[test]
+fn the_conversation_level_is_only_what_was_said() {
+    let mut doc = doc(Detail::Talk, 40);
+    assert_eq!(
+        text(&mut doc),
+        [
+            "  ❯ why is it slow",
+            "  ▸ The index is missing.",
+            "  ❯ thanks",
+            "    Any time.",
+        ]
+    );
+}
+
+#[test]
+fn the_steps_level_gives_each_step_one_line() {
+    let mut doc = doc(Detail::Steps, 40);
+    let rows = text(&mut doc);
+    assert!(
+        rows.iter()
+            .any(|r| r.contains("▸ thought  They mean the query.")),
+        "{rows:?}"
+    );
+    assert!(
+        rows.iter()
+            .any(|r| r.contains("▸ shell  cargo bench  exit 1")),
+        "{rows:?}"
+    );
+    assert!(
+        !rows.iter().any(|r| r.contains("boom at line nine")),
+        "{rows:?}"
+    );
+}
+
+#[test]
+fn everything_opens_thoughts_and_results() {
+    let mut doc = doc(Detail::All, 60);
+    assert!(has(&mut doc, "┊ Check the index."));
+    assert!(has(&mut doc, "│ boom at line nine"));
+}
+
+#[test]
+fn a_fold_lasts_until_the_level_changes() {
+    let mut doc = doc(Detail::Steps, 40);
+    doc.step_to_edge(false);
+    while !doc.copy_text().is_some_and(|t| t.contains("cargo bench")) {
+        doc.step(true);
+    }
+    doc.toggle();
+    assert!(has(&mut doc, "boom at line nine"));
+    doc.toggle();
+    assert!(!has(&mut doc, "boom at line nine"));
+    doc.toggle();
+    doc.set_detail(Detail::Talk);
+    doc.set_detail(Detail::Steps);
+    assert!(!has(&mut doc, "boom at line nine"));
+}
+
+#[test]
+fn what_was_said_never_folds() {
+    let mut doc = doc(Detail::Steps, 40);
+    doc.step_to_edge(true);
+    doc.toggle();
+    assert!(!has(&mut doc, "▸ said"), "{:?}", text(&mut doc));
+    doc.step(false);
+    doc.toggle();
+    assert!(!has(&mut doc, "▸ you"), "{:?}", text(&mut doc));
+    assert!(has(&mut doc, "Any time."));
+}
+
+#[test]
+fn opening_an_answer_shows_the_steps_behind_it() {
+    let mut doc = doc(Detail::Talk, 40);
+    doc.step_to_edge(false);
+    doc.step(true);
+    doc.toggle();
+    assert!(has(&mut doc, "cargo bench"));
+    doc.toggle();
+    assert!(!has(&mut doc, "cargo bench"));
+}
+
+#[test]
+fn raw_shows_the_stored_message() {
+    let mut doc = doc(Detail::Steps, 40);
+    doc.step_to_edge(true);
+    doc.toggle_raw();
+    assert!(has(&mut doc, "\"role\": \"assistant\""));
+    doc.toggle_raw();
+    assert!(has(&mut doc, "Any time."));
+}
+
+#[test]
+fn new_messages_move_the_window_only_when_it_is_at_the_end() {
+    let mut doc = Doc::new(Ui::plain(), Detail::Steps);
+    doc.resize(60, 6);
+    fill(&mut doc, long_conversation(20));
+    assert!(has(&mut doc, "answer 19"));
+    doc.append(stored(40, json!({"role": "user", "content": "one more"})));
+    assert!(has(&mut doc, "one more"));
+
+    doc.scroll_page(false);
+    let before = text(&mut doc);
+    doc.append(stored(41, json!({"role": "assistant", "content": "sure"})));
+    doc.set_live(vec!["typing".into(); 5]);
+    assert_eq!(text(&mut doc), before);
+    doc.scroll_to_end();
+    assert!(has(&mut doc, "typing"));
+}
+
+#[test]
+fn a_reply_taller_than_the_window_can_be_scrolled_while_it_is_written() {
+    let mut doc = Doc::new(Ui::plain(), Detail::All);
+    doc.resize(60, 6);
+    fill(&mut doc, long_conversation(3));
+    let thought = |rows: usize| {
+        (0..rows)
+            .map(|n| format!("thinking {n}"))
+            .collect::<Vec<_>>()
+    };
+    doc.set_live(thought(20));
+    doc.scroll_by(-3);
+    assert!(!doc.following());
+    let read = text(&mut doc);
+    doc.set_live(thought(40));
+    assert_eq!(text(&mut doc), read);
+
+    let stored_thought =
+        json!({"role": "assistant", "content": "", "reasoning_content": thought(40).join("\n")});
+    doc.append(stored(6, stored_thought));
+    doc.set_live(Vec::new());
+    assert!(!doc.following());
+    assert!(has(&mut doc, "thinking 12"), "{:?}", text(&mut doc));
+}
+
+#[test]
+fn the_reading_position_survives_a_resize_and_folds_above_it() {
+    let mut doc = Doc::new(Ui::plain(), Detail::Steps);
+    doc.resize(60, 6);
+    let mut messages = conversation();
+    messages.extend(long_conversation(30).into_iter().map(|mut m| {
+        m.seq += 10;
+        m
+    }));
+    fill(&mut doc, messages);
+    doc.scroll_by(-30);
+    // The first line can be the question above, which is drawn to fit.
+    let top = text(&mut doc)[1].clone();
+    doc.resize(40, 6);
+    assert_eq!(text(&mut doc)[1], top);
+    doc.set_detail(Detail::All);
+    assert_eq!(text(&mut doc)[1], top);
+}
+
+#[test]
+fn stepping_back_a_turn_lands_on_what_was_asked() {
+    let mut doc = Doc::new(Ui::plain(), Detail::Steps);
+    doc.resize(60, 6);
+    fill(&mut doc, long_conversation(20));
+    doc.start_browsing(true);
+    doc.step_turn(false);
+    doc.step_turn(false);
+    doc.step_turn(false);
+    assert!(
+        text(&mut doc)[0].contains("question 17"),
+        "{:?}",
+        text(&mut doc)
+    );
+    doc.step_turn(true);
+    assert!(text(&mut doc)[0].contains("question 18"));
+}
+
+#[test]
+fn search_opens_what_the_match_is_folded_inside() {
+    let mut doc = doc(Detail::Talk, 40);
+    doc.set_query("Line Nine");
+    doc.step_match(true);
+    assert_eq!(doc.matches(), (1, 1));
+    assert!(has(&mut doc, "boom at line nine"));
+}
+
+#[test]
+fn agents_sit_between_their_call_and_the_next_one() {
+    let mut doc = Doc::new(Ui::plain(), Detail::Steps);
+    doc.resize(80, 20);
+    let agents = json!({"agents": [{"name": "left", "prompt": "go left"},
+                                   {"name": "right", "prompt": "go right"}]});
+    let message = json!({"role": "assistant", "tool_calls": [
+        call("a", "spawn_agents", agents),
+        call("b", "read_file", json!({"path": "after.rs"})),
+    ]});
+    fill(&mut doc, vec![stored(0, message)]);
+    let tasks = doc.agent_tasks();
+    assert_eq!(tasks.len(), 2);
+    let links = tasks.iter().map(|(_, name, _)| AgentLink {
+        session: format!("{name}-session"),
+        name: name.clone(),
+        messages: 3,
+        state: "done",
+    });
+    let links: Vec<AgentLink> = links.collect();
+    doc.link_agents(tasks[0].0, links.clone());
+    doc.link_agents(tasks[0].0, links);
+    let rows = text(&mut doc);
+    assert_eq!(rows.len(), 4, "{rows:?}");
+    assert!(rows[1].contains("left  3 messages · done"), "{rows:?}");
+    assert!(rows[3].contains("after.rs"), "{rows:?}");
+    doc.step_to_edge(false);
+    doc.step(true);
+    assert_eq!(doc.agent_at_cursor().unwrap().session, "left-session");
+}
+
+#[test]
+fn a_notice_stays_where_it_was_said() {
+    let mut doc = doc(Detail::Talk, 40);
+    doc.note(vec!["  model set".into()]);
+    doc.append(stored(7, json!({"role": "user", "content": "go on"})));
+    let rows = text(&mut doc);
+    let at = |wanted: &str| rows.iter().position(|r| r.contains(wanted)).unwrap();
+    assert!(at("Any time.") < at("model set"), "{rows:?}");
+    assert!(at("model set") < at("go on"), "{rows:?}");
+}
+
+#[test]
+fn control_characters_in_output_never_reach_the_screen() {
+    let mut doc = Doc::new(Ui::plain(), Detail::All);
+    doc.resize(60, 30);
+    let edit =
+        json!({"path": "a.go", "old_string": "\tx := 1\u{1b}[2J", "new_string": "\tx := 2\r"});
+    fill(
+        &mut doc,
+        vec![
+            stored(
+                0,
+                json!({"role": "assistant", "content": "```go\n\treturn\u{1b}[2J\n```",
+                   "tool_calls": [call("a", "run_shell", json!({"command": "x"})),
+                                  call("b", "edit_file", edit)]}),
+            ),
+            stored(
+                1,
+                json!({"role": "tool", "tool_call_id": "a", "content": "\u{1b}[2Jred\u{7}\r\n\tindented"}),
+            ),
+        ],
+    );
+    let mut reply = crate::screen::Writing::default();
+    for piece in ["```go\n", "\tret", "urn\u{1b}[2J\n", "\tunfinished\r"] {
+        reply.say(&Ui::plain(), piece);
+    }
+    doc.set_live(reply.rows(&Ui::plain(), 60, 0));
+    for wanted in ["        return", "    x := 2", "        unfinished"] {
+        assert!(has(&mut doc, wanted), "{:?}", text(&mut doc));
+    }
+    let (rows, _) = doc.window();
+    for row in rows {
+        assert!(!row.text.contains(char::is_control), "{:?}", row.text);
+    }
+}
+
+#[test]
+fn indentation_in_code_and_output_is_kept() {
+    let mut doc = Doc::new(Ui::plain(), Detail::All);
+    doc.resize(40, 20);
+    let run = call("a", "run_shell", json!({"command": "x"}));
+    let output = "def f():\n    return  1";
+    fill(
+        &mut doc,
+        vec![
+            stored(0, json!({"role": "assistant", "tool_calls": [run]})),
+            stored(
+                1,
+                json!({"role": "tool", "tool_call_id": "a", "content": output}),
+            ),
+        ],
+    );
+    assert!(has(&mut doc, "│     return  1"));
+}
+
+#[test]
+fn a_commands_output_folds_at_the_conversation_level_and_a_warning_does_not() {
+    let mut doc = doc(Detail::Steps, 60);
+    doc.note(vec![
+        "  ❯ /usage".into(),
+        "a".into(),
+        "b".into(),
+        "last row".into(),
+    ]);
+    doc.note(vec!["  ⚠ the connection dropped".into()]);
+    assert!(has(&mut doc, "last row"));
+    doc.set_detail(Detail::Talk);
+    assert!(has(&mut doc, "▸ output  ❯ /usage  4 lines"));
+    assert!(!has(&mut doc, "last row"));
+    assert!(has(&mut doc, "the connection dropped"));
+}
+
+#[test]
+fn a_log_line_is_a_step_and_never_part_of_the_conversation() {
+    let mut doc = doc(Detail::Steps, 60);
+    doc.log("\u{1b}[33m WARN\u{1b}[0m checkpoint: gave up");
+    assert!(
+        has(&mut doc, "▸ log   WARN checkpoint: gave up"),
+        "{:?}",
+        text(&mut doc)
+    );
+    doc.set_detail(Detail::Talk);
+    assert!(!has(&mut doc, "gave up"));
+}
+
+#[test]
+fn the_banner_leaves_the_conversation_level_once_there_is_one() {
+    let mut doc = Doc::new(Ui::plain(), Detail::Talk);
+    doc.resize(60, 20);
+    doc.note(vec!["BANNER".into(); 10]);
+    assert!(has(&mut doc, "BANNER"));
+    fill(&mut doc, conversation());
+    assert!(!has(&mut doc, "BANNER"));
+    doc.set_detail(Detail::Steps);
+    doc.resize(60, 40);
+    assert!(has(&mut doc, "BANNER"));
+}
+
+#[test]
+fn an_image_says_where_it_is() {
+    let image = |url: &str| json!({"type": "image_url", "image_url": {"url": url}});
+    let path = ".oxen-harness/attachments/ox.png";
+    let content = json!([{"type": "text", "text": "look"}, image(path),
+                         image("data:image/png;base64,AAAA")]);
+    let mut doc = Doc::new(Ui::plain(), Detail::Steps);
+    doc.resize(60, 20);
+    doc.append(stored(0, json!({"role": "user", "content": content})));
+    let wanted = ["  ❯ look", &format!("    [image: {path}]"), "    [image]"];
+    assert_eq!(text(&mut doc), wanted);
+}
