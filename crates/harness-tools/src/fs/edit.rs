@@ -232,22 +232,38 @@ impl TypedTool for EditFileTool {
         let raw = tokio::fs::read_to_string(&path)
             .await
             .map_err(|e| ToolError::Execution(format!("read {}: {e}", path.display())))?;
-        self.state.guard(&display, &path, &raw)?;
 
         // Match against LF text so an `old_string` copied out of a read still
         // matches in a CRLF file; the file's own endings are restored on write.
         let (body, endings) = LineEndings::split(&raw);
+        if let Err(mut err) = self.state.guard(&display, &path, &raw) {
+            // On stale or unread files disclose no content, even in a diagnostic.
+            if let (ToolError::InvalidArguments(message), Some(edit)) = (&mut err, edits.first()) {
+                if let Some((first, last)) = read_anchor(&body, edit) {
+                    message.push_str(&read_hint(first, last));
+                }
+            }
+            return Err(err);
+        }
         let outcome = apply_edits(&body, &edits)?;
         // An outlined read hides function bodies. Editing into one is editing
         // code nobody looked at — the exact mistake the outline saves tokens
         // by risking, so it's caught here rather than written.
         for &(first, last) in &outcome.touched_lines {
             if let Some((from, to)) = self.state.unseen_around(&path, first, last) {
-                return Err(ToolError::InvalidArguments(format!(
-                    "lines {from}-{to} of {display} were elided in your read, so you \
-                     haven't seen what you're replacing. Read that range first \
-                     (`read_file` with offset={from}), then edit."
-                )));
+                let mut message = format!(
+                    "lines {from}-{to} of {display} were elided in your read.{}",
+                    read_hint(from, to)
+                );
+                // A preview is diagnostic only. It never grants write access.
+                for (i, line) in body.lines().skip(from - 1).take(ECHO_LINES).enumerate() {
+                    message.push_str(&format!(
+                        "\n{}\t{}",
+                        from + i,
+                        harness_core::text::ellipsize(line, 120)
+                    ));
+                }
+                return Err(ToolError::InvalidArguments(message));
             }
         }
         let updated = endings.restore(&outcome.text);
@@ -276,6 +292,32 @@ impl TypedTool for EditFileTool {
         result.push_str(&self.state.take_rules_for(&self.relative(&path)));
         Ok(result)
     }
+}
+
+fn read_anchor(body: &str, edit: &Replacement) -> Option<(usize, usize)> {
+    if edit.by_line() {
+        let first = edit.line_start.or(edit.insert_after_line)?.max(1);
+        return Some((first, edit.line_end.unwrap_or(first)));
+    }
+    if edit.old_string.is_empty() {
+        return None;
+    }
+    let mut matches = body.match_indices(&edit.old_string);
+    let (start, _) = matches.next()?;
+    if matches.next().is_some() {
+        return None;
+    }
+    let first = body[..start].bytes().filter(|b| *b == b'\n').count() + 1;
+    Some((first, first + edit.old_string.lines().count() - 1))
+}
+
+fn read_hint(first: usize, last: usize) -> String {
+    let offset = first.saturating_sub(2).max(1);
+    let limit = last
+        .saturating_sub(offset)
+        .saturating_add(3)
+        .min(super::DEFAULT_READ_LIMIT);
+    format!(" Use `read_file` offset={offset} limit={limit} before retrying.")
 }
 
 /// The line endings and BOM a file arrived with, so an edit doesn't silently
@@ -1202,6 +1244,35 @@ mod tests {
             ToolError::InvalidArguments(m) => assert_eq!(m, "`old_string` not found in file"),
             other => panic!("expected InvalidArguments, got {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn rejected_edits_locate_the_read_without_implicitly_authorizing_it() {
+        let (_dir, ws) = workspace();
+        let text = "private\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\n";
+        write(&ws, "notes", text).await;
+        let (read, _, edit, state) = gated_tools(&ws);
+        let change = serde_json::json!({"path":"notes","old_string":"h\ni","new_string":"ok"});
+        let err = edit.invoke(change.clone()).await.unwrap_err().to_string();
+        assert!(err.contains("offset=6 limit=6"), "{err}");
+        assert!(!err.contains("private"));
+        read.invoke(serde_json::json!({"path":"notes", "limit":1}))
+            .await
+            .unwrap();
+        for _ in 0..2 {
+            let err = edit.invoke(change.clone()).await.unwrap_err().to_string();
+            assert!(
+                err.contains("offset=6 limit=6") && err.contains("8\th"),
+                "{err}"
+            );
+            assert!(!err.contains("private"));
+        }
+        assert_eq!(state.seen_ranges(&ws.resolve("notes").unwrap()), [(1, 1)]);
+        assert_eq!(read_raw(&ws, "notes").await, text);
+        read.invoke(serde_json::json!({"path":"notes", "offset":6,"limit":6}))
+            .await
+            .unwrap();
+        edit.invoke(change).await.unwrap();
     }
 
     #[tokio::test]

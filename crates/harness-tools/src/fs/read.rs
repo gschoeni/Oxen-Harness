@@ -122,6 +122,22 @@ struct Selection {
     sparse: bool,
 }
 
+// Accept sed-style inclusive pairs only inside read_file. A list of
+// individual lines still uses distinct array entries.
+fn read_range(spec: &str) -> Option<(usize, Option<usize>)> {
+    let Some((start, end)) = spec.split_once(',') else {
+        return harness_core::text::parse_line_range(spec);
+    };
+    let positive = |n: &str| {
+        let n = n.trim();
+        if !n.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        n.parse::<usize>().ok().filter(|n| *n > 0)
+    };
+    Some((positive(start)?, Some(positive(end)?)))
+}
+
 impl Selection {
     fn parse(args: &ReadFileArgs) -> Result<Self, ToolError> {
         let Some(specs) = &args.ranges else {
@@ -143,7 +159,7 @@ impl Selection {
         }
         let mut ranges = Vec::with_capacity(specs.len());
         for spec in specs {
-            let (start, end) = harness_core::text::parse_line_range(spec)
+            let (start, end) = read_range(spec)
                 .filter(|(start, end)| end.is_none_or(|end| *start <= end) && spec.trim() != "-")
                 .ok_or_else(|| {
                     ToolError::InvalidArguments(
@@ -584,7 +600,7 @@ mod tests {
         let (read, _, edit, state) = gated_tools(&ws);
         let out = read
             .invoke(serde_json::json!({
-                "path":"f.rs", "ranges":["106-108", "6", "105-107", "109"]
+                "path":"f.rs", "ranges":["106,108", "6", "105-107", "109"]
             }))
             .await
             .unwrap();
@@ -612,6 +628,13 @@ mod tests {
         let (read, _, _, state) = gated_tools(&ws);
         for args in [
             serde_json::json!({"path":"a.txt","ranges":[]}),
+            serde_json::json!({"path":"a.txt","ranges":["4,2"]}),
+            serde_json::json!({"path":"a.txt","ranges":["0,1"]}),
+            serde_json::json!({"path":"a.txt","ranges":["1,2,3"]}),
+            serde_json::json!({"path":"a.txt","ranges":["1,2-3"]}),
+            serde_json::json!({"path":"a.txt","ranges":["1,"]}),
+            serde_json::json!({"path":"a.txt","ranges":[",3"]}),
+            serde_json::json!({"path":"a.txt","ranges":["+1,2"]}),
             serde_json::json!({"path":"a.txt","ranges":["5-3"]}),
             serde_json::json!({"path":"a.txt","ranges":["oops"]}),
             serde_json::json!({"path":"a.txt","ranges":["2-"],"offset":1}),
