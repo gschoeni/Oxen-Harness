@@ -371,7 +371,7 @@ def check_batch(jobs, batch, binary, attempts):
 def execute(args):
     import fcntl
 
-    from meter import Ledger, budget_summary, serve
+    from meter import Ledger, serve
 
     validate_batch(args.batch)
     jobs = args.jobs
@@ -424,7 +424,7 @@ def execute(args):
                     if done:
                         print(
                             data["summary"],
-                            budget_summary(ledger.path),
+                            ledger.summary(),
                             flush=True,
                         )
             if ledger.stop_reason:
@@ -495,9 +495,9 @@ def main():
     record = publish(args.jobs, args.batch, args.attempts)
     ledger = args.jobs / (args.batch + ".jsonl")
     if ledger.is_file():
-        from meter import budget_summary
+        from meter import Budget
 
-        print(budget_summary(ledger))
+        print(Budget.load(ledger).summary())
     print(
         record["id"], record["summary"], len(record["batch"]["pending"]), "unfinished"
     )

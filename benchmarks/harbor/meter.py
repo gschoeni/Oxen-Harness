@@ -7,6 +7,7 @@ import secrets
 import threading
 from collections import Counter
 from contextlib import contextmanager
+from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from time import monotonic
@@ -57,32 +58,40 @@ def charge(status, usage):
     return estimate(usage)
 
 
-def budget_summary(path: Path) -> str:
-    # Legacy ledgers have direct charges. New settlements are deltas against
-    # a prior reservation for the same job, even with interleaved workers.
-    pending = Counter()
-    usage = []
-    unpriced = 0
-    with path.open() as stream:
-        for line in stream:
-            row = json.loads(line)
-            job, amount = row["job"], row["charge"]
-            if row["status"] == "reserved":
-                pending[job] += 1
-                continue
-            if pending[job]:
-                amount += RESERVE
-                pending[job] -= 1
-            if amount == RESERVE:
-                unpriced += amount
-            else:
-                usage.append(amount)
-    estimate = math.fsum(usage)
-    unsettled = sum(pending.values()) * RESERVE
-    return (
-        f"Estimated usage ${estimate:.3f} · unpriced ${unpriced:.3f} · "
-        f"unsettled ${unsettled:.3f} · cap total ${estimate + unpriced + unsettled:.3f}"
-    )
+@dataclass
+class Budget:
+    total: float = 0
+    unpriced: float = 0
+    unsettled: float = 0
+
+    @classmethod
+    def load(cls, path: Path):
+        # Legacy rows are direct charges. A settlement is a delta only if
+        # this job previously reserved a request, even with concurrent jobs.
+        pending = Counter()
+        charges = []
+        unpriced = 0
+        with path.open() as stream:
+            for line in stream:
+                row = json.loads(line)
+                job, amount = row["job"], row["charge"]
+                charges.append(amount)
+                if row["status"] == "reserved":
+                    pending[job] += 1
+                    continue
+                if pending[job]:
+                    amount += RESERVE
+                    pending[job] -= 1
+                if amount == RESERVE:
+                    unpriced += amount
+        return cls(math.fsum(charges), unpriced, sum(pending.values()) * RESERVE)
+
+    def summary(self):
+        usage = self.total - self.unpriced - self.unsettled
+        return (
+            f"Estimated usage ${usage:.3f} · unpriced ${self.unpriced:.3f} · "
+            f"unsettled ${self.unsettled:.3f} · cap total ${self.total:.3f}"
+        )
 
 
 def retry_seconds(status, headers):
@@ -114,14 +123,15 @@ class Cooldown:
             if status == 200:
                 self.gateways = 0
             elif status in (502, 503, 504):
-                # Mirror the client's short exponential backoff for gateway
-                # errors without telling every other worker to try at once.
+                # Share the client's short backoff when a gateway gives no hint.
                 self.gateways = min(self.gateways + 1, 4)
                 if delay is None:
                     delay = 2 ** (self.gateways - 1)
             if delay is not None:
-                self.until = max(self.until, monotonic() + delay)
-            return delay
+                now = monotonic()
+                self.until = max(self.until, now + delay)
+                return math.ceil(self.until - now)
+            return None
 
 
 class Ledger:
@@ -131,19 +141,21 @@ class Ledger:
         self.path = path
         self.limit = limit
         self.lock = threading.Lock()
-        self.spent = (
-            math.fsum(
-                json.loads(line)["charge"] for line in path.read_text().splitlines()
-            )
-            if path.exists()
-            else 0
-        )
+        self.budget = Budget.load(path) if path.exists() else Budget()
         self.stop_reason = None
+
+    @property
+    def spent(self):
+        return self.budget.total
+
+    def summary(self):
+        with self.lock:
+            return self.budget.summary()
 
     def _record(self, label, code, amount):
         with self.path.open("a") as f:
             print(json.dumps({"job": label, "status": code, "charge": amount}), file=f)
-        self.spent += amount
+        self.budget.total += amount
 
     def reserve(self, label):
         with self.lock:
@@ -153,11 +165,21 @@ class Ledger:
                 self.stop_reason = "Stopped at the spending limit."
                 return False
             self._record(label, "reserved", RESERVE)
+            self.budget.unsettled += RESERVE
             return True
 
-    def finish(self, label, status, amount):
+    def finish(self, label, status, amount, delay=None):
         with self.lock:
             self._record(label, status, amount - RESERVE)
+            self.budget.unsettled -= RESERVE
+            if amount == RESERVE:
+                self.budget.unpriced += amount
+            # The client refuses longer delays. Do not start a whole queue
+            # of trials that would immediately exhaust the same retry policy.
+            if delay is not None and delay > 120:
+                self.stop_reason = (
+                    f"Provider requested a {delay}s cooldown. Wait before resuming."
+                )
             if status in {401, 402, 403}:
                 self.stop_reason = f"Oxen.ai rejected a request (HTTP {status}). Check credentials and credits."
 
@@ -226,6 +248,7 @@ def serve(ledger: Ledger, *, model_concurrency: int = 3, queue_timeout: float = 
                 return 402, None
             status = 502
             usage = None
+            delay = None
             sent = False
             try:
                 with client.stream(
@@ -255,9 +278,10 @@ def serve(ledger: Ledger, *, model_concurrency: int = 3, queue_timeout: float = 
                         self.wfile.write((line + "\n").encode())
             except (OSError, httpx.HTTPError):
                 if not sent:
-                    return 502, cooldown.observe(502, None)
+                    delay = cooldown.observe(502, None)
+                    return 502, delay
             finally:
-                ledger.finish(label, status, charge(status, usage))
+                ledger.finish(label, status, charge(status, usage), delay)
             return None, None
 
     with (

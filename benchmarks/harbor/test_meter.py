@@ -133,7 +133,7 @@ class MeterTests(unittest.TestCase):
                 self.assertEqual(ledger.spent, 0)
 
     def test_budget_separates_estimates_unpriced_and_unsettled_after_restart(self):
-        from meter import budget_summary
+        from meter import Budget
 
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "meter.jsonl"
@@ -143,7 +143,8 @@ class MeterTests(unittest.TestCase):
             for status, amount in [(503, 1), (200, 1), (200, 0.09), (429, 0)]:
                 self.assertTrue(ledger.reserve("done"))
                 ledger.finish("done", status, amount)
-            summary = budget_summary(path)
+            summary = Budget.load(path).summary()
+            self.assertEqual(ledger.summary(), summary)
             self.assertIn("usage $0.120", summary)
             self.assertIn("unpriced $2.000", summary)
             self.assertIn("unsettled $1.000", summary)
@@ -205,3 +206,27 @@ class MeterTests(unittest.TestCase):
                 self.assertEqual(request("c").status_code, 429)
                 self.assertEqual(len(ledger.path.read_text().splitlines()), 4)
                 self.assertEqual(ledger.spent, 1)
+
+    def test_long_provider_delays_stop_new_jobs_instead_of_burning_the_queue(self):
+        with TemporaryDirectory() as tmp:
+            ledger = Ledger(Path(tmp) / "ledger.jsonl", 5)
+            ledger.reserve("a")
+            ledger.finish("a", 429, 0, delay=121)
+            self.assertIn("121", ledger.stop_reason)
+            self.assertFalse(ledger.reserve("b"))
+            self.assertEqual(ledger.spent, 0)
+
+    def test_overlap_never_shortens_a_cooldown_and_a_success_resets_the_fallback(self):
+        from meter import Cooldown
+
+        with patch("meter.monotonic", return_value=100):
+            gate = Cooldown()
+            self.assertEqual(gate.observe(502, None), 1)
+            self.assertEqual(gate.observe(504, None), 2)
+            self.assertEqual(gate.observe(503, 33), 33)
+            self.assertEqual(gate.observe(429, 1), 33)
+            gate.observe(200, None)
+            self.assertEqual(gate.remaining(), 33)
+        with patch("meter.monotonic", return_value=134):
+            self.assertEqual(gate.remaining(), 0)
+            self.assertEqual(gate.observe(502, None), 1)
