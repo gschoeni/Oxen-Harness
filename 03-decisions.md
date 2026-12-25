@@ -774,7 +774,7 @@ from the model name (`context_window_for`), or set explicitly via
 `AgentConfig.context_window` — local `llama-server` sessions pass the server's
 real `--ctx-size` (`LocalServer::context_size`), which is far smaller than the
 model's theoretical maximum. The agent tracks cumulative `tokens_used`, and the
-CLI prints a subtle `🧭 context X / Y tokens (Z%)` trailer after each turn.
+CLI prints a subtle `🧭 context X / Y (Z%)` trailer after each turn.
 
 *Why revised:* a hard 25-iteration cap killed long-but-legitimate tool-heavy
 turns ("died of measles: reached max iterations"). The real constraint on a
@@ -2275,3 +2275,18 @@ back refuses one request at every step.
 
 **Training data:** the fine-tuning export includes this thinking, under the
 same `reasoning` field as the thinking of imported chats.
+
+## The pinned CLI meter holds only what a glance needs (2026-12-25)
+
+**Decision:** two lines. The first is the context fill, the compaction count
+once there is one, the model, branch and permission mode. The second is total
+tokens, price and tok/s. Memory adds a third line only while a local model
+runs. Compactions are no longer announced in the transcript.
+
+**Why:** the lines are on screen all the time, so each figure has to be worth
+reading every turn. The $/M rates are in `/model` and per-model input and
+output totals are in `/usage`. Time to first token, the speed sparkline and
+the empty speed placeholder changed nothing a user would do.
+
+**Limit:** `/usage` is all-time, so the CLI no longer shows this session's
+own input/output split.

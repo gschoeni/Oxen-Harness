@@ -102,8 +102,7 @@ pub(crate) fn is_warm() -> bool {
 }
 
 /// `model`'s cached per-token input/output rates, or `None` when it isn't priced
-/// (unfetched, or absent from the catalog). The trailer shows this up front so
-/// the price is visible before the first token is even spent.
+/// (unfetched, or absent from the catalog).
 ///
 /// Once any catalog has landed ([`is_warm`]) the two `None`s mean the same
 /// thing — a fetch caches every listed model, so an unfetched model is an
@@ -222,10 +221,10 @@ mod tests {
     }
 
     #[test]
-    fn cold_cache_still_renders_the_context_trailer_without_a_rate() {
+    fn cold_cache_still_renders_the_context_trailer_without_a_price() {
         // The REPL no longer awaits a catalog fetch before its first prompt, so
-        // the trailer has to read a cold cache without losing a line — the rate
-        // and the cost simply aren't shown until a fetch lands.
+        // the trailer has to read a cold cache without losing a line — the cost
+        // simply isn't shown until a fetch lands.
         let ui =
             crate::theme::Ui::with(false, std::sync::Arc::new(harness_theme::Theme::default()));
         let facts = crate::turn::MeterFacts {
@@ -241,15 +240,15 @@ mod tests {
             compactions: 0,
         };
         let lines = facts.lines(&ui);
-        assert_eq!(lines.len(), 3, "{lines:?}");
+        assert_eq!(lines.len(), 2, "{lines:?}");
         assert!(lines[0].contains("cold-cache-model"), "{lines:?}");
         assert!(
             !lines[1].contains('$'),
-            "no rate or cost on a cold cache: {lines:?}"
+            "no cost on a cold cache: {lines:?}"
         );
 
         // Once the rate lands (the background warm-up, or the next turn's
-        // `warm_for`), the same call shows it.
+        // `warm_for`), the same call is priced.
         seed(
             "cold-cache-model",
             Some(ModelPricing {
@@ -259,7 +258,7 @@ mod tests {
             }),
         );
         let warm = facts.lines(&ui);
-        assert!(warm[1].contains("$3/M in · $15/M out"), "{warm:?}");
+        assert!(warm[1].contains('$'), "{warm:?}");
         assert!(is_warm(), "a seeded cache reads as warm");
     }
 

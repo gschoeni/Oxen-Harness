@@ -332,21 +332,16 @@ fn print_context_usage(agent: &Agent, ui: &Ui) {
 /// busy: mid-turn `Usage` events update the fill and the root's own counters,
 /// and lane spend landing in the ledger re-prices the total.
 ///
-/// Up to three stacked lines come out of it, read top to bottom as *what the
-/// model holds → what the session cost → how fast it is going*:
+/// Two stacked lines come out of it, holding only what is worth a glance on
+/// every turn; the breakdowns behind them live in `/usage` and `/model`:
 ///
 /// 1. the live context-window fill (what's in the model's head *right now*,
 ///    which shrinks on compaction) and how often it was compacted, with the
 ///    model, branch and permission mode that frame it;
-/// 2. the session's cumulative spend — total tokens with an input/output
-///    breakdown so it's auditable — with the price, the model's rate, and
-///    what compression saved;
-/// 3. generation speed (a dim `—` until a call has been timed, so the
-///    block never changes height), and the machine's memory while a local
-///    model runs.
+/// 2. the session's cumulative spend, tokens then price, and the generation
+///    speed once a call has been timed.
 ///
-/// Each line leads with its icon and headline figure in the bright cream
-/// slot, the details dim behind it, so the three read as one set.
+/// A third appears only while a local model runs: the machine's memory.
 ///
 /// Fill and spend are deliberately distinct: context fill ≠ total tokens used.
 #[derive(Clone)]
@@ -416,8 +411,8 @@ impl Savings {
             .map(|rate| crate::theme::format_usd(rate * self.tokens as f64))
             .filter(|usd| usd.chars().any(|c| ('1'..='9').contains(&c)));
         Some(match usd {
-            Some(usd) => format!("⊙ compression {verb} ~{usd} ({tokens} tokens)"),
-            None => format!("⊙ compression {verb} ~{tokens} tokens"),
+            Some(usd) => format!("⊙ {verb} ~{usd} ({tokens} tokens)"),
+            None => format!("⊙ {verb} ~{tokens} tokens"),
         })
     }
 }
@@ -461,7 +456,7 @@ impl MeterFacts {
         self.lines_with(ui, &crate::speed::SpeedGauge::default())
     }
 
-    /// [`Self::lines`] with the live `⚡ tok/s` readout on the spend line.
+    /// [`Self::lines`] with the live `⚡ tok/s` readout at the end of the spend line.
     pub(crate) fn lines_with(&self, ui: &Ui, speed: &crate::speed::SpeedGauge) -> Vec<String> {
         meter_lines(
             ui,
@@ -584,8 +579,8 @@ fn fit(mut segs: Vec<Seg>, budget: Option<usize>) -> String {
     format!("  {}", joined.join(" · "))
 }
 
-/// The three meter lines for a set of figures, fitted to `budget` columns:
-/// context, then spend, then speed.
+/// The meter lines for a set of figures, fitted to `budget` columns: context,
+/// then spend and speed, then memory while a local model runs.
 fn meter_lines(ui: &Ui, m: &Meters, budget: Option<usize>) -> Vec<String> {
     // Line 1 — what the model holds: the context window fill, then the model
     // it belongs to (whose window is the denominator), the branch, and the
@@ -596,12 +591,11 @@ fn meter_lines(ui: &Ui, m: &Meters, budget: Option<usize>) -> Vec<String> {
     let figure = format!("{} / {}", human_tokens(m.used), human_tokens(m.window));
     let pct_text = format!("({pct}%)");
     let mut context = vec![Seg::new(
-        format!("🧭 context {figure} tokens {pct_text}"),
+        format!("🧭 context {figure} {pct_text}"),
         format!(
-            "{} {} {} {}",
+            "{} {} {}",
             ui.dim("🧭 context"),
             ui.cream(&figure),
-            ui.dim("tokens"),
             paint_pct(ui, pct, &pct_text)
         ),
         0,
@@ -619,20 +613,18 @@ fn meter_lines(ui: &Ui, m: &Meters, budget: Option<usize>) -> Vec<String> {
         context.push(Seg::new(mode, ui.dim(mode), 3));
     }
 
-    // Line 2 — what the session cost, subagents included: total tokens =
-    // input + output, spelled out so the figure is auditable, then the
-    // running dollar cost and the per-token rate behind it, then what
-    // compression took off the bill. A model with no published rate adds no
-    // price, so a missing price is never mistaken for a free one.
+    // Line 2 — what the session cost, subagents included, and how fast it is
+    // going. A model with no published rate adds no price, so a missing price
+    // is never mistaken for a free one.
     let total = human_tokens(m.spend.total_tokens());
-    let split = format!(
-        "tokens used · {} in · {} out",
-        human_tokens(m.spend.prompt_tokens),
-        human_tokens(m.spend.completion_tokens),
-    );
     let mut spend = vec![Seg::new(
-        format!("📊 {total} {split}"),
-        format!("{} {} {}", ui.dim("📊"), ui.cream(&total), ui.dim(&split)),
+        format!("📊 {total} tokens used"),
+        format!(
+            "{} {} {}",
+            ui.dim("📊"),
+            ui.cream(&total),
+            ui.dim("tokens used")
+        ),
         0,
     )];
     if let Some(price) = m.spend.price.label() {
@@ -647,31 +639,23 @@ fn meter_lines(ui: &Ui, m: &Meters, budget: Option<usize>) -> Vec<String> {
         let free = "free · local";
         spend.push(Seg::new(free, ui.green(free), 1));
     }
-    if let Some(rate) = crate::pricing::session_rate(m.model)
-        .as_ref()
-        .and_then(crate::pricing::format_rate)
-    {
-        spend.push(Seg::new(rate.clone(), ui.dim(&rate), 2));
+    if let Some((plain, styled)) = &m.speed {
+        spend.push(Seg::new(plain.clone(), styled.clone(), 2));
     }
     if let Some(saved) = m.savings.and_then(|s| s.segment(m.spend.prompt_rate())) {
         spend.push(Seg::new(saved.clone(), ui.dim(&saved), 3));
     }
 
-    // Line 3 — how fast it is going, and, while a local model runs, what it
-    // costs the machine. Memory outlasts speed on a narrow terminal: a local
-    // model squeezing the machine is the one figure here that needs acting on.
-    let mut pace = vec![match &m.speed {
-        Some((plain, styled)) => Seg::new(plain.clone(), styled.clone(), 2),
-        None => {
-            let waiting = "⚡ — tok/s";
-            Seg::new(waiting, ui.dim(waiting), 2)
-        }
-    }];
+    let mut lines = vec![fit(context, budget), fit(spend, budget)];
+    // Memory gets its own line, so a warning is never dropped to make room
+    // for the spend.
     if let Some((plain, styled)) = &m.memory {
-        pace.push(Seg::new(plain.clone(), styled.clone(), 1));
+        lines.push(fit(
+            vec![Seg::new(plain.clone(), styled.clone(), 0)],
+            budget,
+        ));
     }
-
-    vec![fit(context, budget), fit(spend, budget), fit(pace, budget)]
+    lines
 }
 
 /// The context percentage, colored by how much room is left: normal below 60%,
@@ -805,7 +789,7 @@ mod tests {
     }
 
     #[test]
-    fn trailer_shows_context_fill_and_auditable_totals_that_climb() {
+    fn trailer_shows_context_fill_and_totals_that_climb() {
         use harness_local::source::ModelPricing;
         // Prime the cache so the trailer can price this model.
         crate::pricing::seed_for_test(
@@ -832,8 +816,8 @@ mod tests {
             compactions: 0,
         };
         let lines = facts.lines(&ui);
-        assert_eq!(lines.len(), 3, "context, spend, speed: {lines:?}");
-        assert_eq!(lines[2], "  ⚡ — tok/s", "untimed speed: {lines:?}");
+        assert_eq!(lines.len(), 2, "context, spend: {lines:?}");
+        assert!(!lines[1].contains('⚡'), "nothing timed yet: {lines:?}");
         let (ctx, usage) = (&lines[0], &lines[1]);
 
         // Line 1 — the context-window fill and the model it belongs to.
@@ -841,14 +825,12 @@ mod tests {
         assert!(ctx.contains("(25%)"), "percent: {ctx}");
         assert!(ctx.contains("live-meter-model"), "model: {ctx}");
 
-        // Line 2 — auditable totals: total = in + out (50k = 40k + 10k), the
-        // cost, and the rate behind it.
+        // Line 2 — the total (40k in + 10k out) and its cost, without the
+        // breakdown and rates behind them.
         assert!(usage.contains("50.0k tokens used"), "total: {usage}");
-        assert!(usage.contains("40.0k in"), "input: {usage}");
-        assert!(usage.contains("10.0k out"), "output: {usage}");
         // 40k * 3e-6 + 10k * 15e-6 = 0.12 + 0.15 = 0.27
         assert!(usage.contains("$0.27"), "cost: {usage}");
-        assert!(usage.contains("$3/M in · $15/M out"), "rate: {usage}");
+        assert!(!usage.contains("/M"), "rates live in /model: {usage}");
         // The context fill and the total are distinct figures, not conflated.
         assert!(
             !ctx.contains("tokens used"),
@@ -864,8 +846,6 @@ mod tests {
         assert!(later[0].contains("120.0k / 200.0k"), "context: {later:?}");
         assert!(later[0].contains("(60%)"), "percent: {later:?}");
         assert!(later[1].contains("140.0k tokens used"), "total: {later:?}");
-        assert!(later[1].contains("100.0k in"), "input: {later:?}");
-        assert!(later[1].contains("40.0k out"), "output: {later:?}");
         // 100k * 3e-6 + 40k * 15e-6 = 0.30 + 0.60 = 0.90
         assert!(later[1].contains("$0.90"), "cost: {later:?}");
     }
@@ -897,7 +877,7 @@ mod tests {
     }
 
     #[test]
-    fn the_memory_readout_outlasts_price_and_speed_on_a_narrow_terminal() {
+    fn memory_gets_its_own_line_that_a_narrow_terminal_never_drops() {
         let ui = plain_ui();
         let mut m = meters(1_000, "local-model");
         m.speed = Some(("⚡ 45 tok/s".into(), "⚡ 45 tok/s".into()));
@@ -907,15 +887,12 @@ mod tests {
         ));
         let wide = meter_lines(&ui, &m, None);
         assert!(
-            wide[2].contains("🧠 30.1/36.0 GB") && wide[2].contains("45 tok/s"),
+            wide[2].contains("🧠 30.1/36.0 GB") && wide[1].contains("45 tok/s"),
             "{wide:?}"
         );
-        let narrow = meter_lines(&ui, &m, Some(36));
+        let narrow = meter_lines(&ui, &m, Some(28));
         assert!(narrow[2].contains("🧠"), "memory stays: {narrow:?}");
-        assert!(
-            !narrow[2].contains("tok/s"),
-            "speed gives way first: {narrow:?}"
-        );
+        assert!(!narrow[1].contains("tok/s"), "speed gives way: {narrow:?}");
     }
 
     #[test]
@@ -943,14 +920,14 @@ mod tests {
         };
         let idle = facts.lines(&ui);
         assert!(
-            idle[2].ends_with("⚡ 44.6 tok/s · 1.2s to first token"),
+            idle[1].ends_with("⚡ 44.6 tok/s"),
             "settled speed at idle: {idle:?}"
         );
         let mut live = crate::speed::SpeedGauge::default();
         live.record(&reading(120, false));
         let streaming = facts.lines_with(&ui, &live);
         assert!(
-            streaming[2].contains("⚡ 12.0 tok/s"),
+            streaming[1].contains("⚡ 12.0 tok/s"),
             "live wins: {streaming:?}"
         );
     }
@@ -958,16 +935,16 @@ mod tests {
     #[test]
     fn the_lines_read_context_then_spend_then_speed() {
         let ui = Ui::plain();
-        let speed = "⚡ 44.6 tok/s · 0.8s to first token".to_string();
+        let speed = "⚡ 44.6 tok/s".to_string();
         let timed = Meters {
             speed: Some((speed.clone(), speed.clone())),
             ..meters(50_000, "claude-opus-4-8")
         };
         let lines = meter_lines(&ui, &timed, None);
-        assert_eq!(lines.len(), 3, "{lines:?}");
+        assert_eq!(lines.len(), 2, "{lines:?}");
         assert!(lines[0].contains("🧭 context"), "context first: {lines:?}");
         assert!(lines[1].contains("tokens used"), "spend second: {lines:?}");
-        assert_eq!(lines[2], format!("  {speed}"), "speed third: {lines:?}");
+        assert!(lines[1].ends_with(&speed), "speed last: {lines:?}");
     }
 
     #[test]
@@ -993,15 +970,9 @@ mod tests {
             ..meters(50_000, "meter-savings-model")
         };
         let saved = meter_lines(&ui, &with(false, 12_300), None);
-        assert!(
-            saved[1].ends_with("⊙ compression saved ~12.3k tokens"),
-            "{saved:?}"
-        );
+        assert!(saved[1].ends_with("⊙ saved ~12.3k tokens"), "{saved:?}");
         let audit = meter_lines(&ui, &with(true, 900), None);
-        assert!(
-            audit[1].ends_with("⊙ compression would save ~900 tokens"),
-            "{audit:?}"
-        );
+        assert!(audit[1].ends_with("⊙ would save ~900 tokens"), "{audit:?}");
         let nothing = meter_lines(&ui, &with(true, 0), None);
         assert!(!nothing.concat().contains('⊙'), "no ~0 noise: {nothing:?}");
     }
@@ -1016,7 +987,7 @@ mod tests {
         // rate would claim.
         assert_eq!(
             audit.segment(Some(0.000_000_4)).as_deref(),
-            Some("⊙ compression would save ~$8.00 (20.0M tokens)")
+            Some("⊙ would save ~$8.00 (20.0M tokens)")
         );
         // A saving too small to show in dollars falls back to tokens rather
         // than reading as free.
@@ -1026,7 +997,7 @@ mod tests {
         };
         assert_eq!(
             tiny.segment(Some(1e-9)).as_deref(),
-            Some("⊙ compression saved ~10 tokens")
+            Some("⊙ saved ~10 tokens")
         );
     }
 
@@ -1132,8 +1103,6 @@ mod tests {
             tree[1].contains("155.0k tokens used"),
             "tree total: {tree:?}"
         );
-        assert!(tree[1].contains("140.0k in"), "tree input: {tree:?}");
-        assert!(tree[1].contains("15.0k out"), "tree output: {tree:?}");
         assert!(tree[1].contains("$0.38"), "tree price: {tree:?}");
         // Line 1 still describes the root: its model, its context fill.
         assert!(tree[0].contains("tree-root-model"), "{tree:?}");
@@ -1208,7 +1177,7 @@ mod tests {
     }
 
     #[test]
-    fn a_narrow_terminal_sheds_the_rate_then_the_price() {
+    fn a_narrow_terminal_sheds_the_speed_then_the_price() {
         use harness_local::source::ModelPricing;
         crate::pricing::seed_for_test(
             "meter-width-model",
@@ -1219,7 +1188,8 @@ mod tests {
             }),
         );
         let ui = plain_ui();
-        let m = meters(50_000, "meter-width-model");
+        let mut m = meters(50_000, "meter-width-model");
+        m.speed = Some(("⚡ 45 tok/s".into(), "⚡ 45 tok/s".into()));
         let width = |lines: &[String]| {
             lines
                 .iter()
@@ -1230,31 +1200,22 @@ mod tests {
 
         // Wide enough for everything.
         let full = meter_lines(&ui, &m, Some(200));
-        assert!(full[1].contains("$3/M in"), "rate: {full:?}");
+        assert!(full[1].contains("45 tok/s"), "speed: {full:?}");
         assert!(full[1].contains("$0.27"), "cost: {full:?}");
 
-        // Squeezed: both lines stay inside the width, and the rate gives way
-        // before the running cost it explains.
-        let tight = meter_lines(&ui, &m, Some(60));
-        assert!(width(&tight) <= 60, "over width: {tight:?}");
+        // Squeezed: both lines stay inside the width, and the speed gives way
+        // before the running cost.
+        let tight = meter_lines(&ui, &m, Some(40));
+        assert!(width(&tight) <= 40, "over width: {tight:?}");
+        assert!(!tight[1].contains("tok/s"), "speed goes first: {tight:?}");
+        assert!(tight[1].contains("$0.27"), "cost outlives it: {tight:?}");
+        let roomier = meter_lines(&ui, &m, Some(60));
         assert!(
-            !tight[1].contains("$3/M in"),
-            "rate must go first: {tight:?}"
+            roomier[0].contains("meter-width-model"),
+            "the model stays: {roomier:?}"
         );
-        assert!(
-            tight[1].contains("$0.27"),
-            "cost outlives the rate: {tight:?}"
-        );
-        assert!(
-            tight[0].contains("meter-width-model"),
-            "the model stays: {tight:?}"
-        );
-        let tighter = meter_lines(&ui, &m, Some(45));
-        assert!(width(&tighter) <= 45, "over width: {tighter:?}");
-        assert!(
-            !tighter[1].contains("$0.27"),
-            "price must go first: {tighter:?}"
-        );
+        let tighter = meter_lines(&ui, &m, Some(27));
+        assert!(!tighter[1].contains("$0.27"), "then the price: {tighter:?}");
         // The context fill itself survives every squeeze.
         assert!(tighter[0].contains("🧭 context"), "fill lost: {tighter:?}");
         assert!(

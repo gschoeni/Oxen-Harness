@@ -595,7 +595,8 @@ under the conversation, so a build or a test run is visibly working instead
 of hiding behind a spinner. When it ends the card seals into one line —
 `└─ exit_code: 0 (+42 lines · ctrl+o expands)` — and **Ctrl+O** prints the
 full result. The meter above the prompt shows the git branch, the permission
-mode, an elapsed timer while a turn runs, and the context fill; the terminal
+mode, an elapsed timer while a turn runs, the context fill, and what the
+session has cost (`/usage` and `/model` have the breakdowns); the terminal
 title reads `🐂 ⠋ project` while working and `🐂 ! project` when a question
 is waiting for you, and the bell rings when a turn ends.
 
