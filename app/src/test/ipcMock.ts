@@ -437,7 +437,7 @@ export const onApproval = listener("approval");
 export const answerApproval = vi.fn(async () => {});
 
 // ---- permissions (Settings → Permissions) -----------------------------------
-const emptyRules = { mode: null, allow: [], allow_exact: [], deny: [] };
+const emptyRules = { mode: null, allow: [], allow_exact: [], allow_tools: [], deny: [] };
 export const getPermissions = vi.fn(async () => ({
   mode: "relaxed",
   global: { ...emptyRules },
@@ -795,8 +795,8 @@ export function resetIpc() {
   removePermissionRule.mockReset().mockResolvedValue(undefined);
   getPermissions.mockReset().mockResolvedValue({
     mode: "relaxed",
-    global: { mode: null, allow: [], allow_exact: [], deny: [] },
-    project: { mode: null, allow: [], allow_exact: [], deny: [] },
+    global: { mode: null, allow: [], allow_exact: [], allow_tools: [], deny: [] },
+    project: { mode: null, allow: [], allow_exact: [], allow_tools: [], deny: [] },
     project_path: "/tmp/proj",
   });
   previewAttach.mockReset().mockResolvedValue(undefined);

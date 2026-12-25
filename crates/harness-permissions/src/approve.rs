@@ -25,7 +25,7 @@ pub enum ApprovalKind {
     /// A `kill_task` call terminating a background task's process group
     /// (cautious mode) — gated like the equivalent `run_shell` kill would be.
     TaskKill,
-    /// A tool on an MCP server that isn't marked read-only (cautious mode).
+    /// A tool on an MCP server that isn't marked read-only.
     McpTool,
 }
 

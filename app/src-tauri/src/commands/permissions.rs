@@ -19,6 +19,7 @@ pub(crate) struct RuleSet {
     pub(crate) mode: Option<String>,
     pub(crate) allow: Vec<String>,
     pub(crate) allow_exact: Vec<String>,
+    pub(crate) allow_tools: Vec<String>,
     pub(crate) deny: Vec<String>,
 }
 
@@ -28,6 +29,7 @@ impl From<PermissionsConfig> for RuleSet {
             mode: config.mode.map(|m| m.label().to_string()),
             allow: config.allow,
             allow_exact: config.allow_exact,
+            allow_tools: config.allow_tools,
             deny: config.deny,
         }
     }
@@ -82,7 +84,7 @@ pub(crate) async fn set_chat_permission_mode(
 }
 
 /// Add one rule to a scope ("global" | "project") and kind
-/// ("allow" | "allow_exact" | "deny").
+/// ("allow" | "allow_exact" | "allow_tools" | "deny").
 #[tauri::command]
 pub(crate) async fn add_permission_rule(
     state: State<'_, AppState>,
@@ -126,6 +128,7 @@ fn list_for<'a>(
     match kind {
         "allow" => Ok(&mut config.allow),
         "allow_exact" => Ok(&mut config.allow_exact),
+        "allow_tools" => Ok(&mut config.allow_tools),
         "deny" => Ok(&mut config.deny),
         other => Err(format!("unknown rule kind `{other}`")),
     }

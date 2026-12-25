@@ -203,9 +203,12 @@ file. A server whose variable isn't set is skipped with a note, and so is one ru
 local command (stdio), which isn't supported yet. The first prompt waits up to 10 seconds
 for the servers to connect.
 
-These tools run without asking in the default `relaxed` permission mode, even ones that
-spend money or change a repository. In `cautious` mode each asks first, unless its server
-marks it read-only.
+A tool that can change things asks the first time it is used, since it may spend money or
+change a repository. You can allow it once, for the session, or for the project, which is
+saved as `allow_tools` in the project's `.oxen-harness/permissions.json` (or put it in
+`~/.oxen-harness/permissions.json` to allow it everywhere). Tools their server marks
+read-only never ask, and in `yolo` mode nothing does. Subagents and `-p` runs can't ask, so
+they can only use what those files allow.
 
 Each tool reaches the model as `mcp__<server>__<tool>`, and what a server says about
 itself goes into the system prompt. Those names work in `~/.oxen-harness/tools.json` too:

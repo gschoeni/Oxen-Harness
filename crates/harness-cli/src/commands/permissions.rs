@@ -28,7 +28,7 @@ pub(crate) fn handle_repl(rest: Option<String>, agent: &mut Agent, ui: &Ui) -> R
                 Choice::new(
                     "relaxed",
                     format!(
-                        "only dangerous/unparseable commands ask first{}",
+                        "dangerous/unparseable commands and new MCP tools ask first{}",
                         mark(PermissionMode::Relaxed)
                     ),
                 ),
@@ -146,6 +146,7 @@ fn print_summary(
             ("deny", &config.deny),
             ("allow", &config.allow),
             ("allow exact", &config.allow_exact),
+            ("allow tool", &config.allow_tools),
         ] {
             for value in values {
                 println!(

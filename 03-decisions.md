@@ -645,10 +645,13 @@ Servers come only from the user's own `~/.oxen-harness/mcp.json`. A repository's
 whose tools run without asking, or take the name of one the user already has. Claude Code asks before
 using a project's servers, and reading those files here should wait for the same question.
 
-In `cautious` mode a server's tool asks before it runs unless the server marks it read-only. `relaxed`
-mode, the default, asks only about dangerous shell commands, and custom HTTP tools already run there
-without asking, so MCP tools do too. Redirects are followed only on the same host, since a key in a
-custom header would otherwise go along.
+A server's tool asks the first time it is used, in `relaxed` mode too, unless the server marks it
+read-only (2026-12-25). `relaxed` works because what it lets through is local and can mostly be undone.
+These tools act on someone else's server, where they can spend money without the budget check our own
+media tools have. Listing a server isn't approving each tool it has or adds later. A grant covers one
+tool and can be kept for the project, because asking every session would push people to `yolo`. Custom
+HTTP tools still don't ask, since the user wrote each one. Redirects are followed only on the same host,
+since a key in a custom header would otherwise go along.
 
 ## Attachments (drag-and-drop)
 

@@ -26,6 +26,7 @@ const SCOPES: { value: PermissionScope; label: string }[] = [
 const KINDS: { value: PermissionRuleKind; label: string }[] = [
   { value: "allow", label: "Allow prefix" },
   { value: "allow_exact", label: "Allow exact" },
+  { value: "allow_tools", label: "Allow MCP tool" },
   { value: "deny", label: "Deny prefix" },
 ];
 
@@ -35,7 +36,7 @@ const MODES: { value: string; label: string; blurb: string }[] = [
     value: "relaxed",
     label: "Relaxed",
     blurb:
-      "Only recognizably dangerous commands (deleting files, killing processes, rewriting git history) and commands the parser can't see through ask first. Everything else runs.",
+      "Only recognizably dangerous commands (deleting files, killing processes, rewriting git history) and commands the parser can't see through ask first, and so does the first use of an MCP tool that can change things. Everything else runs.",
   },
   {
     value: "cautious",
@@ -54,6 +55,7 @@ const MODES: { value: string; label: string; blurb: string }[] = [
 const KIND_LABEL: Record<PermissionRuleKind, string> = {
   allow: "Always allow (prefix)",
   allow_exact: "Always allow (exact command)",
+  allow_tools: "Always allow (MCP tool)",
   deny: "Always deny (prefix)",
 };
 
@@ -176,7 +178,11 @@ export function PermissionsPage() {
           />
           <input
             className="perms-input"
-            placeholder="e.g. cargo test — or a full command for exact rules"
+            placeholder={
+              draftKind === "allow_tools"
+                ? "e.g. mcp__oxen__generate"
+                : "e.g. cargo test — or a full command for exact rules"
+            }
             value={draft}
             spellCheck={false}
             onChange={(e) => setDraft(e.target.value)}
@@ -218,6 +224,7 @@ function RuleScope({
     { kind: "deny", values: rules.deny },
     { kind: "allow", values: rules.allow },
     { kind: "allow_exact", values: rules.allow_exact },
+    { kind: "allow_tools", values: rules.allow_tools },
   ];
   const empty = groups.every((g) => g.values.length === 0);
   return (

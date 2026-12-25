@@ -533,13 +533,15 @@ export type ApprovalChoice = "once" | "session" | "project" | "trash" | "bypass"
 // ---- permissions settings ---------------------------------------------------
 
 export type PermissionScope = "global" | "project";
-export type PermissionRuleKind = "allow" | "allow_exact" | "deny";
+export type PermissionRuleKind = "allow" | "allow_exact" | "allow_tools" | "deny";
 
 /** One scope's saved permission rules (Settings → Permissions). */
 export interface PermissionRuleSet {
   mode: string | null;
   allow: string[];
   allow_exact: string[];
+  /** MCP tools by full name, `mcp__<server>__<tool>`. */
+  allow_tools: string[];
   deny: string[];
 }
 

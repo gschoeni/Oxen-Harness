@@ -68,7 +68,7 @@ struct SessionGrants {
     edits: bool,
     /// Cautious mode: background-task kills approved for the session.
     kills: bool,
-    /// Cautious mode: MCP tools approved for the session, by name.
+    /// MCP tools approved for the session, by name.
     mcp_tools: BTreeSet<String>,
 }
 
@@ -495,22 +495,35 @@ impl PermissionGate {
     }
 
     /// A tool on somebody else's server can spend money or change a repository,
-    /// so cautious mode asks unless the server marks it read-only. Approving one
-    /// for the session says nothing about the server's other tools.
+    /// where nothing here can undo it, so relaxed mode asks as well unless the
+    /// server marks it read-only. Adding a server to the config isn't approval
+    /// of each tool it has, or adds later, so a grant covers one tool.
     fn review_mcp(&self, tool: &str, args: &serde_json::Value) -> GateReview {
-        let mode = self.policy.read().expect("policy poisoned").mode;
-        let grants = self.grants.read().expect("grants poisoned");
-        if mode != PermissionMode::Cautious || grants.mcp_tools.contains(tool) {
+        let policy = self.policy.read().expect("policy poisoned").clone();
+        let granted = {
+            let grants = self.grants.read().expect("grants poisoned");
+            grants.mcp_tools.contains(tool)
+        };
+        let source = if granted || policy.allow_tools.iter().any(|t| t == tool) {
+            "tool_grant"
+        } else if policy.mode == PermissionMode::Bypass {
+            "mode_bypass"
+        } else {
+            ""
+        };
+        let command = format!("{tool}\n{args:#}");
+        if !source.is_empty() {
+            self.audit(tool, &command, "allow", source, &policy);
             return GateReview::Allow;
         }
         GateReview::Ask(Box::new(ApprovalRequest {
             kind: ApprovalKind::McpTool,
             tool: tool.to_string(),
-            command: format!("{tool}\n{args:#}"),
+            command,
             risk: Risk::Unknown,
             reasons: Vec::new(),
             grant_label: format!("`{tool}`"),
-            offer_project_grant: false,
+            offer_project_grant: true,
             offer_trash: false,
         }))
     }
@@ -693,18 +706,30 @@ impl PermissionGate {
     }
 
     fn persist_project_grant(&self, request: &ApprovalRequest) {
-        let analysis = classify(&request.command, dirs::home_dir().as_deref());
-        let (exact, prefixes) = if analysis.grant_prefixes.is_empty() {
-            (Some(request.command.as_str()), Vec::new())
+        let saved = if request.kind == ApprovalKind::McpTool {
+            policy::persist_project_tool(&self.workspace, &request.tool)
         } else {
-            (None, analysis.grant_prefixes.clone())
+            let analysis = classify(&request.command, dirs::home_dir().as_deref());
+            let (exact, prefixes) = if analysis.grant_prefixes.is_empty() {
+                (Some(request.command.as_str()), Vec::new())
+            } else {
+                (None, analysis.grant_prefixes.clone())
+            };
+            policy::persist_project_grant(&self.workspace, exact, &prefixes)
         };
-        if let Err(e) = policy::persist_project_grant(&self.workspace, exact, &prefixes) {
-            tracing::warn!("could not persist project permission grant: {e}");
+        if let Err(e) = saved {
+            tracing::warn!(
+                "could not save the permission for this project, so it lasts for this session: {e}"
+            );
+            self.record_session_grant(request);
+            return;
         }
         // Reload so the live policy (shared with subagent gates) reflects it.
+        // The mode may have been picked for this session only, so it stays.
         let mut policy = self.policy.write().expect("policy poisoned");
+        let mode = policy.mode;
         *policy = PolicySet::load(&self.workspace);
+        policy.mode = mode;
     }
 
     /// Snapshot the workspace before an approved dangerous shell command, so a
@@ -1136,34 +1161,104 @@ mod tests {
         std::env::remove_var("OXEN_HARNESS_DIR");
     }
 
+    const RENDER: &str = "mcp__oxen__generate";
+
+    fn review_tool(gate: &PermissionGate, tool: &str, effect: ToolEffect) -> GateReview {
+        gate.review(tool, &serde_json::json!({"prompt": "an ox"}), effect)
+    }
+
     #[tokio::test]
-    async fn cautious_mode_asks_before_an_mcp_tool_that_can_change_things() {
+    async fn an_mcp_tool_that_can_change_things_asks_until_it_is_allowed() {
         let _env = testutil::env_guard();
-        let (_home, _ws, gate) = gate(Some(ApprovalDecision::AllowSession));
-        let args = serde_json::json!({"prompt": "an ox"});
-        let review = |tool: &str, effect| gate.review(tool, &args, effect);
-        let render = "mcp__oxen__generate";
-        assert!(
-            matches!(review(render, ToolEffect::Mutating), GateReview::Allow),
-            "relaxed mode asks only about dangerous commands"
-        );
-        gate.set_session_mode(PermissionMode::Cautious);
+        for mode in [PermissionMode::Relaxed, PermissionMode::Cautious] {
+            let (_home, _ws, gate) = gate(Some(ApprovalDecision::AllowSession));
+            gate.set_session_mode(mode);
+            assert!(matches!(
+                review_tool(&gate, "mcp__oxen__list", ToolEffect::ReadOnly),
+                GateReview::Allow
+            ));
+            let GateReview::Ask(request) = review_tool(&gate, RENDER, ToolEffect::Mutating) else {
+                panic!("expected {mode:?} to ask");
+            };
+            assert!(request.command.contains(RENDER) && request.command.contains("an ox"));
+            gate.resolve(*request).await;
+            assert!(matches!(
+                review_tool(&gate, RENDER, ToolEffect::Mutating),
+                GateReview::Allow
+            ));
+            assert!(matches!(
+                review_tool(&gate, "mcp__oxen__delete", ToolEffect::Mutating),
+                GateReview::Ask(_)
+            ));
+            assert!(
+                matches!(
+                    review_tool(&gate.for_subagent(), RENDER, ToolEffect::Mutating),
+                    GateReview::Ask(_)
+                ),
+                "what was allowed in this chat isn't allowed for its agents"
+            );
+        }
+    }
+
+    #[test]
+    fn yolo_runs_mcp_tools_and_other_custom_tools_never_asked() {
+        let _env = testutil::env_guard();
+        let (_home, _ws, gate) = gate(None);
         assert!(matches!(
-            review("mcp__oxen__list", ToolEffect::ReadOnly),
+            review_tool(&gate, "custom_post", ToolEffect::Mutating),
             GateReview::Allow
         ));
-        let GateReview::Ask(request) = review(render, ToolEffect::Mutating) else {
-            panic!("expected cautious mode to ask");
+        gate.set_session_mode(PermissionMode::Bypass);
+        assert!(matches!(
+            review_tool(&gate, RENDER, ToolEffect::Mutating),
+            GateReview::Allow
+        ));
+    }
+
+    #[tokio::test]
+    async fn an_mcp_tool_allowed_for_the_project_is_allowed_for_its_agents_and_next_time() {
+        let _env = testutil::env_guard();
+        let (_home, ws, gate) = gate(Some(ApprovalDecision::AllowProject));
+        gate.set_session_mode(PermissionMode::Cautious);
+        let agent = gate.for_subagent();
+        let GateReview::Ask(request) = review_tool(&gate, RENDER, ToolEffect::Mutating) else {
+            panic!("expected ask");
         };
-        assert!(request.command.contains(render) && request.command.contains("an ox"));
+        assert!(request.offer_project_grant);
+        gate.resolve(*request).await;
+        assert_eq!(
+            gate.mode(),
+            PermissionMode::Cautious,
+            "this session's mode stays"
+        );
+        let later = PermissionGate::new(ws.path(), Arc::new(Scripted(None)));
+        for gate in [&gate, &agent, &later] {
+            assert!(matches!(
+                review_tool(gate, RENDER, ToolEffect::Mutating),
+                GateReview::Allow
+            ));
+        }
+        assert!(matches!(
+            review_tool(&later, "mcp__oxen__delete", ToolEffect::Mutating),
+            GateReview::Ask(_)
+        ));
+        let saved = policy::load_project(ws.path());
+        assert_eq!(saved.allow_tools, [RENDER]);
+        assert!(saved.allow.is_empty() && saved.allow_exact.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_project_grant_that_cannot_be_saved_still_lasts_for_the_session() {
+        let _env = testutil::env_guard();
+        let (_home, ws, gate) = gate(Some(ApprovalDecision::AllowProject));
+        std::fs::write(ws.path().join(".oxen-harness"), "in the way").unwrap();
+        let GateReview::Ask(request) = review_tool(&gate, RENDER, ToolEffect::Mutating) else {
+            panic!("expected ask");
+        };
         gate.resolve(*request).await;
         assert!(matches!(
-            review(render, ToolEffect::Mutating),
+            review_tool(&gate, RENDER, ToolEffect::Mutating),
             GateReview::Allow
-        ));
-        assert!(matches!(
-            review("mcp__oxen__delete", ToolEffect::Mutating),
-            GateReview::Ask(_)
         ));
     }
 

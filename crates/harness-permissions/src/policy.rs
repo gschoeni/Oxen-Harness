@@ -14,6 +14,7 @@
 //! `allow_exact` matches the whole command string verbatim. Deny always wins,
 //! and prefix rules only apply to commands the parser could fully see through
 //! — a command with substitution/indirection can only match an exact grant.
+//! `allow_tools` names MCP tools (`mcp__<server>__<tool>`) that run unasked.
 
 use std::path::{Path, PathBuf};
 
@@ -26,8 +27,9 @@ pub const SCHEMA_VERSION: u32 = 1;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PermissionMode {
-    /// Only recognizably dangerous or unparseable shell commands prompt;
-    /// everything else runs. The default.
+    /// Recognizably dangerous or unparseable shell commands prompt, and so does
+    /// the first use of an MCP tool that isn't marked read-only. Everything
+    /// else runs. The default.
     #[default]
     Relaxed,
     /// Only recognizably read-only commands run unprompted; file writes/edits
@@ -85,6 +87,9 @@ pub struct PermissionsConfig {
     /// Whole commands (verbatim, trimmed) that run without prompting.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allow_exact: Vec<String>,
+    /// MCP tools, by full name, that run without prompting.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allow_tools: Vec<String>,
     /// Word-boundary command prefixes that are always refused.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deny: Vec<String>,
@@ -96,6 +101,7 @@ pub struct PolicySet {
     pub mode: PermissionMode,
     pub allow: Vec<String>,
     pub allow_exact: Vec<String>,
+    pub allow_tools: Vec<String>,
     pub deny: Vec<String>,
 }
 
@@ -124,10 +130,12 @@ impl PolicySet {
             mode,
             allow: global.allow,
             allow_exact: global.allow_exact,
+            allow_tools: global.allow_tools,
             deny: global.deny,
         };
         merged.allow.extend(project.allow);
         merged.allow_exact.extend(project.allow_exact);
+        merged.allow_tools.extend(project.allow_tools);
         merged.deny.extend(project.deny);
         merged
     }
@@ -235,6 +243,18 @@ pub fn persist_project_grant(
         }
     }
     harness_config::io::write_versioned(&path, SCHEMA_VERSION, &config)
+}
+
+/// Persist an MCP tool the user allowed for this project.
+pub fn persist_project_tool(
+    workspace: &Path,
+    tool: &str,
+) -> Result<(), harness_config::ConfigError> {
+    let mut config = load_project(workspace);
+    if !config.allow_tools.iter().any(|t| t == tool) {
+        config.allow_tools.push(tool.to_string());
+    }
+    save_project(workspace, &config)
 }
 
 #[cfg(test)]
