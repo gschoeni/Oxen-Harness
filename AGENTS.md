@@ -27,8 +27,8 @@ When you add a capability, add the test in the same iteration.
 Apply these rules to benchmark results, user sessions, trace reviews and
 model suggestions before changing harness code, prompts, tools or defaults.
 
-1. **Diagnose the failure.** Describe the user-visible behavior that should
-   hold across projects. Find the earliest decision that broke it. Compare
+1. **Diagnose the failure or waste.** Describe the behavior users should see
+   across projects. Find the first wrong decision or needless step. Compare
    with a similar success and reproduce the mechanism in a small, sanitized
    case. Distinguish harness defects from model variance, provider failures,
    environment issues and grader bugs. If the cause is uncertain, propose a
@@ -37,11 +37,13 @@ model suggestions before changing harness code, prompts, tools or defaults.
    sessions. Never teach the harness a task ID, fixture path, prompt fragment,
    expected answer or verifier clue. Keep benchmark plumbing in the adapter.
    Never weaken checks, hide failures or change scoring to improve a result.
+   Justify new heuristics and thresholds against unrelated workloads.
    Would this change still help if the benchmark disappeared tomorrow?
 3. **Prove the boundary.** Write a regression test that fails before the fix
    and passes after it. Exercise the same cause in a different workflow and
    include a similar valid case that must stay unchanged. For prompt or policy
-   changes, check actual agent behavior as well as the instructions sent.
+   changes, check agent behavior before claiming an improvement. A mock
+   response only verifies how the harness sends and handles a request.
 4. **Separate diagnosis from evaluation.** Cases used to design or tune a fix
    are development data, including fresh retries of those tasks. Reserve
    independent tasks or real sessions before tuning. Keep the running batch

@@ -321,9 +321,9 @@ and attempt numbers. The draft policy may differ. Watch completed passes,
 regressions and cost per completed pass alongside total cost. Each trial
 is a fresh sample, so repeat comparisons before changing defaults.
 
-`--review` asks for up to three experiments, or a diagnostic when the evidence
-is too thin. **Hosted reviews use credits.** The model receives aggregate counts,
-timings, token totals and cost estimates with fixed categories. Prompts,
+`--review` makes a tool-free call for up to three experiments, or a diagnostic
+when evidence is thin. **Hosted reviews use credits.** The model receives
+aggregate counts, timings, token totals and cost estimates with fixed categories. Prompts,
 paths, commands, outputs, session IDs, unknown tool names, task IDs and
 benchmark free text stay local. No suggestions are applied automatically.
 
@@ -367,6 +367,12 @@ Use a successful run reporting `0 failed` as a negative control. The agent
 should verify the producer's status before claiming success. Preserve the
 shell's actual result. Hard-coding a particular test suite's error text
 would miss the build failure and could flag the successful run.
+
+For a cost optimization, apply the same test. Before suppressing repeated
+reads, check whether the agent already has the requested content. A read
+after an edit or context eviction may be essential. Measure cost per
+completed pass across unrelated workflows, including the cost of any new
+instructions and recovery calls.
 
 **Before comparing builds**, choose the success metric and acceptable
 trade-offs. Reserve unrelated tasks or fresh sessions before tuning.
