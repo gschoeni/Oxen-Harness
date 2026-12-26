@@ -22,6 +22,7 @@ import {
   Shrink,
   Sun,
   Wrench,
+  Layers,
 } from "lucide-react";
 import { Fragment, useEffect, useState, type ReactNode } from "react";
 import { Button } from "../../components/ui";
@@ -43,6 +44,7 @@ import { ProjectRepositorySection } from "./ProjectRepositorySection";
 import { MemoriesPage } from "./MemoriesPage";
 import { CompressionPage } from "./CompressionPage";
 import { UsagePage } from "./UsagePage";
+import { LineupsPage } from "./LineupsPage";
 import { LogsPage } from "../logs/LogsPage";
 import { UpdatesPage } from "../update/UpdatesPage";
 import { useUpdate } from "../update/update";
@@ -62,6 +64,7 @@ const NAV: {
 }[] = [
   { page: "connection", icon: <Link2 size={18} />, label: "Connection", blurb: "Oxen endpoint & API keys", group: "The model" },
   { page: "cloud-models", icon: <Cloud size={18} />, label: "Cloud models", blurb: "Hosted model catalog" },
+  { page: "lineups", icon: <Layers size={18} />, label: "Lineups", blurb: "A model for each stage of the work" },
   { page: "local-models", icon: <Cpu size={18} />, label: "Local models", blurb: "Download & run on-device" },
   { page: "tools", icon: <Wrench size={18} />, label: "Tools", blurb: "What it can do", group: "Teaching the agent" },
   { page: "skills", icon: <GraduationCap size={18} />, label: "Skills", blurb: "What it knows how to do" },
@@ -81,6 +84,7 @@ const NAV: {
 const TITLE: Record<SettingsPage, string> = {
   connection: "Connection",
   "cloud-models": "Cloud models",
+  lineups: "Lineups",
   "local-models": "Local models",
   tools: "Tools",
   permissions: "Permissions",
@@ -179,6 +183,7 @@ export function Settings() {
           <div className="settings-main-body">
             {page === "connection" && <ConnectionSettings />}
             {page === "cloud-models" && <CloudModelsPage />}
+            {page === "lineups" && <LineupsPage />}
             {page === "local-models" && <LocalSetup />}
             {page === "tools" && <ToolsPage />}
             {page === "permissions" && <PermissionsPage />}

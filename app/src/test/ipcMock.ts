@@ -5,6 +5,12 @@
 
 import { vi } from "vitest";
 import type {
+  ApprovedPlan,
+  Lineup,
+  LineupEntry,
+  LineupInfo,
+  LineupStage,
+  UsageReport,
   UpdateStatus,
   CatalogModel,
   CloudModel,
@@ -653,6 +659,83 @@ const swapTier = async (session: string, tier: string | null) => ({
 });
 export const setServiceTier = vi.fn(swapTier);
 
+// Lineups: named sets of stage models.
+export const sampleLineup: LineupEntry = {
+  name: "frugal",
+  scope: "user",
+  stages: [
+    { stage: "plan", model: "planner" },
+    { stage: "implement", model: "coder" },
+    { stage: "review", model: "finder" },
+  ],
+};
+/** A chat on `sampleLineup`, at `stage`: what the backend reports. */
+export const lineupInfo = (stage: LineupStage = "implement"): LineupInfo => ({
+  name: "frugal",
+  stage,
+  seats: [
+    { stage: "plan", model: "planner", own: true },
+    { stage: "implement", model: "coder", own: true },
+    { stage: "review", model: "finder", own: true },
+    { stage: "verify", model: "finder", own: false },
+    { stage: "fix", model: "coder", own: false },
+  ],
+});
+const modelAt = (stage: LineupStage) =>
+  lineupInfo().seats.find((s) => s.stage === stage)?.model ?? "coder";
+const onLineup = async (session: string, name: string | null) => ({
+  ...sampleSession,
+  session_id: session,
+  model: name ? "coder" : sampleSession.model,
+  lineup: name ? { ...lineupInfo(), name } : null,
+});
+const atStage = async (session: string, stage: LineupStage) => ({
+  ...sampleSession,
+  session_id: session,
+  model: modelAt(stage),
+  lineup: lineupInfo(stage),
+});
+const planMode = async (session: string, on: boolean) => ({
+  ...sampleSession,
+  session_id: session,
+  plan_mode: on,
+});
+export const listLineups = vi.fn(async (_session: string): Promise<LineupEntry[]> => []);
+export const saveLineup = vi.fn(
+  async (_session: string, lineup: Lineup, scope: "user" | "project" = "user"): Promise<LineupEntry[]> => [
+    { ...lineup, scope },
+  ],
+);
+export const deleteLineup = vi.fn(async (_session: string, _name: string): Promise<LineupEntry[]> => []);
+export const setSessionLineup = vi.fn(onLineup);
+export const setSessionStage = vi.fn(atStage);
+export const setPlanMode = vi.fn(planMode);
+export const approvePlan = vi.fn(
+  async (_session: string, path?: string): Promise<ApprovedPlan> => ({
+    path: path ?? ".oxen-harness/plans/plan.md",
+    prompt: "<approved-plan>run it</approved-plan>",
+  }),
+);
+const emptyUsage = async (by: string): Promise<UsageReport> => ({
+  by,
+  rows: [],
+  total: {
+    key: "",
+    models: [],
+    calls: 0,
+    prompt_tokens: 0,
+    cached_prompt_tokens: 0,
+    completion_tokens: 0,
+    usd: 0,
+    complete: true,
+    unpriced_models: [],
+  },
+});
+export const usageReport = vi.fn(emptyUsage);
+export const onStageChanged = listener("stageChanged");
+export const onPlanMode = listener("planMode");
+export const onPlanReady = listener("planReady");
+
 // The study game + the model roles it shares a settings section with.
 export const sampleStudyProfile: StudyProfile = {
   project: "demo-1234abcd",
@@ -874,6 +957,19 @@ export function resetIpc() {
   setModel.mockReset().mockImplementation(swapModel);
   setLocalModel.mockReset().mockImplementation(async (session: string, id: string) => swapModel(id, session));
   setServiceTier.mockReset().mockImplementation(swapTier);
+  listLineups.mockReset().mockResolvedValue([]);
+  saveLineup
+    .mockReset()
+    .mockImplementation(async (_session, lineup, scope = "user") => [{ ...lineup, scope }]);
+  deleteLineup.mockReset().mockResolvedValue([]);
+  setSessionLineup.mockReset().mockImplementation(onLineup);
+  setSessionStage.mockReset().mockImplementation(atStage);
+  setPlanMode.mockReset().mockImplementation(planMode);
+  approvePlan.mockReset().mockImplementation(async (_session, path) => ({
+    path: path ?? ".oxen-harness/plans/plan.md",
+    prompt: "<approved-plan>run it</approved-plan>",
+  }));
+  usageReport.mockReset().mockImplementation(emptyUsage);
   listThemes.mockReset().mockResolvedValue(sampleThemes);
   activeTheme.mockReset().mockResolvedValue(sampleTheme);
   useTheme.mockReset().mockResolvedValue(sampleTheme);

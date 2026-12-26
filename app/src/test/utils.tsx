@@ -22,6 +22,8 @@ export function resetAll() {
     heroGame: null,
     keyStatus: null,
     session: null,
+    lineups: [],
+    plans: {},
     sessions: [],
     historyError: null,
     projects: [],

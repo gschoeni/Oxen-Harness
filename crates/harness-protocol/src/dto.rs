@@ -114,6 +114,52 @@ pub struct LineupSeat {
     pub own: bool,
 }
 
+/// Spend read from the usage ledger and cut one way: by lineup stage, model,
+/// lineup, session, day, or call kind. The rows always sum to the total.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct UsageReport {
+    /// What the rows are grouped by (`"stage"`, `"model"`, …).
+    pub by: String,
+    /// One row per group, costliest first.
+    pub rows: Vec<UsageReportRow>,
+    pub total: UsageReportRow,
+}
+
+/// One group of a [`UsageReport`], or its total.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct UsageReportRow {
+    /// The group: a stage name, a model id, a day. Empty for calls the
+    /// grouping doesn't apply to (a call outside any lineup has no stage)
+    /// and for the total.
+    pub key: String,
+    /// The models that made the group's calls, busiest first.
+    #[serde(default)]
+    pub models: Vec<String>,
+    pub calls: usize,
+    pub prompt_tokens: usize,
+    /// The part of `prompt_tokens` served from the provider's cache.
+    pub cached_prompt_tokens: usize,
+    pub completion_tokens: usize,
+    /// Dollars known so far; absent when nothing in the group is priced.
+    #[serde(default)]
+    pub usd: Option<f64>,
+    /// Whether `usd` is the whole bill. `false` means it is a floor: some
+    /// calls ran on a model with no rate on record, or a usage row was lost.
+    pub complete: bool,
+    /// The models whose tokens `usd` leaves out.
+    #[serde(default)]
+    pub unpriced_models: Vec<String>,
+}
+
+/// An approved plan: where it is, and the prompt that runs it. The client
+/// sends `prompt` as the chat's next turn.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ApprovedPlan {
+    /// The plan file, relative to the workspace.
+    pub path: String,
+    pub prompt: String,
+}
+
 /// A resumed session: its info plus the verbatim transcript to re-render.
 /// When `running` is true the chat is mid-turn and couldn't be read;
 /// `messages` is empty and the client keeps whatever it already streamed.

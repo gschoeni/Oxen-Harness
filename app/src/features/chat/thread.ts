@@ -142,6 +142,17 @@ export function transcriptToItems(messages: ChatMessage[]): Item[] {
       // generation, a screenshot): the tool card already shows the picture,
       // so the synthetic bubble would only repeat it.
       if (isToolImageDelivery(text)) continue;
+      // Plan mode's own messages are protocol, not something the user typed:
+      // show what happened, not the instructions the model was handed.
+      const plan = planMessage(text);
+      if (plan) {
+        items.push(
+          plan.kind === "notice"
+            ? { id: uid(), kind: "notice", text: plan.text }
+            : { id: uid(), kind: "user", text: plan.text },
+        );
+        continue;
+      }
       const { text: typed, media } = userMessage(m.content);
       if (typed || media.length)
         items.push({ id: uid(), kind: "user", text: typed, images: media.length ? media : undefined });
@@ -166,6 +177,22 @@ export function transcriptToItems(messages: ChatMessage[]): Item[] {
 
 /** Mirror of the agent's synthetic tool-image message (`push_tool_images`). */
 const TOOL_IMAGE_DELIVERY = "The image(s) produced by the tool call above:";
+
+/** How a stored plan-mode message reads in the thread, or null for an
+ *  ordinary one: turning plan mode on or off is a notice, and an approved
+ *  plan is the user's own act (the model was sent the plan's full text). */
+export function planMessage(text: string): { kind: "notice" | "user"; text: string } | null {
+  const trimmed = text.trimStart();
+  const approved = /^<approved-plan path="([^"]*)">/.exec(trimmed);
+  if (approved) return { kind: "user", text: `Approved the plan in ${approved[1]}.` };
+  if (!trimmed.startsWith("<plan-mode>")) return null;
+  return {
+    kind: "notice",
+    text: /Plan mode is off/.test(trimmed)
+      ? "Plan mode off: the tree is writable again"
+      : "Plan mode on: the tree is read-only while a plan is written",
+  };
+}
 
 /** Whether a stored user message is the agent handing a tool's image to
  *  the model rather than something the user wrote. */

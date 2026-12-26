@@ -17,15 +17,15 @@ mod dto;
 mod event;
 
 pub use dto::{
-    AgentSummary, ApprovalAnswer, Choice, InterjectRequest, InterjectResponse, LineupInfo,
-    LineupSeat, LocalMediaModel, LocalMediaStatus, LocalModelProcess, MediaDestination, MediaItem,
-    MediaModelSummary, MediaNamespace, MediaProgress, MediaSource, MediaUpload, MemoryHog,
-    MemoryNotice, MemoryStatus, MemorySystem, Question, QuestionAnswer, RenameRequest,
+    AgentSummary, ApprovalAnswer, ApprovedPlan, Choice, InterjectRequest, InterjectResponse,
+    LineupInfo, LineupSeat, LocalMediaModel, LocalMediaStatus, LocalModelProcess, MediaDestination,
+    MediaItem, MediaModelSummary, MediaNamespace, MediaProgress, MediaSource, MediaUpload,
+    MemoryHog, MemoryNotice, MemoryStatus, MemorySystem, Question, QuestionAnswer, RenameRequest,
     ReviewResult, RewindFileAction, RewindFileChange, RewindOutcome, RewindPlan, RewindPoint,
     RewindRequest, RewindUndoRequest, SessionInfo, SessionView, StudyAnswerRequest,
     StudyAnswerResult, StudyBatch, StudyBatchRequest, StudyFlagRequest, StudyGrade, StudyProfile,
     StudyQuestion, StudyTerritory, TaskSummary, ThreadEntry, ThreadSnapshot, TurnRequest,
-    TurnResponse,
+    TurnResponse, UsageReport, UsageReportRow,
 };
 pub use event::{
     ApprovalKind, ApprovalPhase, FleetActivityKind, FleetAgentPhase, FleetSource, LocalPhase,

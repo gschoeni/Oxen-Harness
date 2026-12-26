@@ -31,6 +31,14 @@ import type {
   QuestionPayload,
   SessionInfo,
   SessionSummary,
+  ApprovedPlan,
+  Lineup,
+  LineupEntry,
+  LineupStage,
+  PlanModeEvent,
+  PlanReadyEvent,
+  StageChangedEvent,
+  UsageReport,
   ImportSourceStatus,
   ImportReport,
   CanvasEvent,
@@ -840,6 +848,41 @@ export const onMediaChanged = (handler: (e: MediaChangedEvent) => void) =>
 /** A chat's background tasks changed (one started, ended, or was killed). */
 export const onTasksChanged = (handler: (e: TasksChangedEvent) => void) =>
   listen<TasksChangedEvent>("tasks://changed", (e) => handler(e.payload));
+
+// ---- lineups, stages and plan mode ------------------------------------------
+
+/** Every lineup the chat can pick: the user's, then its project's. */
+export const listLineups = (session: string) => invoke<LineupEntry[]>("list_lineups", { session });
+/** Save a lineup (the user's by default) and get the refreshed list back. */
+export const saveLineup = (session: string, lineup: Lineup, scope: "user" | "project" = "user") =>
+  invoke<LineupEntry[]>("save_lineup", { session, lineup, scope });
+/** Delete a saved lineup. Chats already on it keep their own copy. */
+export const deleteLineup = (session: string, name: string, scope: "user" | "project" = "user") =>
+  invoke<LineupEntry[]>("delete_lineup", { session, name, scope });
+/** Put a chat on a saved lineup, or take it off its lineup with null. Like a
+ *  model pick, it becomes what new chats start on. */
+export const setSessionLineup = (session: string, name: string | null) =>
+  invoke<SessionInfo>("set_session_lineup", { session, name });
+/** Move a chat to a stage of its lineup by hand. */
+export const setSessionStage = (session: string, stage: LineupStage) =>
+  invoke<SessionInfo>("set_session_stage", { session, stage });
+/** Turn plan mode on or off: on, the tree is read-only and the model plans. */
+export const setPlanMode = (session: string, on: boolean) =>
+  invoke<SessionInfo>("set_plan_mode", { session, on });
+/** Approve a chat's plan (the newest, or the one at `path`). Send the
+ *  returned `prompt` as the chat's next turn to run it. */
+export const approvePlan = (session: string, path?: string) =>
+  invoke<ApprovedPlan>("approve_plan", { session, path: path ?? null });
+/** Spend from the usage ledger grouped by stage, model, lineup, session, day
+ *  or kind: one chat and its subagents, or everything with no session. */
+export const usageReport = (by: string, session?: string) =>
+  invoke<UsageReport>("usage_report", { by, session: session ?? null });
+export const onStageChanged = (handler: (e: StageChangedEvent) => void) =>
+  listen<StageChangedEvent>("session://stage", (e) => handler(e.payload));
+export const onPlanMode = (handler: (e: PlanModeEvent) => void) =>
+  listen<PlanModeEvent>("session://plan-mode", (e) => handler(e.payload));
+export const onPlanReady = (handler: (e: PlanReadyEvent) => void) =>
+  listen<PlanReadyEvent>("plan://ready", (e) => handler(e.payload));
 
 /** Background work finished and is waiting to reach the model; an idle chat
  *  delivers it with `deliverPending`. */

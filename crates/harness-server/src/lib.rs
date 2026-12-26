@@ -215,6 +215,17 @@ pub fn build_router(config: ServerConfig) -> Router {
         .route("/v1/sessions/{id}/review", post(run_review))
         .route("/v1/questions/{id}/answer", post(answer_question))
         .route("/v1/approvals/{id}/answer", post(answer_approval))
+        .route(
+            "/v1/sessions/{id}/lineups",
+            get(list_lineups).put(save_lineup),
+        )
+        .route("/v1/sessions/{id}/lineups/{name}", delete(delete_lineup))
+        .route("/v1/sessions/{id}/lineup", post(set_lineup))
+        .route("/v1/sessions/{id}/stage", post(set_stage))
+        .route("/v1/sessions/{id}/plan-mode", post(set_plan_mode))
+        .route("/v1/sessions/{id}/plan/approve", post(approve_plan))
+        .route("/v1/sessions/{id}/usage", get(session_usage))
+        .route("/v1/usage", get(all_usage))
         .route("/v1/model", post(set_model))
         .route("/v1/service_tier", post(set_service_tier))
         .route("/v1/models", get(list_models))
@@ -1047,6 +1058,186 @@ async fn set_model(
         None => state.service.set_model(&request.model).await?,
     };
     Ok(Json(info))
+}
+
+type LineupEntries = Vec<harness_runtime::lineups::Entry>;
+
+#[derive(Deserialize)]
+struct LineupScope {
+    /// Where the lineup is saved: `user` (the default) or `project`.
+    #[serde(default)]
+    scope: Option<harness_runtime::lineups::Scope>,
+}
+
+impl LineupScope {
+    fn or_user(&self) -> harness_runtime::lineups::Scope {
+        self.scope.unwrap_or(harness_runtime::lineups::Scope::User)
+    }
+}
+
+/// The lineups a chat can pick: the user's, then its project's.
+async fn list_lineups(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> ApiResult<Json<LineupEntries>> {
+    authorize(&state, &headers, None)?;
+    Ok(Json(state.service.lineups(&id)))
+}
+
+#[derive(Deserialize)]
+struct SaveLineupRequest {
+    #[serde(default)]
+    scope: Option<harness_runtime::lineups::Scope>,
+    lineup: harness_runtime::lineups::Lineup,
+}
+
+async fn save_lineup(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(request): Json<SaveLineupRequest>,
+) -> ApiResult<Json<LineupEntries>> {
+    authorize(&state, &headers, None)?;
+    let scope = LineupScope {
+        scope: request.scope,
+    }
+    .or_user();
+    Ok(Json(state.service.save_lineup(
+        &id,
+        scope,
+        &request.lineup,
+    )?))
+}
+
+async fn delete_lineup(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path((id, name)): Path<(String, String)>,
+    Query(scope): Query<LineupScope>,
+) -> ApiResult<Json<LineupEntries>> {
+    authorize(&state, &headers, None)?;
+    Ok(Json(state.service.delete_lineup(
+        &id,
+        scope.or_user(),
+        &name,
+    )?))
+}
+
+#[derive(Deserialize)]
+struct SetLineupRequest {
+    /// A saved lineup's name.
+    #[serde(default)]
+    name: Option<String>,
+    /// A lineup to run without saving it.
+    #[serde(default)]
+    lineup: Option<harness_runtime::lineups::Lineup>,
+}
+
+/// Put a chat on a lineup (`name` or an unsaved `lineup`), or take it off
+/// one (neither).
+async fn set_lineup(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(request): Json<SetLineupRequest>,
+) -> ApiResult<Json<harness_protocol::SessionInfo>> {
+    authorize(&state, &headers, None)?;
+    let choice = match (request.lineup, request.name) {
+        (Some(lineup), _) => harness_host::lineup::LineupChoice::Inline(lineup),
+        (None, Some(name)) => harness_host::lineup::LineupChoice::Saved(name),
+        (None, None) => harness_host::lineup::LineupChoice::Off,
+    };
+    Ok(Json(state.service.set_session_lineup(&id, choice).await?))
+}
+
+#[derive(Deserialize)]
+struct SetStageRequest {
+    stage: String,
+}
+
+async fn set_stage(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(request): Json<SetStageRequest>,
+) -> ApiResult<Json<harness_protocol::SessionInfo>> {
+    authorize(&state, &headers, None)?;
+    Ok(Json(
+        state.service.set_session_stage(&id, &request.stage).await?,
+    ))
+}
+
+#[derive(Deserialize)]
+struct PlanModeRequest {
+    on: bool,
+}
+
+async fn set_plan_mode(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(request): Json<PlanModeRequest>,
+) -> ApiResult<Json<harness_protocol::SessionInfo>> {
+    authorize(&state, &headers, None)?;
+    Ok(Json(state.service.set_plan_mode(&id, request.on).await?))
+}
+
+#[derive(Deserialize, Default)]
+struct ApprovePlanRequest {
+    /// The plan to approve, relative to the workspace; the newest when absent.
+    #[serde(default)]
+    path: Option<String>,
+}
+
+/// Approve a chat's plan. The reply's `prompt` is what to send as the next
+/// turn.
+async fn approve_plan(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    request: Option<Json<ApprovePlanRequest>>,
+) -> ApiResult<Json<harness_protocol::ApprovedPlan>> {
+    authorize(&state, &headers, None)?;
+    let request = request.map(|Json(r)| r).unwrap_or_default();
+    Ok(Json(
+        state
+            .service
+            .approve_plan(&id, request.path.as_deref())
+            .await?,
+    ))
+}
+
+#[derive(Deserialize)]
+struct UsageQuery {
+    /// `stage` (the default for one chat), `model`, `lineup`, `session`,
+    /// `day` or `kind`.
+    #[serde(default)]
+    by: Option<String>,
+}
+
+/// What one chat and its subagents spent, by lineup stage unless asked
+/// otherwise.
+async fn session_usage(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Query(query): Query<UsageQuery>,
+) -> ApiResult<Json<harness_protocol::UsageReport>> {
+    authorize(&state, &headers, None)?;
+    let by = query.by.as_deref().unwrap_or("stage");
+    Ok(Json(state.service.usage_report(Some(&id), by)?))
+}
+
+/// Everything on record, by model unless asked otherwise.
+async fn all_usage(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(query): Query<UsageQuery>,
+) -> ApiResult<Json<harness_protocol::UsageReport>> {
+    authorize(&state, &headers, None)?;
+    let by = query.by.as_deref().unwrap_or("model");
+    Ok(Json(state.service.usage_report(None, by)?))
 }
 
 #[derive(Deserialize)]

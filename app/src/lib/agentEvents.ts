@@ -50,6 +50,9 @@ import {
   onCompression,
   onNotice,
   onRetry,
+  onStageChanged,
+  onPlanMode,
+  onPlanReady,
 } from "./ipc";
 
 // Stored on `window` so the guard survives HMR module re-evaluation (a fresh
@@ -78,6 +81,9 @@ export function startAgentEventBridge(): void {
     onMemoriesUsed((e) => s().ingestMemoriesUsed(e)),
     onCompacted((e) => s().ingestCompacted(e)),
     onNotice((e) => s().ingestNotice(e)),
+    onStageChanged((e) => s().ingestStageChanged(e)),
+    onPlanMode((e) => s().ingestPlanMode(e)),
+    onPlanReady((e) => s().ingestPlanReady(e)),
     onCompression((e) => s().ingestCompression(e)),
     onRetry((e) => s().ingestRetry(e)),
     onCanvas((e) => s().ingestCanvas(e)),

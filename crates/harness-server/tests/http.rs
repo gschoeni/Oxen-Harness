@@ -933,3 +933,181 @@ async fn memory_and_local_media_status_answer() {
         .unwrap()
         .contains("no local image model"));
 }
+
+#[tokio::test]
+async fn lineups_stages_plan_mode_and_usage_over_http() {
+    let mut llm = mockito::Server::new_async().await;
+    let workspace = tempfile::tempdir().unwrap();
+    let server = boot(llm.url(), workspace.path()).await;
+    let base = server.base_url();
+    let post = |path: String, body: Value| async move {
+        client()
+            .post(path)
+            .bearer_auth(TOKEN)
+            .json(&body)
+            .send()
+            .await
+            .unwrap()
+    };
+    let info: Value = post(format!("{base}/v1/sessions"), json!({}))
+        .await
+        .json()
+        .await
+        .unwrap();
+    let session = info["session_id"].as_str().unwrap().to_string();
+    let at = |tail: &str| format!("{base}/v1/sessions/{session}/{tail}");
+
+    // Save a lineup for the project, list it, delete it.
+    let saved: Value = client()
+        .put(at("lineups"))
+        .bearer_auth(TOKEN)
+        .json(&json!({
+            "scope": "project",
+            "lineup": {"name": "team", "stages": [{"stage": "plan", "model": "planner"}]},
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(saved[0]["name"], "team");
+    assert_eq!(saved[0]["scope"], "project");
+    assert!(workspace
+        .path()
+        .join(".oxen-harness/lineups.json")
+        .is_file());
+    let invalid = client()
+        .put(at("lineups"))
+        .bearer_auth(TOKEN)
+        .json(&json!({"lineup": {"name": " ", "stages": []}}))
+        .send()
+        .await
+        .unwrap();
+    assert!(!invalid.status().is_success());
+    assert!(invalid.text().await.unwrap().contains("needs a name"));
+    let left: Value = client()
+        .delete(at("lineups/team?scope=project"))
+        .bearer_auth(TOKEN)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(left.as_array().unwrap().len(), 0);
+
+    // Put the chat on an unsaved lineup: it moves to the implementing model.
+    let lineup = json!({
+        "name": "http-inline",
+        "stages": [
+            {"stage": "plan", "model": "planner", "effort": "high"},
+            {"stage": "implement", "model": "coder"},
+        ],
+    });
+    let info: Value = post(at("lineup"), json!({"lineup": lineup}))
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(info["model"], "coder");
+    assert_eq!(info["lineup"]["stage"], "implement");
+    assert_eq!(info["lineup"]["seats"][0]["effort"], "high");
+
+    // Plan mode moves it to the planner; the turn is ledgered on that stage.
+    let info: Value = post(at("plan-mode"), json!({"on": true}))
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        (&info["model"], &info["plan_mode"]),
+        (&json!("planner"), &json!(true))
+    );
+    let planned = llm
+        .mock("POST", "/chat/completions")
+        .match_body(mockito::Matcher::AllOf(vec![
+            mockito::Matcher::Regex(r#""model":"planner""#.into()),
+            mockito::Matcher::Regex(r#""reasoning_effort":"high""#.into()),
+        ]))
+        .with_status(200)
+        .with_header("content-type", "text/event-stream")
+        .with_body(FINAL_SSE)
+        .expect(1)
+        .create();
+    post(at("turns"), json!({"prompt": "plan it"}))
+        .await
+        .error_for_status()
+        .unwrap();
+    planned.assert();
+
+    // No plan was written, so approving says so and nothing moves.
+    let refused = post(at("plan/approve"), json!({})).await;
+    assert!(!refused.status().is_success());
+    assert!(refused.text().await.unwrap().contains("no plan found"));
+    std::fs::create_dir_all(workspace.path().join(".oxen-harness/plans")).unwrap();
+    std::fs::write(
+        workspace.path().join(".oxen-harness/plans/p.md"),
+        "## Approach\nDo it.",
+    )
+    .unwrap();
+    let approved: Value = post(at("plan/approve"), json!({}))
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(approved["path"], ".oxen-harness/plans/p.md");
+    assert!(approved["prompt"].as_str().unwrap().contains("Do it."));
+
+    // A stage can be picked by hand, and an unknown one is refused by name.
+    let info: Value = post(at("stage"), json!({"stage": "review"}))
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(info["lineup"]["stage"], "review");
+    let bad = post(at("stage"), json!({"stage": "deploy"})).await;
+    assert!(bad.text().await.unwrap().contains("isn't a stage"));
+
+    // The chat's spend by stage: one planning call, and the rows sum to the
+    // total.
+    let usage: Value = client()
+        .get(at("usage"))
+        .bearer_auth(TOKEN)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(usage["by"], "stage");
+    assert_eq!(usage["rows"][0]["key"], "plan");
+    assert_eq!(usage["rows"][0]["models"], json!(["planner"]));
+    assert_eq!(usage["total"]["calls"], 1);
+    assert_eq!(
+        usage["total"]["prompt_tokens"],
+        usage["rows"][0]["prompt_tokens"]
+    );
+    let by_model: Value = client()
+        .get(format!("{base}/v1/usage?by=model"))
+        .bearer_auth(TOKEN)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(by_model["rows"][0]["key"], "planner");
+    let bad = client()
+        .get(at("usage?by=colour"))
+        .bearer_auth(TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert!(bad.text().await.unwrap().contains("can't group by"));
+
+    // Turning the lineup off returns the chat to the model it started on.
+    let info: Value = post(at("lineup"), json!({})).await.json().await.unwrap();
+    assert_eq!(info["model"], "claude-opus-4-8");
+    assert!(info.get("lineup").is_none());
+}

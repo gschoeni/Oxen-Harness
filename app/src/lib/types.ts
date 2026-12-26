@@ -49,6 +49,116 @@ export interface SessionInfo {
    *  catalog — the composer shows a speed picker only when there are some.
    *  Absent from hosts that predate tiers. */
   service_tiers?: string[];
+  /** The lineup this chat runs and the stage it is in; absent for a chat on
+   *  a single model. */
+  lineup?: LineupInfo | null;
+  /** Whether the working tree is held read-only for planning. */
+  plan_mode?: boolean;
+}
+
+/** A stage of work a lineup assigns a model to, in running order. */
+export const LINEUP_STAGES = ["plan", "implement", "review", "verify", "fix"] as const;
+export type LineupStage = (typeof LINEUP_STAGES)[number];
+
+/** One stage of a chat's lineup and the model it resolves to. */
+export interface LineupSeat {
+  stage: LineupStage;
+  model: string;
+  effort?: string | null;
+  tier?: string | null;
+  /** Whether the lineup names this model for the stage itself; false means
+   *  it inherits the model from another stage or from the chat. */
+  own: boolean;
+}
+
+/** A chat's lineup as shown: its name, the current stage, and every stage's
+ *  model once inheritance is settled. */
+export interface LineupInfo {
+  name: string;
+  stage: LineupStage;
+  /** Stages advance without waiting for approval. */
+  auto?: boolean;
+  seats: LineupSeat[];
+}
+
+/** One stage as written in a lineup file. A stage with no model inherits one:
+ *  plan, review and fix from implement, verify from review, and implement
+ *  from the chat's own model. */
+export interface LineupStageSpec {
+  stage: string;
+  model?: string | null;
+  effort?: string | null;
+  tier?: string | null;
+  prompt?: string | null;
+}
+
+/** A named set of stage models, as saved. */
+export interface Lineup {
+  name: string;
+  description?: string;
+  /** Run every stage without stopping for approval. */
+  auto?: boolean;
+  /** Stop an auto run once the chat has spent this many dollars. */
+  max_usd?: number | null;
+  stages: LineupStageSpec[];
+  utility?: { smol?: string | null; summary?: string | null };
+}
+
+/** A saved lineup and where it lives: the user's config, or the project. */
+export type LineupEntry = Lineup & { scope: "user" | "project" };
+
+/** `session://stage` payload: a chat on a lineup moved to another stage. */
+export interface StageChangedEvent {
+  session: string;
+  lineup: string;
+  stage: LineupStage;
+  model: string;
+  /** Why, in a few words ("plan approved", "review found problems"). */
+  reason: string;
+}
+
+/** `session://plan-mode` payload. */
+export interface PlanModeEvent {
+  session: string;
+  on: boolean;
+}
+
+/** `plan://ready` payload: a plan-mode turn left a plan waiting for approval. */
+export interface PlanReadyEvent {
+  session: string;
+  /** The plan file, relative to the workspace. */
+  path: string;
+  text: string;
+}
+
+/** An approved plan: `prompt` is what to send as the chat's next turn. */
+export interface ApprovedPlan {
+  path: string;
+  prompt: string;
+}
+
+/** One group of a usage report, or its total. */
+export interface UsageReportRow {
+  /** The group: a stage, a model, a day. Empty for calls the grouping
+   *  doesn't apply to, and for the total. */
+  key: string;
+  models: string[];
+  calls: number;
+  prompt_tokens: number;
+  cached_prompt_tokens: number;
+  completion_tokens: number;
+  /** Dollars known so far; null when nothing in the group is priced. */
+  usd?: number | null;
+  /** False when `usd` is a floor: some calls have no rate on record. */
+  complete: boolean;
+  unpriced_models: string[];
+}
+
+/** Spend from the usage ledger cut one way; the rows sum to the total. */
+export interface UsageReport {
+  by: string;
+  rows: UsageReportRow[];
+  total: UsageReportRow;
 }
 
 /** A chat's training-data review status: unreviewed (""), kept, or rejected. */
@@ -779,6 +889,7 @@ export type RunStatus = "running" | "unread";
 export type SettingsPage =
   | "connection"
   | "cloud-models"
+  | "lineups"
   | "local-models"
   | "tools"
   | "permissions"

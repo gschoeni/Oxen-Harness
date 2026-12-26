@@ -7,6 +7,8 @@ import { CompressionPicker } from "./CompressionPicker";
 import { ModelPicker } from "./ModelPicker";
 import { PermissionPicker } from "./PermissionPicker";
 import { ServiceTierPicker } from "./ServiceTierPicker";
+import { StagePicker } from "../lineups/StagePicker";
+import { PlanModeButton } from "../lineups/PlanModeButton";
 import { parseSlashCommand, slashSuggestions } from "./slashCommands";
 import { isAudioPath, isImagePath, isVideoPath } from "../../lib/attachments";
 import { advancedSettingsEnabled } from "../../lib/features";
@@ -282,7 +284,9 @@ const ComposerToolbar = memo(function ComposerToolbar({ busy }: { busy: boolean 
   return (
     <div className="composer-toolbar">
       <ModelPicker disabled={busy} />
+      <StagePicker disabled={busy} />
       <ServiceTierPicker disabled={busy} />
+      <PlanModeButton disabled={busy} />
       {advancedSettingsEnabled() && <CompressionPicker disabled={busy} />}
       <PermissionPicker />
       <StudyButton busy={busy} />

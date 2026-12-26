@@ -316,10 +316,14 @@ impl SessionService {
         &self,
         session: &str,
         path: Option<&str>,
-    ) -> Result<harness_agent::plan_mode::ApprovedPlan, String> {
+    ) -> Result<harness_protocol::ApprovedPlan, String> {
         let arc = self.agent_or_build(session).await?;
         let mut agent = lock_between_turns(&arc)?;
-        self.approve_plan_on(&mut agent, path).await
+        let approved = self.approve_plan_on(&mut agent, path).await?;
+        Ok(harness_protocol::ApprovedPlan {
+            path: approved.path,
+            prompt: approved.prompt,
+        })
     }
 
     async fn approve_plan_on(
@@ -635,6 +639,58 @@ impl SessionService {
             }
             _ => AfterTurn::Wait,
         }
+    }
+
+    /// Spend from the usage ledger, grouped `by` (`stage`, `model`, `lineup`,
+    /// `session`, `day`, `kind`): one chat and its subagents when `session`
+    /// is given, everything on record otherwise. Calls with a frozen cost
+    /// need no catalog; the rest are priced from the rates on hand.
+    pub fn usage_report(
+        &self,
+        session: Option<&str>,
+        by: &str,
+    ) -> Result<harness_protocol::UsageReport, String> {
+        let group = harness_store::UsageGroup::parse(by).ok_or_else(|| {
+            let names: Vec<&str> = harness_store::UsageGroup::ALL
+                .iter()
+                .map(|g| g.name())
+                .collect();
+            format!("can't group by `{by}`; choose one of: {}", names.join(", "))
+        })?;
+        let store = self.store()?;
+        let filter = harness_store::UsageFilter {
+            tree: session,
+            ..Default::default()
+        };
+        let slices = store
+            .usage_report(&filter, group)
+            .map_err(|e| format!("reading the usage ledger: {e}"))?;
+        let report =
+            harness_store::spend::price_report(&slices, true, harness_local::rates::lookup);
+        // A row this process failed to write is spend no figure can see.
+        let lost = store.usage_write_failures() > 0;
+        let row = |key: &str, models: &[String], spend: &harness_store::spend::Spend| {
+            harness_protocol::UsageReportRow {
+                key: key.to_string(),
+                models: models.to_vec(),
+                calls: spend.calls,
+                prompt_tokens: spend.prompt_tokens,
+                cached_prompt_tokens: spend.cached_prompt_tokens,
+                completion_tokens: spend.completion_tokens,
+                usd: spend.price.usd(),
+                complete: spend.price.is_complete() && !lost,
+                unpriced_models: spend.price.unpriced().to_vec(),
+            }
+        };
+        Ok(harness_protocol::UsageReport {
+            by: group.name().to_string(),
+            rows: report
+                .lines
+                .iter()
+                .map(|line| row(&line.key, &line.models, &line.spend))
+                .collect(),
+            total: row("", &[], &report.total),
+        })
     }
 
     /// Whether an auto run may spend on its fix turn.

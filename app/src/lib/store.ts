@@ -56,6 +56,13 @@ import {
   setLocalModel,
   setModel,
   setServiceTier,
+  listLineups,
+  saveLineup as saveLineupIpc,
+  deleteLineup as deleteLineupIpc,
+  setSessionLineup,
+  setSessionStage,
+  setPlanMode,
+  approvePlan as approvePlanIpc,
   setReviewStatus as setReviewStatusIpc,
   setReviewStatusMany as setReviewStatusManyIpc,
   previewStatus,
@@ -130,6 +137,12 @@ import type {
   ReviewStatus,
   RunStatus,
   SessionInfo,
+  Lineup,
+  LineupEntry,
+  LineupStage,
+  PlanModeEvent,
+  PlanReadyEvent,
+  StageChangedEvent,
   SessionSummary,
   SettingsPage,
   StartupModelChoice,
@@ -778,6 +791,28 @@ interface AppState {
   /** Run the chat in view on a service tier (e.g. `ultrafast`), or back on
    *  its model's default with null. Its own; other tabs are untouched. */
   changeServiceTier: (tier: string | null) => Promise<void>;
+  /** The saved lineups the chat in view can pick (the user's, then its
+   *  project's). Refreshed when a picker opens. */
+  lineups: LineupEntry[];
+  loadLineups: () => Promise<void>;
+  /** Save a lineup, and with `use` put the chat in view on it. */
+  saveLineup: (lineup: Lineup, scope?: "user" | "project", use?: boolean) => Promise<void>;
+  removeLineup: (name: string, scope: "user" | "project") => Promise<void>;
+  /** Put the chat in view on a saved lineup, or back on one model with null. */
+  changeLineup: (name: string | null) => Promise<void>;
+  /** Move the chat in view to a stage of its lineup by hand. */
+  changeStage: (stage: LineupStage) => Promise<void>;
+  /** Turn plan mode on or off for the chat in view. */
+  changePlanMode: (on: boolean) => Promise<void>;
+  /** Plans waiting for approval, by session. */
+  plans: Record<string, PlanReadyEvent>;
+  /** Approve a chat's waiting plan and run it as that chat's next turn. */
+  approvePlan: (session: string) => Promise<void>;
+  /** Put a waiting plan's card away without approving it. */
+  dismissPlan: (session: string) => void;
+  ingestStageChanged: (e: StageChangedEvent) => void;
+  ingestPlanMode: (e: PlanModeEvent) => void;
+  ingestPlanReady: (e: PlanReadyEvent) => void;
   /** Switch context compression for the live chat (persisted for new ones too). */
   changeCompressionMode: (mode: CompressionMode) => Promise<void>;
   /** Switch the permission mode of the chat in view, live, and remember it
@@ -1530,6 +1565,8 @@ export const useStore = create<AppState>((rawSet, get) => {
     historyError: null,
     projects: [],
     cloudModels: [],
+    lineups: [],
+    plans: {},
     localSwitch: null,
     downloads: {},
     downloadsRev: 0,
@@ -1947,6 +1984,113 @@ export const useStore = create<AppState>((rawSet, get) => {
         infos: { ...s.infos, [info.session_id]: info },
       }));
     },
+
+    loadLineups: async () => {
+      const session = get().session?.session_id;
+      if (!session) return;
+      // A failed read leaves the last list showing rather than emptying it.
+      const lineups = await listLineups(session).catch(() => null);
+      if (lineups) set({ lineups });
+    },
+
+    saveLineup: async (lineup, scope = "user", use = false) => {
+      const session = get().session?.session_id;
+      if (!session) return;
+      set({ lineups: await saveLineupIpc(session, lineup, scope) });
+      if (use) applyModelSwap(await setSessionLineup(session, lineup.name));
+    },
+
+    removeLineup: async (name, scope) => {
+      const session = get().session?.session_id;
+      if (!session) return;
+      set({ lineups: await deleteLineupIpc(session, name, scope) });
+    },
+
+    changeLineup: async (name) => {
+      const session = get().session?.session_id;
+      if (!session) return;
+      applyModelSwap(await setSessionLineup(session, name));
+    },
+
+    changeStage: async (stage) => {
+      const session = get().session?.session_id;
+      if (!session) return;
+      applyModelSwap(await setSessionStage(session, stage));
+    },
+
+    changePlanMode: async (on) => {
+      const session = get().session?.session_id;
+      if (!session) return;
+      applyModelSwap(await setPlanMode(session, on));
+      // Leaving plan mode leaves any plan card behind with it.
+      if (!on) get().dismissPlan(session);
+    },
+
+    approvePlan: async (session) => {
+      const approved = await approvePlanIpc(session, get().plans[session]?.path);
+      get().dismissPlan(session);
+      // The bubble says what the user did; the model gets the plan itself.
+      set((s) =>
+        s.threads[session] !== undefined
+          ? {
+              threads: {
+                ...s.threads,
+                [session]: startTurn(
+                  dropRetryPrompts(s.threads[session]),
+                  `Approved the plan in ${approved.path}.`,
+                  [],
+                ),
+              },
+            }
+          : {},
+      );
+      driveTurn(session, approved.prompt, [], "fresh");
+    },
+
+    dismissPlan: (session) =>
+      set((s) => {
+        if (!s.plans[session]) return {};
+        const plans = { ...s.plans };
+        delete plans[session];
+        return { plans };
+      }),
+
+    ingestStageChanged: (e) =>
+      set((s) => {
+        const move = (info: SessionInfo): SessionInfo => ({
+          ...info,
+          model: e.model,
+          lineup: info.lineup?.name === e.lineup ? { ...info.lineup, stage: e.stage } : info.lineup,
+        });
+        const info = s.infos[e.session];
+        const thread = s.threads[e.session];
+        return {
+          infos: info ? { ...s.infos, [e.session]: move(info) } : s.infos,
+          session: s.session?.session_id === e.session ? move(s.session) : s.session,
+          threads:
+            thread !== undefined
+              ? {
+                  ...s.threads,
+                  [e.session]: appendNotice(thread, `${e.lineup}: ${e.stage} on ${e.model} (${e.reason})`),
+                }
+              : s.threads,
+        };
+      }),
+
+    ingestPlanMode: (e) =>
+      set((s) => {
+        const info = s.infos[e.session];
+        const plans = { ...s.plans };
+        if (!e.on) delete plans[e.session];
+        return {
+          plans,
+          infos: info ? { ...s.infos, [e.session]: { ...info, plan_mode: e.on } } : s.infos,
+          session:
+            s.session?.session_id === e.session ? { ...s.session, plan_mode: e.on } : s.session,
+        };
+      }),
+
+    ingestPlanReady: (e) => set((s) => ({ plans: { ...s.plans, [e.session]: e } })),
 
     changeLocalModel: async (id) => {
       const session = get().session?.session_id;

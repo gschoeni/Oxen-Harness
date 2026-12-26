@@ -21,6 +21,7 @@
 pub(crate) mod browser;
 pub(crate) mod connection;
 pub(crate) mod files;
+pub(crate) mod lineups;
 pub(crate) mod media;
 pub(crate) mod memories;
 pub(crate) mod models;
