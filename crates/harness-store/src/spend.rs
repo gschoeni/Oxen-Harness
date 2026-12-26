@@ -55,11 +55,60 @@ impl Price {
         }
     }
 
+    /// Whether more may be spent under a cap of `cap` dollars. Only a
+    /// complete figure below the cap says yes. A cap is a promise not to
+    /// pass a number, so a figure that is a floor, or missing, stops the
+    /// spending rather than being read as "under".
+    pub fn under_cap(&self, cap: f64) -> Result<(), CapStop> {
+        match self {
+            Price::Priced(spent) if *spent < cap => Ok(()),
+            Price::Priced(spent) => Err(CapStop::Reached { spent: *spent }),
+            Price::Partial { usd, .. } if *usd >= cap => Err(CapStop::Reached { spent: *usd }),
+            Price::Partial { unpriced, .. } | Price::Unpriced(unpriced) => Err(CapStop::Unknown {
+                unpriced: unpriced.clone(),
+            }),
+            Price::Pending => Err(CapStop::Unknown {
+                unpriced: Vec::new(),
+            }),
+        }
+    }
+
     /// The models whose tokens the figure leaves out.
     pub fn unpriced(&self) -> &[String] {
         match self {
             Price::Partial { unpriced, .. } | Price::Unpriced(unpriced) => unpriced,
             Price::Pending | Price::Priced(_) => &[],
+        }
+    }
+}
+
+/// Why a spending cap says stop (see [`Price::under_cap`]).
+#[derive(Debug, Clone, PartialEq)]
+pub enum CapStop {
+    /// The known spend has reached the cap.
+    Reached { spent: f64 },
+    /// The spend is not fully known: nothing is priced yet, or `unpriced`
+    /// models' calls are missing from the figure. A floor under the cap is
+    /// not a total under the cap.
+    Unknown { unpriced: Vec<String> },
+}
+
+impl CapStop {
+    /// The stop in words, given the cap it was checked against.
+    pub fn explain(&self, cap: f64) -> String {
+        match self {
+            CapStop::Reached { spent } => {
+                format!("${spent:.2} has been spent and the cap is ${cap:.2}")
+            }
+            CapStop::Unknown { unpriced } if unpriced.is_empty() => format!(
+                "the cap is ${cap:.2} and what has been spent can't be priced yet \
+                 (no rates on hand, or usage that could not be recorded)"
+            ),
+            CapStop::Unknown { unpriced } => format!(
+                "the cap is ${cap:.2} and what has been spent isn't fully known: no rate is \
+                 on record for {}",
+                unpriced.join(", ")
+            ),
         }
     }
 }
@@ -367,6 +416,41 @@ mod tests {
         let unpriced = price_rows(&[row("mystery", 10, 0)], true, rates).with_extra_usd(0.5);
         assert_eq!(unpriced.price.usd(), Some(0.5));
         assert!(!unpriced.price.is_complete());
+    }
+
+    #[test]
+    fn only_a_complete_figure_below_the_cap_allows_more_spending() {
+        assert_eq!(Price::Priced(0.5).under_cap(1.0), Ok(()));
+        assert_eq!(
+            Price::Priced(1.0).under_cap(1.0),
+            Err(CapStop::Reached { spent: 1.0 })
+        );
+        // A floor below the cap is not a total below the cap.
+        let floor = Price::Partial {
+            usd: 0.2,
+            unpriced: vec!["mystery".into()],
+        };
+        assert_eq!(
+            floor.under_cap(1.0),
+            Err(CapStop::Unknown {
+                unpriced: vec!["mystery".into()]
+            })
+        );
+        // A floor already past the cap is simply past it.
+        assert_eq!(floor.under_cap(0.1), Err(CapStop::Reached { spent: 0.2 }));
+        for unknown in [Price::Pending, Price::Unpriced(vec!["m".into()])] {
+            assert!(matches!(
+                unknown.under_cap(1.0),
+                Err(CapStop::Unknown { .. })
+            ));
+        }
+        // A row that was lost makes even a fully priced figure a floor.
+        assert!(matches!(
+            Price::Priced(0.5).as_floor().under_cap(1.0),
+            Err(CapStop::Unknown { .. })
+        ));
+        let why = floor.under_cap(1.0).unwrap_err().explain(1.0);
+        assert!(why.contains("mystery") && why.contains("$1.00"), "{why}");
     }
 
     #[test]

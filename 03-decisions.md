@@ -2470,3 +2470,15 @@ is one function, `harness_runtime::lineups::follow_up`, that both hosts
 call, so they cannot disagree about when a run continues. And a model the
 host knows but cannot reach is an error (`AgentError::ModelUnavailable`),
 never a call sent to the session's endpoint under that model's name.
+
+**After a second review (Codex, same day):** eleven findings, all valid, all
+fixed with tests. The ones that changed a rule: a plan belongs to the turn
+whose own tool calls wrote it (`Agent::plan_written_this_turn`), not to
+whichever file in the shared plans directory is newest; a client can only
+approve a file inside the plans directory, and approves the text it was
+shown; and a dollar cap lets a run continue only on a complete figure under
+the cap (`Price::under_cap`), so a floor or a lost usage row stops it. Also:
+a stage that moves a chat onto an unloaded local model now wakes it, the
+plan check can be stopped with the turn, an auto fix runs only if the chat
+reached its fix stage, and the terminal restores plan mode in both
+directions and before `--lineup` is applied.

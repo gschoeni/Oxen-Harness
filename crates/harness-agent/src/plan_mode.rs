@@ -36,6 +36,13 @@ pub enum PlanModeError {
     NoGate,
     #[error("no plan found: turn plan mode on and let the model write one to {PLANS_DIR}/")]
     NoPlan,
+    /// A front end that takes a plan path from a client may only approve
+    /// files in the plans directory: approving returns the file's text.
+    #[error("{path} isn't in {PLANS_DIR}/, so it can't be approved as a plan")]
+    OutsidePlans { path: String },
+    /// The plan on disk is not the one the user was shown.
+    #[error("the plan at {path} changed after it was shown; read it again before approving")]
+    Changed { path: String },
     #[error("reading the plan at {path}: {source}")]
     Unreadable {
         path: String,
@@ -109,6 +116,49 @@ impl Agent {
             prompt: plan_approved_prompt(&shown, &text),
             path: shown,
         })
+    }
+}
+
+/// `given` as a plan file inside `workspace`'s plans directory, or why not.
+/// Symlinks are followed before the check, so a link in the plans directory
+/// that points elsewhere is refused like any other outside path. For front
+/// ends that take the path from a client: the CLI's own `/plan approve PATH`
+/// is the user naming a file on their machine, and stays unrestricted.
+pub fn confined_plan(workspace: &Path, given: &str) -> Result<PathBuf, PlanModeError> {
+    let outside = || PlanModeError::OutsidePlans {
+        path: given.to_string(),
+    };
+    let path = resolve_plan(workspace, Some(given)).ok_or(PlanModeError::NoPlan)?;
+    let real = path.canonicalize().map_err(|_| outside())?;
+    let plans = workspace
+        .join(PLANS_DIR)
+        .canonicalize()
+        .map_err(|_| outside())?;
+    // The path as given, not the resolved one: it is what gets shown, and a
+    // workspace reached through a link should still read as that workspace.
+    if real.starts_with(&plans) {
+        Ok(path)
+    } else {
+        Err(outside())
+    }
+}
+
+impl Agent {
+    /// The plan file this agent's latest turn wrote, if it wrote one: the
+    /// last tool call of the turn whose `path` argument is a file in the
+    /// plans directory. Read from the agent's own transcript, so another
+    /// chat planning in the same workspace at the same time can never have
+    /// its plan mistaken for this one's.
+    pub fn plan_written_this_turn(&self, workspace: &Path) -> Option<PathBuf> {
+        self.messages()
+            .iter()
+            .rev()
+            .take_while(|message| message.role != "user")
+            .filter_map(|message| message.tool_calls.as_ref())
+            .flat_map(|calls| calls.iter().rev())
+            .filter_map(|call| call.function.parsed_arguments().ok())
+            .filter_map(|args| args.get("path")?.as_str().map(str::to_owned))
+            .find_map(|path| confined_plan(workspace, &path).ok())
     }
 }
 
@@ -269,6 +319,86 @@ mod tests {
             Err(PlanModeError::NoGate)
         ));
         assert!(!agent.plan_mode());
+    }
+
+    #[test]
+    fn only_a_file_inside_the_plans_directory_is_a_plan_a_client_can_name() {
+        let ws = tempfile::tempdir().unwrap();
+        let dir = ws.path().join(PLANS_DIR);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("ok.md"), "# ok").unwrap();
+        std::fs::write(ws.path().join("secret.txt"), "token").unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("passwd"), "root").unwrap();
+
+        assert!(confined_plan(ws.path(), ".oxen-harness/plans/ok.md").is_ok());
+        for escape in [
+            "secret.txt".to_string(),
+            ".oxen-harness/plans/../../secret.txt".to_string(),
+            outside.path().join("passwd").display().to_string(),
+        ] {
+            assert!(
+                matches!(
+                    confined_plan(ws.path(), &escape),
+                    Err(PlanModeError::OutsidePlans { .. })
+                ),
+                "{escape}"
+            );
+        }
+        // A link inside the plans directory that points out of it.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(ws.path().join("secret.txt"), dir.join("link.md")).unwrap();
+            assert!(matches!(
+                confined_plan(ws.path(), ".oxen-harness/plans/link.md"),
+                Err(PlanModeError::OutsidePlans { .. })
+            ));
+        }
+        assert!(matches!(
+            confined_plan(ws.path(), ".oxen-harness/plans/missing.md"),
+            Err(PlanModeError::NoPlan)
+        ));
+    }
+
+    #[test]
+    fn a_turns_plan_is_the_one_its_own_tool_calls_wrote() {
+        use harness_llm::types::{FunctionCall, ToolCall};
+        use harness_llm::ChatMessage;
+
+        let ws = tempfile::tempdir().unwrap();
+        let dir = ws.path().join(PLANS_DIR);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("mine.md"), "# mine").unwrap();
+        // Another chat, planning in the same workspace, wrote this one later.
+        std::fs::write(dir.join("theirs.md"), "# theirs").unwrap();
+        let mut agent = agent(ws.path(), false);
+        let wrote = |path: &str| ToolCall {
+            id: "c1".into(),
+            kind: "function".into(),
+            function: FunctionCall {
+                name: "write_file".into(),
+                arguments: serde_json::json!({ "path": path, "content": "x" }).to_string(),
+            },
+        };
+
+        // An earlier turn wrote a plan; this turn wrote none.
+        agent.inject_exchange("plan it", "done").unwrap();
+        assert_eq!(agent.plan_written_this_turn(ws.path()), None);
+
+        let call = ChatMessage::assistant_with_tools(
+            String::new(),
+            vec![wrote("src/lib.rs"), wrote(".oxen-harness/plans/mine.md")],
+        );
+        agent.push(ChatMessage::user("plan the cache")).unwrap();
+        agent.push(call).unwrap();
+        agent
+            .push(ChatMessage::tool_result("c1", "wrote 6 bytes"))
+            .unwrap();
+        agent
+            .push(ChatMessage::assistant("The plan is ready."))
+            .unwrap();
+        let plan = agent.plan_written_this_turn(ws.path()).unwrap();
+        assert!(plan.ends_with(".oxen-harness/plans/mine.md"), "{plan:?}");
     }
 
     #[test]

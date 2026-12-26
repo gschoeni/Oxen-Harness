@@ -711,7 +711,7 @@ export const setSessionLineup = vi.fn(onLineup);
 export const setSessionStage = vi.fn(atStage);
 export const setPlanMode = vi.fn(planMode);
 export const approvePlan = vi.fn(
-  async (_session: string, path?: string): Promise<ApprovedPlan> => ({
+  async (_session: string, path?: string, _text?: string): Promise<ApprovedPlan> => ({
     path: path ?? ".oxen-harness/plans/plan.md",
     prompt: "<approved-plan>run it</approved-plan>",
   }),

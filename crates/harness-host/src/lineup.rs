@@ -262,7 +262,7 @@ impl SessionService {
 
     /// Remember the user's latest pick for new chats. A failed write keeps
     /// the pick for this chat and says so, as a model pick does.
-    fn remember_lineup(&self, session: &str, name: Option<&str>) {
+    pub(crate) fn remember_lineup(&self, session: &str, name: Option<&str>) {
         if let Err(e) = harness_runtime::models::set_selected_lineup(name) {
             self.sink.emit(ProtocolEvent::Notice {
                 session: session.to_string(),
@@ -339,28 +339,57 @@ impl SessionService {
     /// Approve a chat's plan (the newest on disk, or the one at `path`):
     /// unlock the tree, move the chat's lineup to implement, and return the
     /// prompt that runs the plan. The caller sends it as the next turn.
+    ///
+    /// `path` comes from a client, so it must name a file in the chat's
+    /// plans directory: approval returns the file's text. `shown` is the
+    /// plan text the user was looking at when they approved; if the file no
+    /// longer says that, nothing is approved and the plan is offered again
+    /// as it reads now.
     pub async fn approve_plan(
         &self,
         session: &str,
         path: Option<&str>,
+        shown: Option<&str>,
     ) -> Result<harness_protocol::ApprovedPlan, String> {
         let arc = self.agent_or_build(session).await?;
         let mut agent = lock_between_turns(&arc)?;
-        let approved = self.approve_plan_on(&mut agent, path).await?;
+        let root = self.session_workspace(session);
+        let plan = match path {
+            Some(path) => harness_agent::plan_mode::confined_plan(&root, path),
+            None => harness_agent::plan_mode::resolve_plan(&root, None)
+                .ok_or(harness_agent::plan_mode::PlanModeError::NoPlan),
+        }
+        .map_err(|e| e.to_string())?;
+        if let Some(shown) = shown {
+            let text = harness_agent::plan_mode::read_plan(&plan).map_err(|e| e.to_string())?;
+            if text != shown {
+                let path = harness_agent::plan_mode::display_plan(&root, &plan);
+                self.sink.emit(ProtocolEvent::PlanReady {
+                    session: session.to_string(),
+                    path: path.clone(),
+                    text,
+                });
+                return Err(harness_agent::plan_mode::PlanModeError::Changed { path }.to_string());
+            }
+        }
+        let approved = self.approve_plan_on(&mut agent, &plan).await?;
         Ok(harness_protocol::ApprovedPlan {
             path: approved.path,
             prompt: approved.prompt,
         })
     }
 
+    /// Approve the plan file at `plan`, already checked to be this chat's.
     async fn approve_plan_on(
         &self,
         agent: &mut Agent,
-        path: Option<&str>,
+        plan: &Path,
     ) -> Result<harness_agent::plan_mode::ApprovedPlan, String> {
         let session = agent.session_id().to_string();
         let root = self.session_workspace(&session);
-        let approved = agent.approve_plan(&root, path).map_err(|e| e.to_string())?;
+        let approved = agent
+            .approve_plan(&root, plan.to_str())
+            .map_err(|e| e.to_string())?;
         self.record_plan_mode(&session, false)?;
         if let Some(mut chat) = self.chat_lineup(&session)? {
             chat.plan_approved = true;
@@ -482,6 +511,7 @@ impl SessionService {
         &self,
         agent: &mut Agent,
         prompt: Option<&str>,
+        cancel: &tokio_util::sync::CancellationToken,
     ) -> Result<(), String> {
         let session = agent.session_id().to_string();
         let Some(mut chat) = self.chat_lineup(&session)? else {
@@ -497,7 +527,7 @@ impl SessionService {
         if let (true, Some(prompt)) = (turn.check_for_plan, prompt) {
             // The check runs on the lineup's utility model.
             agent.set_roles(self.roles_for(Some(&chat.lineup)));
-            if agent.plan_check(prompt).await == PlanVerdict::Plan {
+            if agent.plan_check(prompt, cancel).await == PlanVerdict::Plan {
                 agent.enter_plan_mode().map_err(|e| e.to_string())?;
                 self.record_plan_mode(&session, true)?;
                 stage = Stage::Plan;
@@ -592,37 +622,35 @@ impl SessionService {
     }
 
     /// Whether an auto run must stop before `next` because of its lineup's
-    /// dollar cap, saying why in the chat. A cap is a promise not to spend
-    /// past a figure, so it also stops a run whose spend can't be read or
-    /// priced at all: carrying on would turn "unknown" into "under the cap".
+    /// dollar cap, saying why in the chat. Only a complete figure under the
+    /// cap lets the run go on (see `Price::under_cap`): spend that can't be
+    /// read, that is only a floor, or that is missing a row this process
+    /// failed to record stops it.
     fn over_cap(&self, session: &str, chat: &ChatLineup, next: &str) -> bool {
         let Some(cap) = chat.lineup.max_usd else {
             return false;
         };
-        let name = &chat.lineup.name;
-        let text = match self.spent(session).map(|price| (price.usd(), price)) {
-            Ok((Some(spent), _)) if spent < cap => return false,
-            Ok((Some(spent), _)) => format!(
-                "Stopped before {next}: this chat has spent ${spent:.2}, and the {name} \
-                 lineup's cap is ${cap:.2}. Raise max_usd or continue by hand."
-            ),
-            Ok((None, price)) => format!(
-                "Stopped before {next}: the {name} lineup has a ${cap:.2} cap, and this chat's \
-                 spend can't be priced (no rate on record for {}). Continue by hand, or remove \
-                 the cap.",
-                match price.unpriced() {
-                    [] => "its models yet".to_string(),
-                    models => models.join(", "),
+        let lost = self
+            .store()
+            .is_ok_and(|store| store.usage_write_failures() > 0);
+        let why = match self.spent(session) {
+            Ok(price) => {
+                let price = if lost { price.as_floor() } else { price };
+                match price.under_cap(cap) {
+                    Ok(()) => return false,
+                    Err(stop) => stop.explain(cap),
                 }
-            ),
-            Err(e) => {
-                format!("Stopped before {next}: the {name} lineup has a ${cap:.2} cap, and {e}.")
             }
+            Err(e) => format!("the cap is ${cap:.2} and {e}"),
         };
         self.sink.emit(ProtocolEvent::Notice {
             session: session.to_string(),
             kind: "lineup_cap".into(),
-            text,
+            text: format!(
+                "Stopped before {next} ({} lineup): {why}. Continue by hand, or change the \
+                 lineup's max_usd.",
+                chat.lineup.name
+            ),
         });
         true
     }
@@ -638,7 +666,6 @@ impl SessionService {
     pub(crate) async fn after_turn(
         &self,
         session: &str,
-        started: std::time::SystemTime,
         changed_tree: bool,
         reviewed: bool,
         cut_short: bool,
@@ -659,10 +686,16 @@ impl SessionService {
         }
         let chat = self.chat_lineup(session).ok().flatten();
         let root = self.session_workspace(session);
+        // The plan this turn's own tool calls wrote: never another chat's,
+        // however recently that one was saved in the same workspace.
         let plan = agent
             .plan_mode()
-            .then(|| fresh_plan(&root, started))
-            .flatten();
+            .then(|| agent.plan_written_this_turn(&root))
+            .flatten()
+            .and_then(|path| {
+                let text = harness_agent::plan_mode::read_plan(&path).ok()?;
+                Some((path, text))
+            });
         let follow = follow_up(
             chat.as_ref(),
             TurnEnd {
@@ -685,7 +718,7 @@ impl SessionService {
             (Follow::PlanReady { approve }, chat, Some((path, text))) => {
                 self.sink.emit(ProtocolEvent::PlanReady {
                     session: session.to_string(),
-                    path: path.clone(),
+                    path: harness_agent::plan_mode::display_plan(&root, &path),
                     text,
                 });
                 let Some(chat) = chat.filter(|_| approve) else {
@@ -694,7 +727,7 @@ impl SessionService {
                 if self.over_cap(session, &chat, "running the plan") {
                     return AfterTurn::Wait;
                 }
-                match self.approve_plan_on(&mut agent, Some(&path)).await {
+                match self.approve_plan_on(&mut agent, &path).await {
                     Ok(approved) => AfterTurn::Turn(approved.prompt),
                     Err(e) => {
                         notice(
@@ -774,23 +807,18 @@ impl SessionService {
         })
     }
 
-    /// Whether an auto run may spend on its fix turn.
+    /// Whether an auto run should make its fix turn after a review: only
+    /// when the chat really is on its fix stage (the move there can fail,
+    /// and a fix on the wrong model is not the run that was asked for) and
+    /// the lineup's cap allows the spend.
     pub(crate) fn may_fix(&self, session: &str) -> bool {
         match self.chat_lineup(session) {
-            Ok(Some(chat)) => !self.over_cap(session, &chat, "fixing the findings"),
-            _ => true,
+            Ok(Some(chat)) => {
+                chat.stage == Stage::Fix
+                    && chat.fix_next
+                    && !self.over_cap(session, &chat, "fixing the findings")
+            }
+            _ => false,
         }
     }
-}
-
-/// The newest plan in `root`, if it was written since `since`: its
-/// workspace-relative path and its text.
-fn fresh_plan(root: &Path, since: std::time::SystemTime) -> Option<(String, String)> {
-    let path = harness_agent::plan_mode::resolve_plan(root, None)?;
-    let modified = std::fs::metadata(&path).and_then(|m| m.modified()).ok()?;
-    if modified < since {
-        return None;
-    }
-    let text = harness_agent::plan_mode::read_plan(&path).ok()?;
-    Some((harness_agent::plan_mode::display_plan(root, &path), text))
 }

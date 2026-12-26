@@ -214,7 +214,7 @@ describe("PlanModeButton", () => {
     await userEvent.click(screen.getByRole("button", { name: "Planning" }));
     await userEvent.click(screen.getByText("Approve the newest plan and run it"));
     // No card means no path: the backend approves the newest plan on disk.
-    expect(ipc.approvePlan).toHaveBeenCalledWith(SESSION, undefined);
+    expect(ipc.approvePlan).toHaveBeenCalledWith(SESSION, undefined, undefined);
     await waitFor(() =>
       expect(ipc.runTurn).toHaveBeenCalledWith(SESSION, "<approved-plan>run it</approved-plan>", []),
     );
@@ -254,7 +254,9 @@ describe("PlanCard", () => {
     expect(approve.title).toContain("on coder");
     await userEvent.click(approve);
 
-    expect(ipc.approvePlan).toHaveBeenCalledWith(SESSION, ready.path);
+    // The approval names the text the user was looking at, so a plan that
+    // changed on disk since is not approved unseen.
+    expect(ipc.approvePlan).toHaveBeenCalledWith(SESSION, ready.path, ready.text);
     await waitFor(() =>
       expect(ipc.runTurn).toHaveBeenCalledWith(SESSION, "<approved-plan>run it</approved-plan>", []),
     );
@@ -277,6 +279,21 @@ describe("PlanCard", () => {
     await userEvent.click(screen.getByRole("button", { name: "Keep planning" }));
     expect(useStore.getState().plans[SESSION]).toBeUndefined();
     expect(ipc.setPlanMode).not.toHaveBeenCalled();
+  });
+
+  it("shows the plan as it reads now when the file changed under the card", async () => {
+    open({ plan_mode: true });
+    useStore.getState().ingestPlanReady(ready);
+    ipc.approvePlan.mockImplementationOnce(async () => {
+      // What the backend does on a mismatch: offer the current text, refuse.
+      useStore.getState().ingestPlanReady({ ...ready, text: "## Approach\n\nDelete the cache." });
+      throw "the plan at .oxen-harness/plans/cache.md changed after it was shown";
+    });
+    render(<PlanCard busy={false} />);
+    await userEvent.click(screen.getByRole("button", { name: "Approve and run" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("changed after it was shown");
+    expect(screen.getByText("Delete the cache.")).toBeInTheDocument();
+    expect(ipc.runTurn).not.toHaveBeenCalled();
   });
 
   it("can't be approved while a turn is running", () => {

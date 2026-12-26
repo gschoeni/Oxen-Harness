@@ -125,6 +125,62 @@ fn row(stage: &str, kind: &str, model: &str) -> (String, String, String) {
     (stage.into(), kind.into(), model.into())
 }
 
+/// The planner's two replies for a prompt containing `marker`: a
+/// `write_file` call that saves `body` as the plan `name`, then (once the
+/// tool result is in the request) the words that end the turn. The plan is
+/// tied to the turn by this tool call, as it is in a real run.
+async fn planner_writes(
+    server: &mut mockito::Server,
+    marker: &str,
+    name: &str,
+    body: &str,
+) -> (mockito::Mock, mockito::Mock) {
+    let args = serde_json::json!({
+        "path": format!(".oxen-harness/plans/{name}"),
+        "content": format!("## Approach\n{body}"),
+    })
+    .to_string();
+    let call = format!(
+        "data: {}\n\ndata: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+        serde_json::json!({"choices": [{"index": 0, "delta": {"tool_calls": [{
+            "index": 0, "id": "call_plan", "type": "function",
+            "function": {"name": "write_file", "arguments": args},
+        }]}}]}),
+        serde_json::json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}),
+        serde_json::json!({
+            "choices": [],
+            "usage": {"prompt_tokens": 1000, "completion_tokens": 100, "total_tokens": 1100}
+        }),
+    );
+    // Created first, so it wins once the request carries the tool's result.
+    let done = server
+        .mock("POST", "/chat/completions")
+        .match_body(mockito::Matcher::AllOf(vec![
+            mockito::Matcher::Regex(r#""model":"planner""#.into()),
+            mockito::Matcher::Regex(marker.to_string()),
+            mockito::Matcher::Regex(r#""role":"tool""#.into()),
+        ]))
+        .with_status(200)
+        .with_header("content-type", "text/event-stream")
+        .with_body(sse("the plan is ready"))
+        .expect(1)
+        .create_async()
+        .await;
+    let write = server
+        .mock("POST", "/chat/completions")
+        .match_body(mockito::Matcher::AllOf(vec![
+            mockito::Matcher::Regex(r#""model":"planner""#.into()),
+            mockito::Matcher::Regex(marker.to_string()),
+        ]))
+        .with_status(200)
+        .with_header("content-type", "text/event-stream")
+        .with_body(call)
+        .expect(1)
+        .create_async()
+        .await;
+    (write, done)
+}
+
 fn git(root: &Path, args: &[&str]) -> bool {
     std::process::Command::new("git")
         .args(args)
@@ -247,7 +303,32 @@ async fn a_chat_on_a_lineup_runs_each_stage_on_its_own_model() {
     let plans = workspace.path().join(".oxen-harness/plans");
     std::fs::create_dir_all(&plans).unwrap();
     std::fs::write(plans.join("importer.md"), "## Approach\nPLAN-BODY").unwrap();
-    let approved = service.approve_plan(&chat, None).await.unwrap();
+    // A client can only name a plan in the plans directory: approving
+    // returns the file's text, so anything else would be a way to read it.
+    std::fs::write(workspace.path().join("secret.txt"), "token").unwrap();
+    for escape in ["secret.txt", ".oxen-harness/plans/../../secret.txt"] {
+        let refused = service
+            .approve_plan(&chat, Some(escape), None)
+            .await
+            .unwrap_err();
+        assert!(refused.contains("can't be approved as a plan"), "{refused}");
+    }
+    // Approving what the user was shown fails if the file says something
+    // else now, and the plan is offered again as it reads.
+    let stale = service
+        .approve_plan(&chat, None, Some("## Approach\nAN OLDER DRAFT"))
+        .await
+        .unwrap_err();
+    assert!(stale.contains("changed after it was shown"), "{stale}");
+    let seen = events.drain();
+    assert!(seen
+        .iter()
+        .any(|e| matches!(e, ProtocolEvent::PlanReady { text, .. } if text.contains("PLAN-BODY"))));
+    assert!(service.resume_session(&chat).await.unwrap().info.plan_mode);
+    let approved = service
+        .approve_plan(&chat, None, Some("## Approach\nPLAN-BODY"))
+        .await
+        .unwrap();
     assert_eq!(approved.path, ".oxen-harness/plans/importer.md");
     let seen = events.drain();
     assert_eq!(
@@ -397,6 +478,14 @@ async fn auto_run(
         eprintln!("skipping the auto run: git is not available");
         return;
     }
+    // The planner really writes its plan here. Snapshotting the workspace
+    // before a turn's first edit is not what this scenario checks, and it
+    // shells out to git for each writing turn.
+    std::fs::write(
+        home.path().join("limits.json"),
+        r#"{"schema_version":1,"workspace_checkpoints":false}"#,
+    )
+    .unwrap();
     // Rates on record, so every call's cost is frozen and the cap can bite.
     let rate = harness_core::pricing::ModelPricing {
         input_cost_per_token: 0.000_001,
@@ -429,25 +518,18 @@ async fn auto_run(
         .expect(1)
         .create_async()
         .await;
-    // The planner "writes" its plan, and the coder "edits" a file, as side
-    // effects of being called: what their tools would have done.
-    let plan_file = root.join(".oxen-harness/plans/auto.md");
-    let planner = server
-        .mock("POST", "/chat/completions")
-        .match_body(mockito::Matcher::AllOf(vec![
-            mockito::Matcher::Regex(r#""model":"planner""#.into()),
-            mockito::Matcher::Regex("AUTO-TASK".into()),
-        ]))
-        .with_status(200)
-        .with_header("content-type", "text/event-stream")
-        .with_body_from_request(move |_| {
-            std::fs::create_dir_all(plan_file.parent().unwrap()).unwrap();
-            std::fs::write(&plan_file, "## Approach\nAUTO-PLAN-BODY").unwrap();
-            sse("the plan is ready").into_bytes()
-        })
-        .expect(1)
-        .create_async()
-        .await;
+    // Another chat in the same workspace saved a plan a moment ago. It is
+    // newer than anything this chat has written, and must not be mistaken
+    // for this chat's plan.
+    std::fs::create_dir_all(root.join(".oxen-harness/plans")).unwrap();
+    std::fs::write(
+        root.join(".oxen-harness/plans/someone-elses.md"),
+        "## Approach\nNOT-THIS-CHATS-PLAN",
+    )
+    .unwrap();
+    let (planner, planned) = planner_writes(server, "AUTO-TASK", "auto.md", "AUTO-PLAN-BODY").await;
+    // The coder "edits" a file as a side effect of being called: what its
+    // tools would have done.
     let edited = root.join("a.rs");
     let coder = server
         .mock("POST", "/chat/completions")
@@ -478,6 +560,7 @@ async fn auto_run(
         .await
         .unwrap();
     planner.assert_async().await;
+    planned.assert_async().await;
     coder.assert_async().await;
     reviewers.assert_async().await;
 
@@ -523,7 +606,8 @@ async fn auto_run(
             ("fix".to_string(), 1),
             // The plan check, then the implementing turn.
             ("implement".to_string(), 2),
-            ("plan".to_string(), 1),
+            // The call that wrote the plan file, and the reply after it.
+            ("plan".to_string(), 2),
             // Three finders and the reporter.
             ("review".to_string(), 4),
             ("verify".to_string(), 1),
@@ -531,8 +615,8 @@ async fn auto_run(
     );
     assert!(report.total.price.is_complete(), "{:?}", report.total.price);
     let total = report.total.price.usd().unwrap();
-    // Nine calls of 1,000 prompt and 100 completion tokens at $1/M and $2/M.
-    assert!((total - 9.0 * 0.0012).abs() < 1e-9, "{total}");
+    // Ten calls of 1,000 prompt and 100 completion tokens at $1/M and $2/M.
+    assert!((total - 10.0 * 0.0012).abs() < 1e-9, "{total}");
     // A fix turn doesn't set off another review.
     assert!(git(&root, &["checkout", "-q", "--", "a.rs"]));
 
@@ -549,21 +633,7 @@ async fn auto_run(
     let _check = reply(server, "tiny", "CAPPED-TASK", "PLAN")
         .create_async()
         .await;
-    let plan_file = root.join(".oxen-harness/plans/capped.md");
-    let _planner = server
-        .mock("POST", "/chat/completions")
-        .match_body(mockito::Matcher::AllOf(vec![
-            mockito::Matcher::Regex(r#""model":"planner""#.into()),
-            mockito::Matcher::Regex("CAPPED-TASK".into()),
-        ]))
-        .with_status(200)
-        .with_header("content-type", "text/event-stream")
-        .with_body_from_request(move |_| {
-            std::fs::write(&plan_file, "## Approach\nCAPPED-PLAN-BODY").unwrap();
-            sse("the plan is ready").into_bytes()
-        })
-        .create_async()
-        .await;
+    let _planner = planner_writes(server, "CAPPED-TASK", "capped.md", "CAPPED-PLAN-BODY").await;
     let never = reply(server, "coder", "CAPPED-PLAN-BODY", "should not run")
         .expect(0)
         .create_async()

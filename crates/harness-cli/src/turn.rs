@@ -196,7 +196,6 @@ pub(crate) async fn run_turn_and_drain(
     let mut request = request;
     let mut reviewed = false;
     loop {
-        let started = std::time::SystemTime::now();
         let watch = crate::lineup::watch_tree(agent, false);
         if let TurnRequest::Prompt(prompt) = &request {
             if let Err(e) = crate::lineup::before_turn(agent, Some(prompt), ui).await {
@@ -215,8 +214,7 @@ pub(crate) async fn run_turn_and_drain(
             return Ok(false);
         }
         let changed = watch.is_some() && crate::lineup::watch_tree(agent, false) != watch;
-        let next =
-            crate::lineup::after_turn(agent, started, changed, &mut reviewed, false, ui).await;
+        let next = crate::lineup::after_turn(agent, changed, &mut reviewed, false, ui).await;
         request = match next {
             Ok(crate::lineup::Next::Wait) => return Ok(false),
             Ok(crate::lineup::Next::Turn(prompt)) => TurnRequest::Prompt(prompt),

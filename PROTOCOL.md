@@ -58,7 +58,7 @@ The catalog (see `harness-protocol/src/event.rs` for the exact fields):
 | `turn.interjected` | a message sent with `…/interject` just reached the model (`text`); until then it is only queued |
 | `session.stage` | a chat on a lineup moved to another stage: `{lineup, stage, model, reason}`. Sent for a pick, for plan mode turning on or a plan being approved, and when the harness advances a stage by itself |
 | `session.plan_mode` | plan mode turned on or off for a chat (`on`): while on, the working tree is read-only |
-| `plan.ready` | a plan-mode turn left a plan on disk (`path`, relative to the workspace, and its `text`), waiting for `POST …/plan/approve` |
+| `plan.ready` | a plan-mode turn wrote a plan (`path`, relative to the workspace, and its `text`), waiting for `POST …/plan/approve`. The plan is the one that turn's own tool calls wrote, never another chat's in the same workspace |
 | `turn.delivery_ready` | background work (a `wait: false` generation or fleet, a background shell task) finished; a running turn delivers it itself, an idle chat needs `POST …/turns/deliver` |
 | `agent.token` | streamed assistant text (batched ~512 bytes) |
 | `agent.tool` | tool call start (`detail` = args) / end (`detail` = result) |
@@ -219,7 +219,7 @@ DELETE /v1/sessions/{id}/lineups/{name}    ?scope=user|project → the refreshed
 POST   /v1/sessions/{id}/lineup            {name} a saved lineup, {lineup} an unsaved one, or {} to go back to one model → SessionInfo
 POST   /v1/sessions/{id}/stage             {stage} → SessionInfo — move by hand to `plan` (turns plan mode on), `implement` (turns it off) or `fix`; `review` and `verify` run with `…/review` and are refused here (400)
 POST   /v1/sessions/{id}/plan-mode         {on} → SessionInfo
-POST   /v1/sessions/{id}/plan/approve      {path?} → {path, prompt} — send `prompt` as the chat's next turn
+POST   /v1/sessions/{id}/plan/approve      {path?, text?} → {path, prompt} — send `prompt` as the chat's next turn. `path` must be a file in the chat's `.oxen-harness/plans/` (the newest when absent; anything else is 400). Pass `text`, the plan as shown to the user: if the file has changed since, the call is refused and `plan.ready` is sent again
 GET    /v1/sessions/{id}/usage?by=         this chat's spend, subagents included, by `stage` (default) or any `/v1/usage` grouping
 ```
 

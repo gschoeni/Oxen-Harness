@@ -1399,7 +1399,7 @@ impl Agent {
 
     /// Persist a message to the session, then append it to the in-memory
     /// transcript — the order every message takes into history.
-    fn push(&mut self, message: ChatMessage) -> Result<(), AgentError> {
+    pub(crate) fn push(&mut self, message: ChatMessage) -> Result<(), AgentError> {
         self.push_with(message, false)
     }
 

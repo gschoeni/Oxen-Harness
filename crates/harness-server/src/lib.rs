@@ -1185,9 +1185,14 @@ async fn set_plan_mode(
 
 #[derive(Deserialize, Default)]
 struct ApprovePlanRequest {
-    /// The plan to approve, relative to the workspace; the newest when absent.
+    /// The plan to approve, a file in the chat's plans directory (relative
+    /// to the workspace); the newest when absent.
     #[serde(default)]
     path: Option<String>,
+    /// The plan text the user was shown. When given, approval is refused if
+    /// the file has changed since (and `plan.ready` is sent again).
+    #[serde(default)]
+    text: Option<String>,
 }
 
 /// Approve a chat's plan. The reply's `prompt` is what to send as the next
@@ -1203,7 +1208,7 @@ async fn approve_plan(
     Ok(Json(
         state
             .service
-            .approve_plan(&id, request.path.as_deref())
+            .approve_plan(&id, request.path.as_deref(), request.text.as_deref())
             .await?,
     ))
 }

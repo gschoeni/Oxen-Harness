@@ -7,8 +7,7 @@
 //! front end is on it in the other. What is here is the terminal's side:
 //! swapping this process's one agent between models, and saying so.
 
-use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::path::PathBuf;
 
 use anyhow::{anyhow, bail, Result};
 use harness_agent::{Agent, ModelRoles, PlanVerdict, StageModel};
@@ -257,10 +256,10 @@ pub(crate) fn restore(agent: &mut Agent) {
         .usage_store()
         .session_state::<bool>(agent.session_id(), PLAN_MODE_STATE)
         .map_or(true, |on| on.unwrap_or(false));
-    if planning {
-        if let Some(gate) = agent.permission_gate() {
-            gate.set_plan_mode(true);
-        }
+    // Set both ways: a mid-session /resume shares one gate between chats,
+    // and a chat that was not planning must not inherit the last one's lock.
+    if let Some(gate) = agent.permission_gate() {
+        gate.set_plan_mode(planning);
     }
     let Some(chat) = chat(agent) else {
         return;
@@ -382,11 +381,13 @@ pub(crate) async fn startup(
     adopt_default: bool,
     ui: &Ui,
 ) -> Result<()> {
+    // First, whatever the chat recorded: a chat resumed in plan mode stays
+    // read-only even when `--lineup` then puts it on another lineup.
+    restore(agent);
     if let Some(given) = given {
         let (lineup, saved) = resolve(agent, given)?;
         return use_lineup(agent, lineup, saved, ui).await;
     }
-    restore(agent);
     if chat(agent).is_some() {
         return Ok(());
     }
@@ -415,7 +416,10 @@ pub(crate) async fn before_turn(agent: &mut Agent, prompt: Option<&str>, ui: &Ui
     };
     if let (true, Some(prompt)) = (turn.check_for_plan, prompt) {
         agent.set_roles(roles(Some(&current.lineup)));
-        if agent.plan_check(prompt).await == PlanVerdict::Plan {
+        // The terminal has no stop signal before a turn starts; the check is
+        // bounded by its own timeout.
+        let never = tokio_util::sync::CancellationToken::new();
+        if agent.plan_check(prompt, &never).await == PlanVerdict::Plan {
             agent.enter_plan_mode()?;
             record_plan_mode(agent)?;
             stage = Stage::Plan;
@@ -533,7 +537,8 @@ fn over_cap(agent: &Agent, current: &ChatLineup, next: &str, ui: &Ui) -> bool {
     let Some(cap) = current.lineup.max_usd else {
         return false;
     };
-    let name = &current.lineup.name;
+    // `Ledger::spend` already turns its figure into a floor when a usage row
+    // was lost, and `under_cap` refuses to read a floor as "under".
     let spend = crate::spend::Ledger::for_agent(agent)
         .ok_or_else(|| "this chat's spend isn't being recorded".to_string())
         .and_then(|ledger| {
@@ -541,34 +546,19 @@ fn over_cap(agent: &Agent, current: &ChatLineup, next: &str, ui: &Ui) -> bool {
                 .spend(crate::spend::Tokens::default())
                 .map_err(|e| format!("its spend couldn't be read ({e})"))
         });
-    let why = match spend.map(|s| (s.price.usd(), s.price)) {
-        Ok((Some(spent), _)) if spent < cap => return false,
-        Ok((Some(spent), _)) => {
-            format!("this chat has spent ${spent:.2}, and the {name} lineup's cap is ${cap:.2}")
-        }
-        Ok((None, price)) => format!(
-            "the {name} lineup has a ${cap:.2} cap, and this chat's spend can't be priced \
-             (no rate on record for {})",
-            match price.unpriced() {
-                [] => "its models yet".to_string(),
-                models => models.join(", "),
-            }
-        ),
-        Err(e) => format!("the {name} lineup has a ${cap:.2} cap, and {e}"),
+    let why = match spend {
+        Ok(spend) => match spend.price.under_cap(cap) {
+            Ok(()) => return false,
+            Err(stop) => stop.explain(cap),
+        },
+        Err(e) => format!("the cap is ${cap:.2} and {e}"),
     };
     println!(
         "  {} {}",
         ui.red("■ stopped before"),
-        ui.cream(&format!("{next}: {why}"))
+        ui.cream(&format!("{next} ({} lineup): {why}", current.lineup.name))
     );
     true
-}
-
-/// The newest plan in `root` written since `since`, as a path relative to it.
-fn fresh_plan(root: &Path, since: SystemTime) -> Option<String> {
-    let path = harness_agent::plan_mode::resolve_plan(root, None)?;
-    let modified = std::fs::metadata(&path).and_then(|m| m.modified()).ok()?;
-    (modified >= since).then(|| harness_agent::plan_mode::display_plan(root, &path))
 }
 
 /// Decide what follows a finished turn (the rule itself is
@@ -581,7 +571,6 @@ fn fresh_plan(root: &Path, since: SystemTime) -> Option<String> {
 /// turn that was cut short is followed by nothing.
 pub(crate) async fn after_turn(
     agent: &mut Agent,
-    started: SystemTime,
     changed_tree: bool,
     reviewed: &mut bool,
     unattended: bool,
@@ -589,10 +578,13 @@ pub(crate) async fn after_turn(
 ) -> Result<Next> {
     let current = chat(agent);
     let root = workspace(agent);
+    // The plan this turn's own tool calls wrote: never one another chat
+    // saved in the same workspace, however recently.
     let plan = agent
         .plan_mode()
-        .then(|| fresh_plan(&root, started))
-        .flatten();
+        .then(|| agent.plan_written_this_turn(&root))
+        .flatten()
+        .map(|path| harness_agent::plan_mode::display_plan(&root, &path));
     let follow = follow_up(
         current.as_ref(),
         TurnEnd {
@@ -629,7 +621,11 @@ pub(crate) async fn after_turn(
             Ok(Next::Turn(approved.prompt))
         }
         // Nobody is here to ask for the plan again: go on without one.
-        (Follow::PlanMissing, _, _) if unattended => {
+        (Follow::PlanMissing, current, _) if unattended => {
+            // Going on without a plan is spending too.
+            if current.is_some_and(|c| over_cap(agent, &c, "implementing without a plan", ui)) {
+                return Ok(Next::Wait);
+            }
             agent.leave_plan_mode()?;
             after_plan_command(agent, true, ui).await?;
             Ok(Next::Turn(NO_PLAN_PROMPT.to_string()))
@@ -1042,7 +1038,6 @@ async fn pick(agent: &mut Agent, ui: &Ui) -> Result<()> {
 /// approve, implement, review, fix. Returns the prompt to run next, or
 /// `None` when the run is over. `review` runs the review pipeline.
 pub(crate) struct Unattended {
-    started: SystemTime,
     watch: Option<u64>,
     reviewed: bool,
 }
@@ -1050,7 +1045,6 @@ pub(crate) struct Unattended {
 impl Unattended {
     pub(crate) fn begin(agent: &Agent) -> Self {
         Unattended {
-            started: SystemTime::now(),
             watch: watch_tree(agent, true),
             reviewed: false,
         }
@@ -1059,8 +1053,7 @@ impl Unattended {
     /// What follows the turn that just finished.
     pub(crate) async fn next(&mut self, agent: &mut Agent, ui: &Ui) -> Result<Next> {
         let changed = self.watch.is_some() && watch_tree(agent, true) != self.watch;
-        let next = after_turn(agent, self.started, changed, &mut self.reviewed, true, ui).await?;
-        self.started = SystemTime::now();
+        let next = after_turn(agent, changed, &mut self.reviewed, true, ui).await?;
         // Each turn is judged on what it changed itself: a plan file written
         // while planning is not an implementation to review.
         self.watch = watch_tree(agent, true);
@@ -1071,6 +1064,7 @@ impl Unattended {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
     use std::sync::Arc;
 
     use harness_agent::AgentConfig;
@@ -1132,16 +1126,9 @@ mod tests {
         on_lineup(&agent, "plan=chat-model");
         let mut reviewed = false;
         // Not in plan mode, nothing changed: nothing follows.
-        let next = after_turn(
-            &mut agent,
-            SystemTime::now(),
-            false,
-            &mut reviewed,
-            true,
-            &Ui::plain(),
-        )
-        .await
-        .unwrap();
+        let next = after_turn(&mut agent, false, &mut reviewed, true, &Ui::plain())
+            .await
+            .unwrap();
         assert_eq!(next, Next::Wait);
     }
 
@@ -1152,9 +1139,8 @@ mod tests {
         on_lineup(&agent, "implement=chat-model,auto");
         let ui = Ui::plain();
         let mut reviewed = false;
-        let started = SystemTime::now();
 
-        let next = after_turn(&mut agent, started, true, &mut reviewed, false, &ui)
+        let next = after_turn(&mut agent, true, &mut reviewed, false, &ui)
             .await
             .unwrap();
         assert_eq!(next, Next::Review);
@@ -1171,7 +1157,7 @@ mod tests {
         assert_eq!(chat(&agent).unwrap().stage, Stage::Fix);
 
         // The fix turn changed the tree too, but nothing is reviewed again.
-        let next = after_turn(&mut agent, started, true, &mut reviewed, false, &ui)
+        let next = after_turn(&mut agent, true, &mut reviewed, false, &ui)
             .await
             .unwrap();
         assert_eq!(next, Next::Wait);
@@ -1274,6 +1260,68 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn resuming_with_a_lineup_keeps_a_planning_chat_locked() {
+        let ws = tempfile::tempdir().unwrap();
+        let mut agent = gated_agent_in(ws.path());
+        agent
+            .usage_store()
+            .save_session_state(agent.session_id(), PLAN_MODE_STATE, &true)
+            .unwrap();
+        // `--resume ID --lineup …`: the lineup is applied to a chat that was
+        // left read-only, and must not unlock it on the way.
+        startup(
+            &mut agent,
+            Some("plan=chat-model,implement=chat-model"),
+            false,
+            &Ui::plain(),
+        )
+        .await
+        .unwrap();
+        assert!(agent.plan_mode());
+        assert_eq!(chat(&agent).unwrap().stage, Stage::Plan);
+    }
+
+    #[tokio::test]
+    async fn a_chat_that_was_not_planning_does_not_inherit_the_last_chats_lock() {
+        let ws = tempfile::tempdir().unwrap();
+        let mut agent = gated_agent_in(ws.path());
+        // The gate is shared across a mid-session /resume: the chat just
+        // left was planning, this one never was.
+        agent.permission_gate().unwrap().set_plan_mode(true);
+        restore(&mut agent);
+        assert!(!agent.plan_mode());
+    }
+
+    #[tokio::test]
+    async fn an_unattended_run_past_its_cap_does_not_go_on_without_a_plan() {
+        let ws = tempfile::tempdir().unwrap();
+        let mut agent = gated_agent_in(ws.path());
+        on_lineup(&agent, "plan=chat-model,implement=chat-model,max=5");
+        agent.enter_plan_mode().unwrap();
+        // The planner spent tokens nothing can price, and wrote no plan.
+        agent
+            .usage_store()
+            .record_model_usage_detailed(
+                "no-rate-model-7f3",
+                "oxen_cloud",
+                1000,
+                100,
+                &harness_store::UsageDetail {
+                    session_id: agent.session_id(),
+                    kind: "turn",
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let mut reviewed = false;
+        let next = after_turn(&mut agent, false, &mut reviewed, true, &Ui::plain())
+            .await
+            .unwrap();
+        assert_eq!(next, Next::Wait);
+        assert!(agent.plan_mode(), "the tree stays locked");
+    }
+
+    #[tokio::test]
     async fn a_cap_stops_a_run_whose_spend_cant_be_priced() {
         let ws = tempfile::tempdir().unwrap();
         let mut agent = agent_in(ws.path());
@@ -1294,16 +1342,9 @@ mod tests {
             )
             .unwrap();
         let mut reviewed = false;
-        let next = after_turn(
-            &mut agent,
-            SystemTime::now(),
-            true,
-            &mut reviewed,
-            false,
-            &Ui::plain(),
-        )
-        .await
-        .unwrap();
+        let next = after_turn(&mut agent, true, &mut reviewed, false, &Ui::plain())
+            .await
+            .unwrap();
         // Unknown spend is not "under the cap": no review is started.
         assert_eq!(next, Next::Wait);
         assert!(!reviewed);
@@ -1315,16 +1356,9 @@ mod tests {
         let mut agent = agent_in(ws.path());
         on_lineup(&agent, "implement=chat-model");
         let mut reviewed = false;
-        let next = after_turn(
-            &mut agent,
-            SystemTime::now(),
-            true,
-            &mut reviewed,
-            false,
-            &Ui::plain(),
-        )
-        .await
-        .unwrap();
+        let next = after_turn(&mut agent, true, &mut reviewed, false, &Ui::plain())
+            .await
+            .unwrap();
         assert_eq!(next, Next::Wait);
         assert!(watch_tree(&agent, false).is_none(), "no diff is taken");
     }

@@ -869,10 +869,13 @@ export const setSessionStage = (session: string, stage: LineupStage) =>
 /** Turn plan mode on or off: on, the tree is read-only and the model plans. */
 export const setPlanMode = (session: string, on: boolean) =>
   invoke<SessionInfo>("set_plan_mode", { session, on });
-/** Approve a chat's plan (the newest, or the one at `path`). Send the
- *  returned `prompt` as the chat's next turn to run it. */
-export const approvePlan = (session: string, path?: string) =>
-  invoke<ApprovedPlan>("approve_plan", { session, path: path ?? null });
+/** Approve a chat's plan (the newest, or the one at `path` in its plans
+ *  directory). Pass `text`, the plan as the user was shown it: if the file
+ *  has changed since, the call is refused and `plan://ready` arrives again
+ *  with the plan as it reads now. Send the returned `prompt` as the chat's
+ *  next turn to run it. */
+export const approvePlan = (session: string, path?: string, text?: string) =>
+  invoke<ApprovedPlan>("approve_plan", { session, path: path ?? null, text: text ?? null });
 /** Spend from the usage ledger grouped by stage, model, lineup, session, day
  *  or kind: one chat and its subagents, or everything with no session. */
 export const usageReport = (by: string, session?: string) =>

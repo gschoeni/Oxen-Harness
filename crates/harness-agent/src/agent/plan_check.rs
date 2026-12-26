@@ -58,7 +58,16 @@ impl Agent {
     /// Ask the utility model whether `prompt` should be planned first. Its
     /// spend is ledgered as kind `plan_check`, so the cost of routing is
     /// visible on its own line. Never fails: see the module docs.
-    pub async fn plan_check(&self, prompt: &str) -> PlanVerdict {
+    ///
+    /// `cancel` is the stop signal of the turn the check is deciding for:
+    /// stopping that turn ends the check too, answering `Direct` (the turn
+    /// it would have routed is not going to run). The agent's own token is
+    /// not used, since before a turn starts it still belongs to the last one.
+    pub async fn plan_check(
+        &self,
+        prompt: &str,
+        cancel: &tokio_util::sync::CancellationToken,
+    ) -> PlanVerdict {
         let model = self.config.roles.resolve(Role::Smol, self.model());
         let input = self.plan_check_input(prompt);
         let request = self.one_shot_with_model(
@@ -68,10 +77,10 @@ impl Agent {
             "plan_check",
             Some(REPLY_TOKENS),
         );
-        // Bounded by the timeout alone: the agent's cancel token here is the
-        // previous turn's, and a turn the user stopped must not disable the
-        // check for the one after it.
-        let outcome = tokio::time::timeout(TIMEOUT, request).await;
+        let outcome = tokio::select! {
+            () = cancel.cancelled() => return PlanVerdict::Direct,
+            result = tokio::time::timeout(TIMEOUT, request) => result,
+        };
         let failure = match outcome {
             Ok(Ok((reply, _))) => match parse_verdict(&reply) {
                 Some(verdict) => return verdict,
@@ -156,6 +165,7 @@ mod tests {
     use harness_llm::OxenClient;
     use harness_store::HistoryStore;
     use harness_tools::ToolRegistry;
+    use tokio_util::sync::CancellationToken;
 
     use super::*;
     use crate::test_support::{sse_prose, test_session};
@@ -224,7 +234,9 @@ mod tests {
         let (agent, store) = agent_with(&server, config).await;
 
         assert_eq!(
-            agent.plan_check("rewrite the auth layer").await,
+            agent
+                .plan_check("rewrite the auth layer", &CancellationToken::new())
+                .await,
             PlanVerdict::Plan
         );
         asked.assert_async().await;
@@ -242,6 +254,24 @@ mod tests {
         );
         // Nothing was added to the conversation.
         assert!(agent.messages().is_empty());
+    }
+
+    #[tokio::test]
+    async fn stopping_the_turn_ends_its_check_without_waiting_for_an_answer() {
+        // Nothing answers: only the stop signal can end this before the
+        // check's own timeout.
+        let server = mockito::Server::new_async().await;
+        let (agent, store) = agent_with(&server, AgentConfig::default()).await;
+        let stop = CancellationToken::new();
+        stop.cancel();
+        assert_eq!(
+            agent.plan_check("anything", &stop).await,
+            PlanVerdict::Direct
+        );
+        assert!(store
+            .usage_calls(&harness_store::UsageFilter::default())
+            .unwrap()
+            .is_empty());
     }
 
     #[tokio::test]
@@ -268,7 +298,12 @@ mod tests {
                 },
             )
             .await;
-            assert_eq!(agent.plan_check("do a thing").await, PlanVerdict::Direct);
+            assert_eq!(
+                agent
+                    .plan_check("do a thing", &CancellationToken::new())
+                    .await,
+                PlanVerdict::Direct
+            );
         }
         let logged = std::fs::read_to_string(&error_log).unwrap();
         assert_eq!(

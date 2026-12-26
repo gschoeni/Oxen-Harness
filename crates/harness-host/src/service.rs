@@ -942,6 +942,9 @@ impl SessionService {
         // leave the lineup.
         let client = (self.client_factory)(model)?;
         self.forget_lineup(&mut agent)?;
+        // An explicit model pick is the user's latest choice for new chats
+        // too, whether or not this chat was the one on a lineup.
+        self.remember_lineup(session, None);
         // The new model's catalog-reported window, when cached; `None` falls
         // back to the name-derived one.
         let context_window = harness_local::limits::context_window(model);
@@ -969,6 +972,7 @@ impl SessionService {
         let arc = self.agent_or_build(session).await?;
         let mut agent = lock_between_turns(&arc)?;
         self.forget_lineup(&mut agent)?;
+        self.remember_lineup(session, None);
         self.move_agent(&mut agent, client, &id, MODE_LOCAL, context)?;
         let info = self.info_for(&agent);
         drop(agent);
@@ -2480,7 +2484,6 @@ impl SessionService {
         // every turn the review itself sets off.
         let mut reviewed = false;
         loop {
-            let started = std::time::SystemTime::now();
             let before = self.auto_tree_fingerprint(session);
             let (result, leftovers, cut_short) = self.execute_one_turn(session, kind).await;
             match result {
@@ -2488,7 +2491,7 @@ impl SessionService {
                     let changed_tree =
                         before.is_some() && self.auto_tree_fingerprint(session) != before;
                     let next = self
-                        .after_turn(session, started, changed_tree, reviewed, cut_short)
+                        .after_turn(session, changed_tree, reviewed, cut_short)
                         .await;
                     let prompt = match next {
                         crate::lineup::AfterTurn::Wait => return Ok(text),
@@ -2604,24 +2607,40 @@ impl SessionService {
             TurnKind::Fresh { prompt, .. } => Some(prompt.clone()),
             TurnKind::Retry | TurnKind::Deliver => None,
         };
+        let sid = session.to_string();
+        // A fresh stop signal for this turn, registered before anything that
+        // can take time (a local model loading, a lineup's plan check), so
+        // cancel_turn can fire it without waiting on the agent lock.
+        let cancel = CancellationToken::new();
+        self.cancels
+            .lock()
+            .await
+            .insert(sid.clone(), cancel.clone());
         let ready = {
             let mut agent = arc.lock().await;
             // Only a new message settles the stage (and spends the one-turn
             // fix and approved-plan flags). A retry or a background delivery
             // continues at the stage the chat recorded, which `ready_agent`
             // has just restored.
-            let staged = match self.ready_agent(session, &mut agent).await {
-                Ok(()) if fresh_prompt.is_some() => {
-                    self.stage_for_turn(&mut agent, fresh_prompt.as_deref())
-                        .await
+            let mut staged = self.ready_agent(session, &mut agent).await;
+            if staged.is_ok() && fresh_prompt.is_some() {
+                staged = self
+                    .stage_for_turn(&mut agent, fresh_prompt.as_deref(), &cancel)
+                    .await;
+                // The stage may have put the chat on a local model that is
+                // not loaded: wake it, as a turn on any dormant chat does.
+                if staged.is_ok() {
+                    staged = self.ready_agent(session, &mut agent).await;
                 }
-                other => other,
-            };
+            }
             staged.map(|()| agent.model().to_string())
         };
         let model = match ready {
             Ok(model) => model,
-            Err(e) => return (Err(e), Vec::new(), false),
+            Err(e) => {
+                self.cancels.lock().await.remove(session);
+                return (Err(e), Vec::new(), false);
+            }
         };
         // Sending a message is using the model: new chats (and the next
         // launch) start on it. A chat on a lineup is using the lineup, which
@@ -2631,7 +2650,6 @@ impl SessionService {
             self.remember_last_model(session, &model, local).await;
         }
 
-        let sid = session.to_string();
         // The context window is fixed for the turn; capture it once so live
         // usage events can report "% of context". The steering handle rides
         // along so `interject` can reach the turn without the agent lock.
@@ -2639,13 +2657,6 @@ impl SessionService {
             let agent = arc.lock().await;
             (agent.context_window(), agent.interjections())
         };
-        // A fresh stop signal for this turn, registered so cancel_turn can
-        // fire it without waiting on the agent lock the turn holds.
-        let cancel = CancellationToken::new();
-        self.cancels
-            .lock()
-            .await
-            .insert(sid.clone(), cancel.clone());
         // Registered ⇒ running ⇒ not finished (see threads::reopen_for_run).
         self.reopen_for_run(&sid);
         self.interjections

@@ -80,15 +80,20 @@ pub(crate) async fn set_plan_mode(
     state.set_plan_mode(&session, on).await
 }
 
-/// Approve a chat's plan (the newest, or the one at `path`). The returned
-/// prompt is what the client sends as the chat's next turn.
+/// Approve a chat's plan (the newest, or the one at `path` in its plans
+/// directory). `text` is the plan as the user was shown it: if the file has
+/// changed since, nothing is approved and the plan is offered again. The
+/// returned prompt is what the client sends as the chat's next turn.
 #[tauri::command]
 pub(crate) async fn approve_plan(
     state: State<'_, AppState>,
     session: String,
     path: Option<String>,
+    text: Option<String>,
 ) -> Result<ApprovedPlan, String> {
-    state.approve_plan(&session, path.as_deref()).await
+    state
+        .approve_plan(&session, path.as_deref(), text.as_deref())
+        .await
 }
 
 /// Spend from the usage ledger grouped `by` stage, model, lineup, session,
