@@ -10,16 +10,15 @@
 //! conversation that produced it, and a new session should never start with
 //! the tree silently locked.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use anyhow::{Context, Result};
-use harness_agent::{plan_approved_prompt, Agent, PLAN_MODE_ENTER, PLAN_MODE_EXIT};
+use anyhow::Result;
+use harness_agent::plan_mode::{
+    display_plan as display, read_plan, resolve_plan as resolve, PlanModeError, PLANS_DIR,
+};
+use harness_agent::Agent;
 
 use crate::theme::Ui;
-
-/// Plan mode's one writable directory, relative to the workspace root. Must
-/// match the gate's own allowance in `harness-permissions`.
-const PLANS_DIR: &str = ".oxen-harness/plans";
 
 /// What the user asked `/plan` to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,49 +67,28 @@ pub(crate) fn handle_repl(
     workspace: &Path,
 ) -> Result<Option<String>> {
     let action = parse(rest.as_deref());
-    // Every action but `show` needs the gate: without one, "plan mode" would
-    // be an instruction the model could simply ignore, which is worse than
-    // saying so.
-    let gate = agent.permission_gate().cloned();
-    if gate.is_none() && !matches!(action, Action::Show(_)) {
-        println!(
-            "  {} {}",
-            ui.red("✗"),
-            ui.dim("plan mode needs the permission gate, and this session has none"),
-        );
-        return Ok(None);
-    }
-
+    let refused = |error: &PlanModeError| {
+        println!("  {} {}", ui.red("✗"), ui.dim(&error.to_string()));
+    };
     match action {
-        Action::On => {
-            if let Some(gate) = &gate {
-                gate.set_plan_mode(true);
-            }
-            agent.inject_exchange(
-                PLAN_MODE_ENTER,
-                "Understood — plan mode is on. I'll explore read-only and write the plan to \
-                 `.oxen-harness/plans/` before touching anything.",
-            )?;
-            println!(
+        Action::On => match agent.enter_plan_mode() {
+            Ok(()) => println!(
                 "  {} {}",
                 ui.brown("🗺 plan mode: on"),
                 ui.dim("— the tree is read-only; ask for a plan, then /plan approve to run it"),
-            );
-        }
-        Action::Off => {
-            if let Some(gate) = &gate {
-                gate.set_plan_mode(false);
-            }
-            agent.inject_exchange(
-                PLAN_MODE_EXIT,
-                "Understood — plan mode is off. I won't start any work until you ask.",
-            )?;
-            println!(
+            ),
+            Err(PlanModeError::Agent(e)) => return Err(e.into()),
+            Err(e) => refused(&e),
+        },
+        Action::Off => match agent.leave_plan_mode() {
+            Ok(()) => println!(
                 "  {} {}",
                 ui.brown("🗺 plan mode: off"),
                 ui.dim("— the tree is writable again; no plan was approved"),
-            );
-        }
+            ),
+            Err(PlanModeError::Agent(e)) => return Err(e.into()),
+            Err(e) => refused(&e),
+        },
         Action::Show(path) => {
             let Some(path) = resolve(workspace, path.as_deref()) else {
                 print_no_plan(ui);
@@ -123,25 +101,20 @@ pub(crate) fn handle_repl(
             );
             println!("{}", ui.cream(text.trim_end()));
         }
-        Action::Approve(path) => {
-            let Some(path) = resolve(workspace, path.as_deref()) else {
-                print_no_plan(ui);
-                return Ok(None);
-            };
-            let text = read_plan(&path)?;
-            let shown = display(workspace, &path);
-            // Unlatch first: the approved turn is the work, and it must not
-            // trip over the mode that produced the plan.
-            if let Some(gate) = &gate {
-                gate.set_plan_mode(false);
+        Action::Approve(path) => match agent.approve_plan(workspace, path.as_deref()) {
+            Ok(approved) => {
+                println!(
+                    "  {} {}",
+                    ui.green("🗺 plan approved:"),
+                    ui.cream(&format!("{} — executing", approved.path)),
+                );
+                return Ok(Some(approved.prompt));
             }
-            println!(
-                "  {} {}",
-                ui.green("🗺 plan approved:"),
-                ui.cream(&format!("{shown} — executing")),
-            );
-            return Ok(Some(plan_approved_prompt(&shown, &text)));
-        }
+            Err(PlanModeError::NoPlan) => print_no_plan(ui),
+            Err(PlanModeError::Agent(e)) => return Err(e.into()),
+            Err(e @ PlanModeError::Unreadable { .. }) => return Err(e.into()),
+            Err(e) => refused(&e),
+        },
         Action::Unknown(rest) => println!(
             "  {} {}",
             ui.red("✗"),
@@ -151,58 +124,6 @@ pub(crate) fn handle_repl(
         ),
     }
     Ok(None)
-}
-
-/// The plan file to act on: the given path (relative to the workspace, or
-/// absolute), else the most recently modified file in the plans directory.
-pub(crate) fn resolve(workspace: &Path, given: Option<&str>) -> Option<PathBuf> {
-    match given {
-        Some(given) => {
-            let path = Path::new(given);
-            let path = if path.is_absolute() {
-                path.to_path_buf()
-            } else {
-                workspace.join(path)
-            };
-            path.is_file().then_some(path)
-        }
-        None => newest_plan(&workspace.join(PLANS_DIR)),
-    }
-}
-
-/// The newest plan on disk. Ties break on the file name, so the answer is
-/// stable when two plans share a timestamp (coarse filesystem clocks make that
-/// likelier than it sounds).
-pub(crate) fn newest_plan(dir: &Path) -> Option<PathBuf> {
-    let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
-    for entry in std::fs::read_dir(dir).ok()?.flatten() {
-        let path = entry.path();
-        if !entry.file_type().is_ok_and(|t| t.is_file()) {
-            continue;
-        }
-        let Ok(modified) = entry.metadata().and_then(|m| m.modified()) else {
-            continue;
-        };
-        if best
-            .as_ref()
-            .is_none_or(|(best_time, best_path)| (modified, &path) > (*best_time, best_path))
-        {
-            best = Some((modified, path));
-        }
-    }
-    best.map(|(_, path)| path)
-}
-
-fn read_plan(path: &Path) -> Result<String> {
-    std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))
-}
-
-/// A plan path as the user (and the model) should see it: workspace-relative.
-fn display(workspace: &Path, path: &Path) -> String {
-    path.strip_prefix(workspace)
-        .unwrap_or(path)
-        .display()
-        .to_string()
 }
 
 fn print_no_plan(ui: &Ui) {

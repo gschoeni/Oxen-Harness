@@ -157,6 +157,51 @@ fn turn_lifecycle_wire_shapes() {
 }
 
 #[test]
+fn stage_and_plan_wire_shapes() {
+    let stage = ProtocolEvent::StageChanged {
+        session: "s1".into(),
+        lineup: "frugal".into(),
+        stage: "implement".into(),
+        model: "small".into(),
+        reason: "plan approved".into(),
+    };
+    assert_eq!(
+        json(&stage),
+        serde_json::json!({
+            "type": "session.stage",
+            "session": "s1",
+            "lineup": "frugal",
+            "stage": "implement",
+            "model": "small",
+            "reason": "plan approved",
+        })
+    );
+    assert_eq!(stage.channel(), "session://stage");
+    assert_eq!(stage.session(), Some("s1"));
+    round_trips(stage);
+
+    let plan_mode = ProtocolEvent::PlanMode {
+        session: "s1".into(),
+        on: true,
+    };
+    assert_eq!(
+        json(&plan_mode),
+        serde_json::json!({"type": "session.plan_mode", "session": "s1", "on": true})
+    );
+    assert_eq!(plan_mode.channel(), "session://plan-mode");
+    round_trips(plan_mode);
+
+    let ready = ProtocolEvent::PlanReady {
+        session: "s1".into(),
+        path: ".oxen-harness/plans/add-cache.md".into(),
+        text: "## Approach".into(),
+    };
+    assert_eq!(json(&ready)["type"], "plan.ready");
+    assert_eq!(ready.channel(), "plan://ready");
+    round_trips(ready);
+}
+
+#[test]
 fn question_event_carries_session_and_claude_code_shape() {
     let event = ProtocolEvent::Question {
         session: "s1".into(),
@@ -925,11 +970,55 @@ fn dto_wire_shapes() {
         permission_mode: "relaxed".into(),
         service_tier: Some("ultrafast".into()),
         service_tiers: vec!["ultrafast".into()],
+        lineup: None,
+        plan_mode: false,
     };
     let value = serde_json::to_value(&info).unwrap();
     assert_eq!(value["session_id"], "s1");
-    let back: SessionInfo = serde_json::from_value(value).unwrap();
+    // A single-model chat's info reads as it did before lineups existed.
+    assert!(value.get("lineup").is_none());
+    let back: SessionInfo = serde_json::from_value(value.clone()).unwrap();
     assert_eq!(back, info);
+    // And an older server's info (no plan_mode, no lineup) still parses.
+    let mut older = value;
+    older.as_object_mut().unwrap().remove("plan_mode");
+    assert_eq!(serde_json::from_value::<SessionInfo>(older).unwrap(), info);
+
+    let staged = SessionInfo {
+        plan_mode: true,
+        lineup: Some(harness_protocol::LineupInfo {
+            name: "frugal".into(),
+            stage: "plan".into(),
+            auto: false,
+            seats: vec![
+                harness_protocol::LineupSeat {
+                    stage: "plan".into(),
+                    model: "big".into(),
+                    effort: Some("high".into()),
+                    tier: None,
+                    own: true,
+                },
+                harness_protocol::LineupSeat {
+                    stage: "implement".into(),
+                    model: "small".into(),
+                    effort: None,
+                    tier: None,
+                    own: false,
+                },
+            ],
+        }),
+        ..info.clone()
+    };
+    let value = serde_json::to_value(&staged).unwrap();
+    assert_eq!(value["lineup"]["stage"], "plan");
+    assert_eq!(
+        value["lineup"]["seats"][1],
+        serde_json::json!({"stage": "implement", "model": "small", "own": false})
+    );
+    assert_eq!(
+        serde_json::from_value::<SessionInfo>(value).unwrap(),
+        staged
+    );
 
     let request: TurnRequest = serde_json::from_value(serde_json::json!({
         "prompt": "hello",

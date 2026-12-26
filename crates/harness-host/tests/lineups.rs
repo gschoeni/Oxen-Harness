@@ -1,0 +1,558 @@
+//! A chat on a lineup: each stage runs on its own model, the plan check
+//! decides when to plan, an approved plan hands over to the implementing
+//! model, and an auto lineup runs plan → implement → review → fix by itself,
+//! with every call ledgered under its stage.
+//!
+//! Its own test binary: lineups and the remembered default live in a config
+//! home no other test shares, and the scenarios run as one sequence because
+//! that home is process-wide.
+
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use harness_host::lineup::LineupChoice;
+use harness_host::{EventSink, SessionService};
+use harness_llm::OxenClient;
+use harness_protocol::ProtocolEvent;
+use harness_runtime::lineups::{parse_inline, Scope};
+use harness_store::{HistoryStore, UsageFilter, UsageGroup};
+
+#[derive(Default)]
+struct Events(Mutex<Vec<ProtocolEvent>>);
+
+impl EventSink for Events {
+    fn emit(&self, event: ProtocolEvent) {
+        self.0.lock().unwrap().push(event);
+    }
+}
+
+impl Events {
+    /// The wire tags emitted since the last call, in order, leaving out the
+    /// per-token chatter.
+    fn drain(&self) -> Vec<ProtocolEvent> {
+        std::mem::take(&mut *self.0.lock().unwrap())
+            .into_iter()
+            .filter(|e| {
+                matches!(
+                    e,
+                    ProtocolEvent::StageChanged { .. }
+                        | ProtocolEvent::PlanMode { .. }
+                        | ProtocolEvent::PlanReady { .. }
+                        | ProtocolEvent::Notice { .. }
+                )
+            })
+            .collect()
+    }
+}
+
+fn stages(events: &[ProtocolEvent]) -> Vec<(String, String)> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            ProtocolEvent::StageChanged { stage, model, .. } => {
+                Some((stage.clone(), model.clone()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn notices(events: &[ProtocolEvent]) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            ProtocolEvent::Notice { kind, .. } => Some(kind.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn sse(text: &str) -> String {
+    format!(
+        "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+        serde_json::json!({
+            "choices": [{"index": 0, "delta": {"content": text}, "finish_reason": "stop"}]
+        }),
+        serde_json::json!({
+            "choices": [],
+            "usage": {"prompt_tokens": 1000, "completion_tokens": 100, "total_tokens": 1100}
+        }),
+    )
+}
+
+/// A reply from `model` to any request whose body contains `marker`.
+fn reply(server: &mut mockito::Server, model: &str, marker: &str, text: &str) -> mockito::Mock {
+    server
+        .mock("POST", "/chat/completions")
+        .match_body(mockito::Matcher::AllOf(vec![
+            mockito::Matcher::Regex(format!(r#""model":"{model}""#)),
+            mockito::Matcher::Regex(marker.to_string()),
+        ]))
+        .with_status(200)
+        .with_header("content-type", "text/event-stream")
+        .with_body(sse(text))
+}
+
+fn launch(
+    url: &str,
+    store: Arc<HistoryStore>,
+    workspace: &Path,
+    events: Arc<Events>,
+) -> SessionService {
+    let url = url.to_string();
+    SessionService::builder(events)
+        .store(store)
+        .cloud_model("base-model")
+        .active_project(workspace)
+        .client_factory(move |model| Ok(OxenClient::new(url.clone(), "sk-test", model)))
+        .build()
+}
+
+/// The models and stages a chat's calls were ledgered under, oldest first.
+fn ledger(store: &HistoryStore, session: &str) -> Vec<(String, String, String)> {
+    store
+        .usage_calls(&UsageFilter {
+            tree: Some(session),
+            ..Default::default()
+        })
+        .unwrap()
+        .into_iter()
+        .map(|c| (c.stage, c.kind, c.model))
+        .collect()
+}
+
+fn row(stage: &str, kind: &str, model: &str) -> (String, String, String) {
+    (stage.into(), kind.into(), model.into())
+}
+
+fn git(root: &Path, args: &[&str]) -> bool {
+    std::process::Command::new("git")
+        .args(args)
+        .current_dir(root)
+        .env("GIT_AUTHOR_NAME", "t")
+        .env("GIT_AUTHOR_EMAIL", "t@example.com")
+        .env("GIT_COMMITTER_NAME", "t")
+        .env("GIT_COMMITTER_EMAIL", "t@example.com")
+        .output()
+        .is_ok_and(|out| out.status.success())
+}
+
+#[tokio::test]
+async fn a_chat_on_a_lineup_runs_each_stage_on_its_own_model() {
+    let home = tempfile::tempdir().unwrap();
+    std::env::set_var("OXEN_HARNESS_DIR", home.path());
+    let mut server = mockito::Server::new_async().await;
+    let workspace = tempfile::tempdir().unwrap();
+    let store = Arc::new(HistoryStore::open_in_memory().unwrap());
+    let events = Arc::new(Events::default());
+    let service = launch(
+        &server.url(),
+        store.clone(),
+        workspace.path(),
+        events.clone(),
+    );
+    let chat = service.new_session().await.unwrap();
+    assert_eq!(chat.model, "base-model");
+    assert_eq!(chat.lineup, None);
+    let chat = chat.session_id;
+
+    let frugal = parse_inline(
+        "frugal",
+        "plan=planner,implement=coder,review=finder,verify=checker,smol=tiny",
+    )
+    .unwrap();
+    let listed = service.save_lineup(&chat, Scope::User, &frugal).unwrap();
+    assert_eq!(listed.len(), 1);
+
+    // --- Picking a lineup moves the chat to its implementing model. ---------
+    let info = service
+        .set_session_lineup(&chat, LineupChoice::Saved("Frugal".into()))
+        .await
+        .unwrap();
+    assert_eq!(info.model, "coder");
+    let lineup = info.lineup.expect("the chat reports its lineup");
+    assert_eq!(
+        (lineup.name.as_str(), lineup.stage.as_str()),
+        ("frugal", "implement")
+    );
+    let fix = lineup.seats.iter().find(|s| s.stage == "fix").unwrap();
+    assert_eq!((fix.model.as_str(), fix.own), ("coder", false));
+    assert_eq!(
+        stages(&events.drain()),
+        [("implement".to_string(), "coder".to_string())]
+    );
+    // The pick is remembered as a lineup, and it leaves the model default
+    // alone: a stage's model is not the user's choice of model.
+    assert_eq!(
+        harness_runtime::models::selected_lineup().as_deref(),
+        Some("frugal")
+    );
+    assert!(service
+        .set_session_lineup(&chat, LineupChoice::Saved("nope".into()))
+        .await
+        .unwrap_err()
+        .contains("no lineup called"));
+
+    // --- A small ask: the utility model says DIRECT, the coder answers. -----
+    let check = reply(&mut server, "tiny", "TASK-SMALL", "DIRECT")
+        .expect(1)
+        .create_async()
+        .await;
+    let coded = reply(&mut server, "coder", "TASK-SMALL", "done")
+        .expect(1)
+        .create_async()
+        .await;
+    service
+        .run_turn(&chat, "TASK-SMALL rename a variable".into(), vec![])
+        .await
+        .unwrap();
+    check.assert_async().await;
+    coded.assert_async().await;
+    assert_eq!(
+        ledger(&store, &chat),
+        [
+            row("implement", "plan_check", "tiny"),
+            row("implement", "turn", "coder"),
+        ]
+    );
+    assert!(stages(&events.drain()).is_empty(), "nothing moved");
+
+    // --- A big ask: the check says PLAN, and the planner takes the turn. ----
+    let check = reply(&mut server, "tiny", "TASK-BIG", "PLAN")
+        .expect(1)
+        .create_async()
+        .await;
+    let planned = reply(&mut server, "planner", "TASK-BIG", "the plan is written")
+        .expect(1)
+        .create_async()
+        .await;
+    service
+        .run_turn(&chat, "TASK-BIG rebuild the importer".into(), vec![])
+        .await
+        .unwrap();
+    check.assert_async().await;
+    planned.assert_async().await;
+    let seen = events.drain();
+    assert_eq!(stages(&seen), [("plan".to_string(), "planner".to_string())]);
+    assert_eq!(notices(&seen), ["plan_check"]);
+    assert!(seen
+        .iter()
+        .any(|e| matches!(e, ProtocolEvent::PlanMode { on: true, .. })));
+    let info = service.resume_session(&chat).await.unwrap().info;
+    assert!(info.plan_mode);
+    assert_eq!(info.model, "planner");
+    assert_eq!(info.lineup.unwrap().stage, "plan");
+
+    // --- Approving the plan hands over to the coder, unchecked. -------------
+    let plans = workspace.path().join(".oxen-harness/plans");
+    std::fs::create_dir_all(&plans).unwrap();
+    std::fs::write(plans.join("importer.md"), "## Approach\nPLAN-BODY").unwrap();
+    let approved = service.approve_plan(&chat, None).await.unwrap();
+    assert_eq!(approved.path, ".oxen-harness/plans/importer.md");
+    let seen = events.drain();
+    assert_eq!(
+        stages(&seen),
+        [("implement".to_string(), "coder".to_string())]
+    );
+    assert!(seen
+        .iter()
+        .any(|e| matches!(e, ProtocolEvent::PlanMode { on: false, .. })));
+    // No mock answers `tiny` now: a plan check here would fail the turn's
+    // expectations, so passing proves the approved plan skipped it.
+    let built = reply(&mut server, "coder", "PLAN-BODY", "implemented")
+        .expect(1)
+        .create_async()
+        .await;
+    service
+        .run_turn(&chat, approved.prompt, vec![])
+        .await
+        .unwrap();
+    built.assert_async().await;
+    assert_eq!(
+        ledger(&store, &chat)[2..],
+        [
+            row("implement", "plan_check", "tiny"),
+            row("plan", "turn", "planner"),
+            row("implement", "turn", "coder"),
+        ]
+    );
+
+    // --- A relaunch comes back at the same stage, tagged the same way. ------
+    let relaunched = launch(
+        &server.url(),
+        store.clone(),
+        workspace.path(),
+        Arc::new(Events::default()),
+    );
+    let info = relaunched.resume_session(&chat).await.unwrap().info;
+    assert_eq!(info.model, "coder");
+    assert_eq!(info.lineup.as_ref().unwrap().stage, "implement");
+    let check = reply(&mut server, "tiny", "TASK-AGAIN", "DIRECT")
+        .create_async()
+        .await;
+    let again = reply(&mut server, "coder", "TASK-AGAIN", "ok")
+        .expect(1)
+        .create_async()
+        .await;
+    relaunched
+        .run_turn(&chat, "TASK-AGAIN tidy up".into(), vec![])
+        .await
+        .unwrap();
+    again.assert_async().await;
+    check.remove_async().await;
+    assert_eq!(
+        ledger(&store, &chat).last().unwrap(),
+        &row("implement", "turn", "coder")
+    );
+    // New chats start on the lineup the user last picked.
+    let fresh = relaunched.new_session().await.unwrap();
+    assert_eq!(fresh.model, "coder");
+    assert_eq!(fresh.lineup.unwrap().name, "frugal");
+
+    // --- Picking a single model leaves the lineup. --------------------------
+    let info = service.set_session_model(&chat, "solo").await.unwrap();
+    assert_eq!((info.model.as_str(), info.lineup), ("solo", None));
+    assert_eq!(harness_runtime::models::selected_lineup(), None);
+    let solo = reply(&mut server, "solo", "TASK-SOLO", "fine")
+        .expect(1)
+        .create_async()
+        .await;
+    service
+        .run_turn(&chat, "TASK-SOLO hello".into(), vec![])
+        .await
+        .unwrap();
+    solo.assert_async().await;
+    assert_eq!(
+        ledger(&store, &chat).last().unwrap(),
+        &row("", "turn", "solo")
+    );
+
+    // --- Turning a lineup off returns the chat to the model it came from. ---
+    let other = service.new_session().await.unwrap().session_id;
+    service
+        .set_session_lineup(&other, LineupChoice::Inline(frugal.clone()))
+        .await
+        .unwrap();
+    let info = service
+        .set_session_lineup(&other, LineupChoice::Off)
+        .await
+        .unwrap();
+    assert_eq!((info.model.as_str(), info.lineup), ("solo", None));
+
+    auto_run(&mut server, &home, store).await;
+}
+
+/// An auto lineup, start to finish, in a real git checkout: the plan is
+/// approved without asking, the implementing turn's changes are reviewed, and
+/// the findings are fixed, each stage on its own model and its own ledger
+/// line. Then the same run under a dollar cap it has already passed.
+async fn auto_run(
+    server: &mut mockito::Server,
+    home: &tempfile::TempDir,
+    store: Arc<HistoryStore>,
+) {
+    let repo = tempfile::tempdir().unwrap();
+    let root = repo.path().to_path_buf();
+    std::fs::write(root.join("a.rs"), "fn a() {}\n").unwrap();
+    if !(git(&root, &["init", "-q"])
+        && git(&root, &["add", "."])
+        && git(&root, &["commit", "-qm", "init"]))
+    {
+        eprintln!("skipping the auto run: git is not available");
+        return;
+    }
+    // Rates on record, so every call's cost is frozen and the cap can bite.
+    let rate = harness_core::pricing::ModelPricing {
+        input_cost_per_token: 0.000_001,
+        output_cost_per_token: 0.000_002,
+        cached_input_cost_per_token: None,
+    };
+    harness_local::rates::record(
+        ["planner", "coder", "finder", "tiny"]
+            .into_iter()
+            .map(|m| (m.to_string(), rate)),
+    );
+
+    let events = Arc::new(Events::default());
+    let service = launch(&server.url(), store.clone(), &root, events.clone());
+    let chat = service.new_session().await.unwrap().session_id;
+    let night = parse_inline(
+        "night",
+        "plan=planner,implement=coder,review=finder,smol=tiny,auto",
+    )
+    .unwrap();
+    service
+        .set_session_lineup(&chat, LineupChoice::Inline(night.clone()))
+        .await
+        .unwrap();
+    // An unsaved lineup is not remembered as the default for new chats.
+    assert_eq!(harness_runtime::models::selected_lineup(), None);
+    events.drain();
+
+    let _check = reply(server, "tiny", "AUTO-TASK", "PLAN")
+        .expect(1)
+        .create_async()
+        .await;
+    // The planner "writes" its plan, and the coder "edits" a file, as side
+    // effects of being called: what their tools would have done.
+    let plan_file = root.join(".oxen-harness/plans/auto.md");
+    let planner = server
+        .mock("POST", "/chat/completions")
+        .match_body(mockito::Matcher::AllOf(vec![
+            mockito::Matcher::Regex(r#""model":"planner""#.into()),
+            mockito::Matcher::Regex("AUTO-TASK".into()),
+        ]))
+        .with_status(200)
+        .with_header("content-type", "text/event-stream")
+        .with_body_from_request(move |_| {
+            std::fs::create_dir_all(plan_file.parent().unwrap()).unwrap();
+            std::fs::write(&plan_file, "## Approach\nAUTO-PLAN-BODY").unwrap();
+            sse("the plan is ready").into_bytes()
+        })
+        .expect(1)
+        .create_async()
+        .await;
+    let edited = root.join("a.rs");
+    let coder = server
+        .mock("POST", "/chat/completions")
+        .match_body(mockito::Matcher::AllOf(vec![
+            mockito::Matcher::Regex(r#""model":"coder""#.into()),
+            mockito::Matcher::Regex("AUTO-PLAN-BODY".into()),
+        ]))
+        .with_status(200)
+        .with_header("content-type", "text/event-stream")
+        .with_body_from_request(move |_| {
+            std::fs::write(&edited, "fn a() { broken() }\n").unwrap();
+            sse("implemented the plan").into_bytes()
+        })
+        // The implementing turn, then the fix turn on the same model.
+        .expect(2)
+        .create_async()
+        .await;
+    // Every reviewer (three finders, the verifier, the reporter) is the
+    // finder model; the last reply is parsed as the report.
+    let report = r#"{"findings":[{"title":"broken() is undefined","file":"a.rs","line":1,"priority":1,"verdict":"CONFIRMED","body":"No such function.","failure_scenario":"any build fails"}],"overall_correctness":"incorrect","overall_explanation":"One confirmed bug."}"#;
+    let reviewers = reply(server, "finder", "broken", report)
+        .expect(5)
+        .create_async()
+        .await;
+
+    service
+        .run_turn(&chat, "AUTO-TASK add the feature".into(), vec![])
+        .await
+        .unwrap();
+    planner.assert_async().await;
+    coder.assert_async().await;
+    reviewers.assert_async().await;
+
+    let seen = events.drain();
+    assert_eq!(
+        stages(&seen),
+        [
+            ("plan".to_string(), "planner".to_string()),
+            ("implement".to_string(), "coder".to_string()),
+            // Fix inherits the implementing model: a stage change, no swap.
+            ("fix".to_string(), "coder".to_string()),
+        ]
+    );
+    assert!(seen
+        .iter()
+        .any(|e| matches!(e, ProtocolEvent::PlanReady { path, text, .. }
+            if path == ".oxen-harness/plans/auto.md" && text.contains("AUTO-PLAN-BODY"))));
+    assert_eq!(
+        notices(&seen),
+        ["plan_check", "lineup_auto", "lineup_auto", "lineup_auto"]
+    );
+
+    // One report, cut by stage: every stage that ran is its own line, priced.
+    let slices = store
+        .usage_report(
+            &UsageFilter {
+                tree: Some(&chat),
+                ..Default::default()
+            },
+            UsageGroup::Stage,
+        )
+        .unwrap();
+    let report = harness_store::spend::price_report(&slices, true, |_| None);
+    let mut by_stage: Vec<(String, usize)> = report
+        .lines
+        .iter()
+        .map(|l| (l.key.clone(), l.spend.calls))
+        .collect();
+    by_stage.sort();
+    assert_eq!(
+        by_stage,
+        [
+            ("fix".to_string(), 1),
+            // The plan check, then the implementing turn.
+            ("implement".to_string(), 2),
+            ("plan".to_string(), 1),
+            // Three finders and the reporter.
+            ("review".to_string(), 4),
+            ("verify".to_string(), 1),
+        ]
+    );
+    assert!(report.total.price.is_complete(), "{:?}", report.total.price);
+    let total = report.total.price.usd().unwrap();
+    // Nine calls of 1,000 prompt and 100 completion tokens at $1/M and $2/M.
+    assert!((total - 9.0 * 0.0012).abs() < 1e-9, "{total}");
+    // A fix turn doesn't set off another review.
+    assert!(git(&root, &["checkout", "-q", "--", "a.rs"]));
+
+    // --- The same lineup under a cap the planning turn already exceeds. -----
+    let capped = service.new_session().await.unwrap().session_id;
+    let mut tight = night;
+    tight.name = "tight".into();
+    tight.max_usd = Some(0.000_001);
+    service
+        .set_session_lineup(&capped, LineupChoice::Inline(tight))
+        .await
+        .unwrap();
+    events.drain();
+    let _check = reply(server, "tiny", "CAPPED-TASK", "PLAN")
+        .create_async()
+        .await;
+    let plan_file = root.join(".oxen-harness/plans/capped.md");
+    let _planner = server
+        .mock("POST", "/chat/completions")
+        .match_body(mockito::Matcher::AllOf(vec![
+            mockito::Matcher::Regex(r#""model":"planner""#.into()),
+            mockito::Matcher::Regex("CAPPED-TASK".into()),
+        ]))
+        .with_status(200)
+        .with_header("content-type", "text/event-stream")
+        .with_body_from_request(move |_| {
+            std::fs::write(&plan_file, "## Approach\nCAPPED-PLAN-BODY").unwrap();
+            sse("the plan is ready").into_bytes()
+        })
+        .create_async()
+        .await;
+    let never = reply(server, "coder", "CAPPED-PLAN-BODY", "should not run")
+        .expect(0)
+        .create_async()
+        .await;
+    service
+        .run_turn(&capped, "CAPPED-TASK add another".into(), vec![])
+        .await
+        .unwrap();
+    never.assert_async().await;
+    let seen = events.drain();
+    assert!(
+        notices(&seen).contains(&"lineup_cap".to_string()),
+        "{seen:?}"
+    );
+    // The plan is still offered: the user can approve it by hand.
+    assert!(seen
+        .iter()
+        .any(|e| matches!(e, ProtocolEvent::PlanReady { .. })));
+    assert!(
+        service
+            .resume_session(&capped)
+            .await
+            .unwrap()
+            .info
+            .plan_mode
+    );
+    let _ = home;
+}

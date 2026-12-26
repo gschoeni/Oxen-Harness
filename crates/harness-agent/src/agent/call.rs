@@ -939,6 +939,143 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_stage_side_agent_calls_its_own_endpoint_and_is_ledgered_under_the_stage() {
+        let mut chat_server = mockito::Server::new_async().await;
+        let chat_calls = chat_server
+            .mock("POST", "/chat/completions")
+            .with_status(200)
+            .with_header("content-type", "text/event-stream")
+            .with_body(sse_prose("from the chat endpoint"))
+            .expect(0)
+            .create_async()
+            .await;
+        let mut review_server = mockito::Server::new_async().await;
+        let review_calls = review_server
+            .mock("POST", "/chat/completions")
+            .match_body(mockito::Matcher::AllOf(vec![
+                mockito::Matcher::Regex(r#""model":"reviewer""#.into()),
+                mockito::Matcher::Regex(r#""reasoning_effort":"medium""#.into()),
+            ]))
+            .with_status(200)
+            .with_header("content-type", "text/event-stream")
+            .with_body(sse_prose("looks wrong on line 3"))
+            .expect(1)
+            .create_async()
+            .await;
+        let review_url = review_server.url();
+        let store = Arc::new(HistoryStore::open_in_memory().unwrap());
+        let session = test_session(&store, "coder");
+        let agent = Agent::new(
+            OxenClient::new(chat_server.url(), "key", "coder"),
+            ToolRegistry::new(),
+            store.clone(),
+            session.clone(),
+            AgentConfig {
+                system_prompt: None,
+                model: "coder".into(),
+                usage_tags: crate::UsageTags {
+                    lineup: "frugal".into(),
+                    stage: "implement".into(),
+                },
+                endpoints: Some(crate::Endpoints::new(move |model| {
+                    (model == "reviewer").then(|| crate::ModelEndpoint {
+                        client: OxenClient::new(review_url.clone(), "key", "reviewer"),
+                        context_window: Some(50_000),
+                        max_output_tokens: None,
+                        accepts_images: Some(false),
+                    })
+                })),
+                ..AgentConfig::default()
+            },
+        )
+        .unwrap();
+
+        let mut reviewer = agent
+            .side_agent_for(&crate::StageModel {
+                stage: "review".into(),
+                model: "reviewer".into(),
+                effort: Some("medium".into()),
+                tier: None,
+            })
+            .unwrap();
+        assert_eq!(
+            reviewer.run_turn("review this", |_| {}).await.unwrap(),
+            "looks wrong on line 3"
+        );
+        review_calls.assert_async().await;
+        chat_calls.assert_async().await;
+
+        // The reviewer's spend lands on the chat, under the review stage.
+        let calls = store
+            .usage_calls(&harness_store::UsageFilter {
+                tree: Some(&session),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(calls.len(), 1, "{calls:?}");
+        assert_eq!(calls[0].model, "reviewer");
+        assert_eq!(
+            (calls[0].lineup.as_str(), calls[0].stage.as_str()),
+            ("frugal", "review")
+        );
+    }
+
+    #[tokio::test]
+    async fn entering_a_stage_changes_effort_tier_and_where_spend_is_ledgered() {
+        let mut server = mockito::Server::new_async().await;
+        let planned = server
+            .mock("POST", "/chat/completions")
+            .match_body(mockito::Matcher::AllOf(vec![
+                mockito::Matcher::Regex(r#""reasoning_effort":"high""#.into()),
+                mockito::Matcher::Regex(r#""service_tier":"ultrafast""#.into()),
+            ]))
+            .with_status(200)
+            .with_header("content-type", "text/event-stream")
+            .with_body(sse_prose("the plan"))
+            .expect(1)
+            .create_async()
+            .await;
+        let store = Arc::new(HistoryStore::open_in_memory().unwrap());
+        let session = test_session(&store, "planner");
+        let mut agent = Agent::new(
+            OxenClient::new(server.url(), "key", "planner"),
+            ToolRegistry::new(),
+            store.clone(),
+            session,
+            AgentConfig {
+                system_prompt: None,
+                model: "planner".into(),
+                ..AgentConfig::default()
+            },
+        )
+        .unwrap();
+        agent.enter_stage(
+            "frugal",
+            &crate::StageModel {
+                stage: "plan".into(),
+                model: "planner".into(),
+                effort: Some("high".into()),
+                tier: Some("ultrafast".into()),
+            },
+        );
+        agent.run_turn("plan it", |_| {}).await.unwrap();
+        planned.assert_async().await;
+        let calls = store
+            .usage_calls(&harness_store::UsageFilter::default())
+            .unwrap();
+        assert_eq!(
+            (calls[0].lineup.as_str(), calls[0].stage.as_str()),
+            ("frugal", "plan")
+        );
+        assert_eq!(calls[0].model, "planner@ultrafast");
+
+        // Leaving the lineup clears all three.
+        agent.leave_lineup(None);
+        assert_eq!(agent.usage_tags(), &crate::UsageTags::default());
+        assert_eq!(agent.service_tier(), None);
+    }
+
+    #[tokio::test]
     async fn a_call_with_no_known_rate_is_ledgered_unpriced_not_free() {
         let mut server = mockito::Server::new_async().await;
         let _reply = server

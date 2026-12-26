@@ -51,6 +51,7 @@ mod lane_profile;
 pub mod lane_tools;
 pub mod loopguard;
 pub mod map_tool;
+pub mod plan_mode;
 pub mod throughput;
 pub mod tree;
 
@@ -58,13 +59,14 @@ pub mod tree;
 mod test_support;
 
 pub use agent::advice::{memory_sensitive, MemoryAdvice, ReviewNote};
+pub use agent::PlanVerdict;
 pub use agent::{Agent, TurnStop};
 pub use ask_tool::{AskModelTool, ASK_MODEL_TOOL};
 pub use cache::PromptCacheMode;
 pub use checkpoint::TurnCheckpoints;
 pub use config::{
-    AgentConfig, LocalStopReason, ModelRoles, PriceBook, RetryPolicy, Role, RoleEfforts,
-    RoundBudget, SessionBudget, UsageTags,
+    AgentConfig, Endpoints, LocalStopReason, ModelEndpoint, ModelRoles, PriceBook, RetryPolicy,
+    Role, RoleEfforts, RoundBudget, SessionBudget, StageModel, UsageTags,
 };
 pub use error::AgentError;
 pub use event::AgentEvent;

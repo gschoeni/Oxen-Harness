@@ -18,6 +18,8 @@ mod compression;
 mod fork;
 mod learn;
 mod memory;
+mod plan_check;
+pub use plan_check::PlanVerdict;
 mod repair;
 mod results;
 mod tools;
@@ -38,7 +40,7 @@ use harness_tools::ToolRegistry;
 use tokio_util::sync::CancellationToken;
 
 use crate::budget;
-use crate::config::AgentConfig;
+use crate::config::{AgentConfig, ModelRoles, StageModel, UsageTags};
 use crate::error::AgentError;
 
 use self::compression::setup_compression;
@@ -678,6 +680,11 @@ impl Agent {
         &self.config.model
     }
 
+    /// The inference client currently in use.
+    pub fn client(&self) -> &OxenClient {
+        &self.client
+    }
+
     /// The API base URL of the client currently in use — tracks
     /// [`Self::set_client`] swaps, so hosts can show where requests actually go.
     pub fn base_url(&self) -> &str {
@@ -726,6 +733,38 @@ impl Agent {
     /// them, so switching back to a multimodal model restores its sight.
     pub fn set_accepts_images(&mut self, accepts: Option<bool>) {
         self.config.accepts_images = accepts;
+    }
+
+    /// Move the session onto a lineup stage: later calls think at the
+    /// stage's effort, run on its tier, and are ledgered under `lineup` and
+    /// the stage. The model itself is the host's to swap first
+    /// ([`Self::set_client`], [`Self::set_model`] and the limit setters),
+    /// since only the host knows where a model is served.
+    pub fn enter_stage(&mut self, lineup: &str, stage: &StageModel) {
+        self.config.reasoning_effort = stage.effort.clone();
+        self.set_service_tier(stage.tier.clone());
+        self.config.usage_tags = UsageTags {
+            lineup: lineup.to_owned(),
+            stage: stage.stage.clone(),
+        };
+    }
+
+    /// Leave any lineup: later calls are ledgered under no stage. Effort and
+    /// tier go back to `effort` and the model's default tier.
+    pub fn leave_lineup(&mut self, effort: Option<String>) {
+        self.config.reasoning_effort = effort;
+        self.set_service_tier(None);
+        self.config.usage_tags = UsageTags::default();
+    }
+
+    /// The lineup and stage this agent's calls are ledgered under.
+    pub fn usage_tags(&self) -> &UsageTags {
+        &self.config.usage_tags
+    }
+
+    /// Route the utility roles (subagent lanes, summaries) for later calls.
+    pub fn set_roles(&mut self, roles: ModelRoles) {
+        self.config.roles = roles;
     }
 
     /// The service tier calls to the session model run on, if any.
@@ -1109,9 +1148,14 @@ impl Agent {
             ChatMessage::system(system.to_string()),
             ChatMessage::user(user.to_string()),
         ];
+        // The chat's tier is priced for the chat's model; a side task on
+        // another model runs on that model's default tier.
+        let tier = (model == self.config.model)
+            .then(|| self.config.service_tier.clone())
+            .flatten();
         let mut request = ChatRequest::new(model, messages)
             .streaming(true)
-            .with_service_tier(self.config.service_tier.clone())
+            .with_service_tier(tier)
             .with_reasoning_effort(self.config.efforts.side.clone());
         if let Some(max_tokens) = max_tokens {
             request = request.max_tokens(max_tokens);
@@ -1119,8 +1163,10 @@ impl Agent {
         // A one-shot side task, not the cancellable turn loop: run it to completion.
         let _slot = self.tree_call_slot(&CancellationToken::new()).await?;
         let started = std::time::Instant::now();
-        let assembled = self
-            .client
+        let client = self
+            .config
+            .client_for(model, &self.config.model, &self.client);
+        let assembled = client
             .stream_chat(&request, &CancellationToken::new(), |_| {})
             .await?;
         self.note_dropped_effort(&assembled, &request.model, kind);
@@ -1160,14 +1206,27 @@ impl Agent {
     /// window. Its tool set is narrowed by `subagent_tools` (no recursion, no
     /// interactive tools).
     pub fn side_agent(&self) -> Result<Agent, AgentError> {
-        let config = self.config.for_subagent();
+        self.side_agent_with(self.config.for_subagent())
+    }
+
+    /// [`Self::side_agent`] for one stage of a lineup: the detached agent
+    /// runs on the stage's model (through that model's own endpoint), effort
+    /// and tier, and its spend is ledgered under the stage.
+    pub fn side_agent_for(&self, stage: &StageModel) -> Result<Agent, AgentError> {
+        self.side_agent_with(self.config.for_stage(stage))
+    }
+
+    fn side_agent_with(&self, config: AgentConfig) -> Result<Agent, AgentError> {
         let store = Arc::new(HistoryStore::open_in_memory()?);
         let session = store.create_session(&SessionMeta {
             model: config.model.clone(),
             ..Default::default()
         })?;
+        let client = self
+            .config
+            .client_for(&config.model, &self.config.model, &self.client);
         let mut side = Agent::new(
-            self.client.clone(),
+            client,
             subagent_tools(self.tools.clone()),
             store,
             session,

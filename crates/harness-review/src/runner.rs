@@ -6,9 +6,11 @@
 //!
 //! Isolation is the point. The verify step must judge the finders' candidates
 //! from the *code*, not from the finders' reasoning — sharing a context would
-//! anchor it. Every reviewer therefore runs on [`Agent::side_agent`]: the
-//! configured `smol` role (falling back to the session model), the same tools,
-//! and an in-memory transcript that vanishes when the step ends. Only the final
+//! anchor it. Every reviewer therefore runs on a detached side agent with the
+//! same tools and an in-memory transcript that vanishes when the step ends.
+//! In a chat with a lineup the finders run on its review model and the
+//! verifier on its verify model ([`ReviewModels`]); otherwise every step runs
+//! on the configured `smol` role, falling back to the session model. Only the final
 //! report survives, and the host injects it into the real session (via
 //! [`Agent::inject_exchange`]) so a follow-up "fix 1 and 3" has the findings in
 //! context.
@@ -16,10 +18,10 @@
 use std::path::{Path, PathBuf};
 
 use harness_agent::fleet::{self, FleetEvent, SubagentTask};
-use harness_agent::{Agent, AgentEvent};
+use harness_agent::{Agent, AgentError, AgentEvent, StageModel};
 use tokio_util::sync::CancellationToken;
 
-use crate::config::{ReviewConfig, StepAgent};
+use crate::config::{ReviewConfig, ReviewStep, StepAgent};
 use crate::findings::ReviewReport;
 use crate::target::{resolve_target, ReviewInput, ReviewTarget};
 use crate::ReviewError;
@@ -55,12 +57,32 @@ pub enum ReviewEvent {
     },
 }
 
+/// The models a lineup puts on a review: one to find problems, one to check
+/// that each finding is real.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReviewModels {
+    pub review: StageModel,
+    pub verify: StageModel,
+}
+
+impl ReviewModels {
+    /// The stage that runs `step`.
+    pub fn for_step(&self, step: &ReviewStep) -> &StageModel {
+        if step.verifies() {
+            &self.verify
+        } else {
+            &self.review
+        }
+    }
+}
+
 /// Drives a [`ReviewConfig`] against a workspace.
 pub struct ReviewRunner {
     config: ReviewConfig,
     target: ReviewTarget,
     workspace_root: PathBuf,
     cancel: CancellationToken,
+    models: Option<ReviewModels>,
 }
 
 impl ReviewRunner {
@@ -70,6 +92,22 @@ impl ReviewRunner {
             target,
             workspace_root: workspace_root.to_path_buf(),
             cancel: CancellationToken::new(),
+            models: None,
+        }
+    }
+
+    /// Run the steps on a lineup's review and verify models instead of the
+    /// `smol` role.
+    pub fn with_models(mut self, models: ReviewModels) -> Self {
+        self.models = Some(models);
+        self
+    }
+
+    /// A fresh, isolated reviewer for `step`.
+    fn reviewer(&self, agent: &Agent, step: &ReviewStep) -> Result<Agent, AgentError> {
+        match &self.models {
+            Some(models) => agent.side_agent_for(models.for_step(step)),
+            None => agent.side_agent(),
         }
     }
 
@@ -113,13 +151,21 @@ impl ReviewRunner {
             });
 
             let (text, step_tokens) = if agents.len() == 1 {
-                self.run_single(agent, &agents[0].prompt, &input, &previous, index, |e| {
+                self.run_single(
+                    agent,
+                    step,
+                    &agents[0].prompt,
+                    &input,
+                    &previous,
+                    index,
+                    |e| on_event(e),
+                )
+                .await?
+            } else {
+                self.run_fan_out(agent, step, &agents, &input, &previous, index, |e| {
                     on_event(e)
                 })
                 .await?
-            } else {
-                self.run_fan_out(agent, &agents, &input, &previous, index, |e| on_event(e))
-                    .await?
             };
             previous = text;
             tokens_used += step_tokens;
@@ -151,9 +197,11 @@ impl ReviewRunner {
 
     /// One reviewer on one side agent, streaming its events unwrapped.
     /// Returns the reply and the reviewer's token cost.
+    #[allow(clippy::too_many_arguments)]
     async fn run_single<F>(
         &self,
         agent: &Agent,
+        step: &ReviewStep,
         template: &str,
         input: &ReviewInput,
         previous: &str,
@@ -170,7 +218,7 @@ impl ReviewRunner {
             self.config.max_findings,
             step_index,
         );
-        let mut side = agent.side_agent()?;
+        let mut side = self.reviewer(agent, step)?;
         side.set_cancel_token(self.cancel.clone());
         let text = side
             .run_turn(prompt, |e| on_event(&ReviewEvent::Agent(e.clone())))
@@ -183,9 +231,11 @@ impl ReviewRunner {
     /// reported inline (the verifier reads what survived); every lane failing
     /// fails the step with the first error. Returns the combined reply and the
     /// lanes' summed token cost.
+    #[allow(clippy::too_many_arguments)]
     async fn run_fan_out<F>(
         &self,
         agent: &Agent,
+        step: &ReviewStep,
         agents: &[StepAgent],
         input: &ReviewInput,
         previous: &str,
@@ -212,7 +262,7 @@ impl ReviewRunner {
             .collect();
 
         let outcomes = fleet::run_fleet(
-            |_, _| agent.side_agent(),
+            |_, _| self.reviewer(agent, step),
             tasks,
             fleet::FleetLimits::with_concurrency(self.config.max_parallel),
             self.cancel.clone(),

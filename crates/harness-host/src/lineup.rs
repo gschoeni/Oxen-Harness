@@ -1,0 +1,665 @@
+//! Lineups on the host: putting a chat on a named set of stage models and
+//! moving it from stage to stage.
+//!
+//! The file format and the rule for which model a stage runs on belong to
+//! [`harness_runtime::lineups`]. This module does what only a host can: swap
+//! the chat's client and model, keep its session row and fleet spawner in
+//! step, and tell clients what changed.
+//!
+//! A chat's lineup lives in its `session_state`, so a chat that is rebuilt
+//! (its agent evicted while idle, the app restarted) comes back at the stage
+//! it left. The session row always names the model the chat is on *now*,
+//! which is what lets every existing path (cold resume, dormant local
+//! models, the unreachable-model notice) keep working unchanged.
+
+use std::path::Path;
+
+use harness_agent::{Agent, ModelRoles, PlanVerdict, StageModel};
+use harness_protocol::{LineupInfo, LineupSeat, ProtocolEvent, SessionInfo};
+use harness_runtime::lineups::{ChatLineup, Entry, Files, Lineup, Scope, Stage};
+use harness_store::{LINEUP_STATE, MODE_CLOUD, MODE_LOCAL, PLAN_MODE_STATE};
+
+use crate::service::{installed_local_id, lock_between_turns, SessionService};
+
+/// What to put a chat on.
+#[derive(Debug, Clone)]
+pub enum LineupChoice {
+    /// A saved lineup, by name.
+    Saved(String),
+    /// A lineup that isn't saved anywhere (`--lineup plan=…`).
+    Inline(Lineup),
+    /// No lineup: back to the single model the chat had before.
+    Off,
+}
+
+/// What a lineup wants to happen once a turn has finished.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum AfterTurn {
+    /// Nothing: wait for the user.
+    Wait,
+    /// Run this prompt as the next turn (an auto-approved plan).
+    Turn(String),
+    /// Review what the turn changed.
+    Review,
+}
+
+/// The stage as an agent runs it.
+fn stage_model(chat: &ChatLineup, stage: Stage) -> StageModel {
+    let seat = chat.seat(stage);
+    StageModel {
+        stage: stage.name().to_string(),
+        model: seat.model,
+        effort: seat.effort,
+        tier: seat.tier,
+    }
+}
+
+/// A chat's lineup as clients show it.
+pub(crate) fn lineup_info(chat: &ChatLineup) -> LineupInfo {
+    LineupInfo {
+        name: chat.lineup.name.clone(),
+        stage: chat.stage.name().to_string(),
+        auto: chat.lineup.auto,
+        seats: Stage::ALL
+            .into_iter()
+            .map(|stage| {
+                let seat = chat.seat(stage);
+                LineupSeat {
+                    stage: stage.name().to_string(),
+                    model: seat.model,
+                    effort: seat.effort,
+                    tier: seat.tier,
+                    own: chat
+                        .lineup
+                        .spec(stage)
+                        .is_some_and(|spec| spec.model.is_some()),
+                }
+            })
+            .collect(),
+    }
+}
+
+impl SessionService {
+    /// The lineup files for `session`'s workspace.
+    pub fn lineup_files(&self, session: &str) -> Files {
+        Files::for_workspace(Some(&self.session_workspace(session)))
+    }
+
+    /// Every lineup `session` can pick: the user's, then its project's.
+    pub fn lineups(&self, session: &str) -> Vec<Entry> {
+        self.lineup_files(session).list()
+    }
+
+    /// Save a lineup and return the refreshed list.
+    pub fn save_lineup(
+        &self,
+        session: &str,
+        scope: Scope,
+        lineup: &Lineup,
+    ) -> Result<Vec<Entry>, String> {
+        let files = self.lineup_files(session);
+        files.save(scope, lineup).map_err(|e| e.to_string())?;
+        Ok(files.list())
+    }
+
+    /// Delete a lineup and return the refreshed list. Chats already running
+    /// it keep their own copy.
+    pub fn delete_lineup(
+        &self,
+        session: &str,
+        scope: Scope,
+        name: &str,
+    ) -> Result<Vec<Entry>, String> {
+        let files = self.lineup_files(session);
+        files.remove(scope, name).map_err(|e| e.to_string())?;
+        Ok(files.list())
+    }
+
+    /// The lineup `session` runs, if any.
+    pub fn chat_lineup(&self, session: &str) -> Result<Option<ChatLineup>, String> {
+        self.store()?
+            .session_state(session, LINEUP_STATE)
+            .map_err(|e| format!("reading the lineup of session {session}: {e}"))
+    }
+
+    fn save_chat_lineup(&self, session: &str, chat: &ChatLineup) -> Result<(), String> {
+        self.store()?
+            .save_session_state(session, LINEUP_STATE, chat)
+            .map_err(|e| format!("recording the lineup of session {session}: {e}"))
+    }
+
+    /// Whether `session` is held in plan mode, as recorded: the truth for a
+    /// chat whose agent isn't in memory.
+    pub(crate) fn recorded_plan_mode(&self, session: &str) -> bool {
+        self.store()
+            .ok()
+            .and_then(|store| {
+                store
+                    .session_state::<bool>(session, PLAN_MODE_STATE)
+                    .ok()
+                    .flatten()
+            })
+            .unwrap_or(false)
+    }
+
+    fn record_plan_mode(&self, session: &str, on: bool) -> Result<(), String> {
+        let store = self.store()?;
+        if on {
+            store.save_session_state(session, PLAN_MODE_STATE, &true)
+        } else {
+            store.clear_session_state(session, PLAN_MODE_STATE)
+        }
+        .map_err(|e| format!("recording plan mode for session {session}: {e}"))?;
+        self.sink.emit(ProtocolEvent::PlanMode {
+            session: session.to_string(),
+            on,
+        });
+        Ok(())
+    }
+
+    /// The utility roles for a chat on `lineup`: its own where it names
+    /// them, `limits.json`'s otherwise.
+    fn roles_for(&self, lineup: Option<&Lineup>) -> ModelRoles {
+        let limits = harness_runtime::limits::load();
+        let utility = lineup.map(|l| l.utility.clone()).unwrap_or_default();
+        ModelRoles {
+            smol: utility.smol.or(limits.smol_model),
+            summary: utility.summary.or(limits.summary_model),
+            study: limits.study_model,
+        }
+    }
+
+    /// Put `session` on a lineup, or take it off one. The chat keeps its
+    /// conversation; a lineup starts at the implement stage (the plan stage
+    /// when the chat is in plan mode). As the user's latest pick, a saved
+    /// lineup is also what new chats start on.
+    pub async fn set_session_lineup(
+        &self,
+        session: &str,
+        choice: LineupChoice,
+    ) -> Result<SessionInfo, String> {
+        let arc = self.agent_or_build(session).await?;
+        let mut agent = lock_between_turns(&arc)?;
+        let current = self.chat_lineup(session)?;
+        let (lineup, saved) = match choice {
+            LineupChoice::Off => {
+                self.leave_lineup(&mut agent, current).await?;
+                self.remember_lineup(session, None);
+                return Ok(self.info_for(&agent));
+            }
+            LineupChoice::Saved(name) => {
+                let lineup = self
+                    .lineup_files(session)
+                    .find(&name)
+                    .ok_or_else(|| format!("there is no lineup called `{}`", name.trim()))?;
+                (lineup, true)
+            }
+            LineupChoice::Inline(lineup) => {
+                lineup.check().map_err(|e| e.to_string())?;
+                (lineup, false)
+            }
+        };
+        // Switching lineups keeps the model the chat had before any lineup.
+        let base_model = current
+            .map(|chat| chat.base_model)
+            .unwrap_or_else(|| agent.model().to_string());
+        let mut chat = ChatLineup::new(lineup, base_model);
+        let stage = if agent.plan_mode() {
+            Stage::Plan
+        } else {
+            Stage::Implement
+        };
+        self.enter_stage(&mut agent, &mut chat, stage, "lineup chosen")
+            .await?;
+        if saved {
+            self.remember_lineup(session, Some(&chat.lineup.name));
+        }
+        Ok(self.info_for(&agent))
+    }
+
+    /// Take a chat off its lineup: back onto the model it had before, with
+    /// no stage on its spend.
+    async fn leave_lineup(
+        &self,
+        agent: &mut Agent,
+        chat: Option<ChatLineup>,
+    ) -> Result<(), String> {
+        let Some(chat) = chat else {
+            return Ok(());
+        };
+        if agent.model() != chat.base_model {
+            self.seat_agent(agent, &chat.base_model).await?;
+        }
+        self.forget_lineup(agent)
+    }
+
+    /// Drop the chat's lineup without moving its model: the caller is about
+    /// to put the chat on a model of the user's choosing.
+    pub(crate) fn forget_lineup(&self, agent: &mut Agent) -> Result<(), String> {
+        let session = agent.session_id().to_string();
+        if self.chat_lineup(&session)?.is_none() {
+            return Ok(());
+        }
+        self.store()?
+            .clear_session_state(&session, LINEUP_STATE)
+            .map_err(|e| format!("clearing the lineup of session {session}: {e}"))?;
+        agent.leave_lineup(None);
+        agent.set_roles(self.roles_for(None));
+        if let Some(spawner) = self.fleet_spawner_for(&session) {
+            spawner.follow(agent);
+        }
+        self.remember_lineup(&session, None);
+        Ok(())
+    }
+
+    /// Remember the user's latest pick for new chats. A failed write keeps
+    /// the pick for this chat and says so, as a model pick does.
+    fn remember_lineup(&self, session: &str, name: Option<&str>) {
+        if let Err(e) = harness_runtime::models::set_selected_lineup(name) {
+            self.sink.emit(ProtocolEvent::Notice {
+                session: session.to_string(),
+                kind: "default_lineup_unsaved".into(),
+                text: format!("Saving your lineup choice for new chats failed: {e}"),
+            });
+        }
+    }
+
+    /// Move a chat to `stage` by hand.
+    pub async fn set_session_stage(
+        &self,
+        session: &str,
+        stage: &str,
+    ) -> Result<SessionInfo, String> {
+        let stage = Stage::parse(stage).ok_or_else(|| {
+            format!("`{stage}` isn't a stage; stages are plan, implement, review, verify, fix")
+        })?;
+        let arc = self.agent_or_build(session).await?;
+        let mut agent = lock_between_turns(&arc)?;
+        let mut chat = self
+            .chat_lineup(session)?
+            .ok_or_else(|| "this chat has no lineup; pick one first".to_string())?;
+        chat.fix_next = stage == Stage::Fix;
+        self.enter_stage(&mut agent, &mut chat, stage, "stage chosen")
+            .await?;
+        Ok(self.info_for(&agent))
+    }
+
+    /// Turn plan mode on or off for a chat. On, the tree is read-only and
+    /// the chat's lineup (if it has one) moves to its plan stage; off, it
+    /// returns to implement without approving anything.
+    pub async fn set_plan_mode(&self, session: &str, on: bool) -> Result<SessionInfo, String> {
+        let arc = self.agent_or_build(session).await?;
+        let mut agent = lock_between_turns(&arc)?;
+        if on {
+            agent.enter_plan_mode()
+        } else {
+            agent.leave_plan_mode()
+        }
+        .map_err(|e| e.to_string())?;
+        self.record_plan_mode(session, on)?;
+        if let Some(mut chat) = self.chat_lineup(session)? {
+            let (stage, reason) = if on {
+                (Stage::Plan, "plan mode on")
+            } else {
+                (Stage::Implement, "plan mode off")
+            };
+            self.enter_stage(&mut agent, &mut chat, stage, reason)
+                .await?;
+        }
+        Ok(self.info_for(&agent))
+    }
+
+    /// Approve a chat's plan (the newest on disk, or the one at `path`):
+    /// unlock the tree, move the chat's lineup to implement, and return the
+    /// prompt that runs the plan. The caller sends it as the next turn.
+    pub async fn approve_plan(
+        &self,
+        session: &str,
+        path: Option<&str>,
+    ) -> Result<harness_agent::plan_mode::ApprovedPlan, String> {
+        let arc = self.agent_or_build(session).await?;
+        let mut agent = lock_between_turns(&arc)?;
+        self.approve_plan_on(&mut agent, path).await
+    }
+
+    async fn approve_plan_on(
+        &self,
+        agent: &mut Agent,
+        path: Option<&str>,
+    ) -> Result<harness_agent::plan_mode::ApprovedPlan, String> {
+        let session = agent.session_id().to_string();
+        let root = self.session_workspace(&session);
+        let approved = agent.approve_plan(&root, path).map_err(|e| e.to_string())?;
+        self.record_plan_mode(&session, false)?;
+        if let Some(mut chat) = self.chat_lineup(&session)? {
+            chat.plan_approved = true;
+            self.enter_stage(agent, &mut chat, Stage::Implement, "plan approved")
+                .await?;
+        }
+        Ok(approved)
+    }
+
+    /// Move a chat's agent onto `model`, cloud or local, recording the move
+    /// on its session row (see `SessionService::move_agent`).
+    async fn seat_agent(&self, agent: &mut Agent, model: &str) -> Result<(), String> {
+        match installed_local_id(model) {
+            Ok(_) => {
+                let (client, id, context) = self.local_client(model).await?;
+                self.move_agent(agent, client, &id, MODE_LOCAL, context)
+            }
+            // A local model that isn't downloaded must say so, not be sent
+            // to the hub under a name it has never heard of.
+            Err(e) if harness_local::catalog::find(model).is_some() => Err(e),
+            Err(_) => {
+                let client = (self.client_factory)(model)?;
+                let context = harness_local::limits::context_window(model);
+                self.move_agent(agent, client, model, MODE_CLOUD, context)
+            }
+        }
+    }
+
+    /// Put `agent` on `stage` of `chat`'s lineup: the stage's model (a swap
+    /// only when it differs), its effort and tier, the lineup's utility
+    /// roles, and the stage on every later usage row. Records the stage and
+    /// tells clients when anything changed.
+    pub(crate) async fn enter_stage(
+        &self,
+        agent: &mut Agent,
+        chat: &mut ChatLineup,
+        stage: Stage,
+        reason: &str,
+    ) -> Result<(), String> {
+        let session = agent.session_id().to_string();
+        chat.refresh(&self.lineup_files(&session));
+        let target = stage_model(chat, stage);
+        let moved = agent.model() != target.model;
+        if moved {
+            self.seat_agent(agent, &target.model).await?;
+        }
+        agent.enter_stage(&chat.lineup.name, &target);
+        agent.set_roles(self.roles_for(Some(&chat.lineup)));
+        if let Some(spawner) = self.fleet_spawner_for(&session) {
+            spawner.follow(agent);
+        }
+        let changed = chat.stage != stage;
+        chat.stage = stage;
+        self.save_chat_lineup(&session, chat)?;
+        if moved || changed || reason == "lineup chosen" {
+            self.sink.emit(ProtocolEvent::StageChanged {
+                session,
+                lineup: chat.lineup.name.clone(),
+                stage: stage.name().to_string(),
+                model: agent.model().to_string(),
+                reason: reason.to_string(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Bring a rebuilt agent back to what its chat recorded: the plan-mode
+    /// latch, and its lineup's stage on its spend. The model is already
+    /// right, since the session row names it.
+    pub(crate) fn restore_lineup(&self, session: &str, agent: &mut Agent) -> Result<(), String> {
+        if self.recorded_plan_mode(session) && !agent.plan_mode() {
+            if let Some(gate) = agent.permission_gate() {
+                gate.set_plan_mode(true);
+            }
+        }
+        let Some(chat) = self.chat_lineup(session)? else {
+            return Ok(());
+        };
+        let tags = agent.usage_tags();
+        if tags.lineup == chat.lineup.name && tags.stage == chat.stage.name() {
+            return Ok(());
+        }
+        agent.enter_stage(&chat.lineup.name, &stage_model(&chat, chat.stage));
+        agent.set_roles(self.roles_for(Some(&chat.lineup)));
+        if let Some(spawner) = self.fleet_spawner_for(session) {
+            spawner.follow(agent);
+        }
+        Ok(())
+    }
+
+    /// Start a new chat on the lineup the user last picked, if they last
+    /// picked one and it still exists. A lineup that fails to apply leaves
+    /// the chat on its single model and says why.
+    pub(crate) async fn adopt_default_lineup(&self, agent: &mut Agent) {
+        let Some(name) = harness_runtime::models::selected_lineup() else {
+            return;
+        };
+        let session = agent.session_id().to_string();
+        let Some(lineup) = self.lineup_files(&session).find(&name) else {
+            return;
+        };
+        let mut chat = ChatLineup::new(lineup, agent.model().to_string());
+        if let Err(e) = self
+            .enter_stage(agent, &mut chat, Stage::Implement, "lineup chosen")
+            .await
+        {
+            self.sink.emit(ProtocolEvent::Notice {
+                session,
+                kind: "lineup_unavailable".into(),
+                text: format!("Couldn't start this chat on the {name} lineup: {e}"),
+            });
+        }
+    }
+
+    /// Settle the stage for the turn about to run. `prompt` is the user's
+    /// new message, when the turn has one: it is what the plan check reads.
+    pub(crate) async fn stage_for_turn(
+        &self,
+        agent: &mut Agent,
+        prompt: Option<&str>,
+    ) -> Result<(), String> {
+        let session = agent.session_id().to_string();
+        let Some(mut chat) = self.chat_lineup(&session)? else {
+            return Ok(());
+        };
+        let turn = chat.next_turn(agent.plan_mode());
+        let mut stage = turn.stage;
+        let mut reason = match stage {
+            Stage::Fix => "fixing review findings",
+            Stage::Plan => "plan mode on",
+            _ => "back to implementing",
+        };
+        if let (true, Some(prompt)) = (turn.check_for_plan, prompt) {
+            // The check runs on the lineup's utility model.
+            agent.set_roles(self.roles_for(Some(&chat.lineup)));
+            if agent.plan_check(prompt).await == PlanVerdict::Plan {
+                agent.enter_plan_mode().map_err(|e| e.to_string())?;
+                self.record_plan_mode(&session, true)?;
+                stage = Stage::Plan;
+                reason = "this looks worth planning first";
+                self.sink.emit(ProtocolEvent::Notice {
+                    session: session.clone(),
+                    kind: "plan_check".into(),
+                    text: format!(
+                        "Planning first with {}. Turn plan mode off to skip the plan.",
+                        chat.seat(Stage::Plan).model
+                    ),
+                });
+            }
+        }
+        self.enter_stage(agent, &mut chat, stage, reason).await
+    }
+
+    /// The review and verify models for a chat's lineup, when it has one.
+    /// Loads a local review model's server first, since the reviewers reach
+    /// it through the endpoint directory, which starts nothing.
+    pub(crate) async fn review_models(
+        &self,
+        session: &str,
+    ) -> Result<Option<harness_review::ReviewModels>, String> {
+        let Some(chat) = self.chat_lineup(session)? else {
+            return Ok(None);
+        };
+        let models = harness_review::ReviewModels {
+            review: stage_model(&chat, Stage::Review),
+            verify: stage_model(&chat, Stage::Verify),
+        };
+        let mut local: Vec<&str> = Vec::new();
+        for model in [models.review.model.as_str(), models.verify.model.as_str()] {
+            if installed_local_id(model).is_ok() && !local.contains(&model) {
+                local.push(model);
+            }
+        }
+        match local.as_slice() {
+            [] => {}
+            [model] => {
+                self.ensure_local_server(model).await?;
+            }
+            _ => {
+                return Err(format!(
+                    "the {} lineup reviews on {} and verifies on {}, and only one local model \
+                     can be loaded at a time; put one of the two stages on a cloud model",
+                    chat.lineup.name, models.review.model, models.verify.model
+                ))
+            }
+        }
+        Ok(Some(models))
+    }
+
+    /// A review of `session` came back with `findings`: its lineup moves to
+    /// the fix stage for the next turn.
+    pub(crate) async fn after_review(
+        &self,
+        agent: &mut Agent,
+        findings: usize,
+    ) -> Result<(), String> {
+        let session = agent.session_id().to_string();
+        let Some(mut chat) = self.chat_lineup(&session)? else {
+            return Ok(());
+        };
+        if findings == 0 {
+            return Ok(());
+        }
+        // `enter_stage` records the stage; only the one-turn flag is set
+        // here, so the move is still announced as a change.
+        chat.fix_next = true;
+        self.enter_stage(agent, &mut chat, Stage::Fix, "review found problems")
+            .await
+    }
+
+    /// What a chat has spent so far, in dollars, as far as it can be priced.
+    fn spent_usd(&self, session: &str) -> f64 {
+        let Ok(store) = self.store() else {
+            return 0.0;
+        };
+        let rows = store.usage_for_tree_by_model(session).unwrap_or_default();
+        harness_store::spend::price_rows(&rows, true, harness_local::rates::lookup)
+            .price
+            .usd()
+            .unwrap_or(0.0)
+    }
+
+    /// Whether an auto run has reached its lineup's dollar cap. Says so in
+    /// the chat the first time, so a stopped run explains itself.
+    fn over_cap(&self, session: &str, chat: &ChatLineup, next: &str) -> bool {
+        let Some(cap) = chat.lineup.max_usd else {
+            return false;
+        };
+        let spent = self.spent_usd(session);
+        if spent < cap {
+            return false;
+        }
+        self.sink.emit(ProtocolEvent::Notice {
+            session: session.to_string(),
+            kind: "lineup_cap".into(),
+            text: format!(
+                "Stopped before {next}: this chat has spent ${spent:.2}, and the {} lineup's \
+                 cap is ${cap:.2}. Raise max_usd or continue by hand.",
+                chat.lineup.name
+            ),
+        });
+        true
+    }
+
+    /// Decide what follows a turn that just succeeded.
+    ///
+    /// A plan-mode turn that left a plan on disk announces it (`plan.ready`)
+    /// so a client can offer to approve it; an auto lineup approves it and
+    /// runs it. An auto lineup's implementing turn that changed the tree is
+    /// followed by a review, once per user message (`reviewed`).
+    pub(crate) async fn after_turn(
+        &self,
+        session: &str,
+        started: std::time::SystemTime,
+        changed_tree: bool,
+        reviewed: bool,
+    ) -> AfterTurn {
+        let Some(arc) = self.agent_for(session).await else {
+            return AfterTurn::Wait;
+        };
+        let Ok(mut agent) = arc.try_lock() else {
+            return AfterTurn::Wait;
+        };
+        let chat = self.chat_lineup(session).ok().flatten();
+        let auto = chat.as_ref().is_some_and(|chat| chat.lineup.auto);
+        if agent.plan_mode() {
+            let root = self.session_workspace(session);
+            let Some((path, text)) = fresh_plan(&root, started) else {
+                return AfterTurn::Wait;
+            };
+            self.sink.emit(ProtocolEvent::PlanReady {
+                session: session.to_string(),
+                path: path.clone(),
+                text,
+            });
+            let Some(chat) = chat.filter(|_| auto) else {
+                return AfterTurn::Wait;
+            };
+            if self.over_cap(session, &chat, "running the plan") {
+                return AfterTurn::Wait;
+            }
+            return match self.approve_plan_on(&mut agent, Some(&path)).await {
+                Ok(approved) => AfterTurn::Turn(approved.prompt),
+                Err(e) => {
+                    self.sink.emit(ProtocolEvent::Notice {
+                        session: session.to_string(),
+                        kind: "plan_not_approved".into(),
+                        text: format!("Couldn't start the plan automatically: {e}"),
+                    });
+                    AfterTurn::Wait
+                }
+            };
+        }
+        match chat {
+            Some(chat)
+                if auto
+                    && !reviewed
+                    && changed_tree
+                    && chat.stage == Stage::Implement
+                    && !self.over_cap(session, &chat, "the review") =>
+            {
+                AfterTurn::Review
+            }
+            _ => AfterTurn::Wait,
+        }
+    }
+
+    /// Whether an auto run may spend on its fix turn.
+    pub(crate) fn may_fix(&self, session: &str) -> bool {
+        match self.chat_lineup(session) {
+            Ok(Some(chat)) => !self.over_cap(session, &chat, "fixing the findings"),
+            _ => true,
+        }
+    }
+}
+
+/// The newest plan in `root`, if it was written since `since`: its
+/// workspace-relative path and its text.
+fn fresh_plan(root: &Path, since: std::time::SystemTime) -> Option<(String, String)> {
+    let path = harness_agent::plan_mode::resolve_plan(root, None)?;
+    let modified = std::fs::metadata(&path).and_then(|m| m.modified()).ok()?;
+    if modified < since {
+        return None;
+    }
+    let text = harness_agent::plan_mode::read_plan(&path).ok()?;
+    Some((harness_agent::plan_mode::display_plan(root, &path), text))
+}
+
+/// The prompt an auto lineup's fix turn runs after a review found problems.
+pub(crate) const AUTO_FIX_PROMPT: &str = "Fix every finding in the review above that is marked \
+    CONFIRMED. For a finding marked PLAUSIBLE, check it against the code first and fix it only if \
+    it is real. When you are done, say which findings you fixed, which you left and why, and how \
+    you checked each fix.";

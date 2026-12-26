@@ -85,7 +85,7 @@ pub(crate) const STREAM_BATCH_MAX_AGE: std::time::Duration = std::time::Duration
 /// Builds a client for a model id. Defaults to the shared runtime resolution
 /// (saved connection settings / env / CLI login); tests and special hosts
 /// inject their own.
-pub type ClientFactory = Box<dyn Fn(&str) -> Result<OxenClient, String> + Send + Sync>;
+pub type ClientFactory = Arc<dyn Fn(&str) -> Result<OxenClient, String> + Send + Sync>;
 
 /// Builds a per-session host surface (a preview sink or lens).
 pub type SurfaceFactory<T> = Box<dyn Fn(&str) -> Arc<T> + Send + Sync>;
@@ -324,7 +324,7 @@ fn recorded_local(meta: &SessionMeta) -> Result<bool, String> {
 /// Lock a chat's agent for a settings change. A turn holds the agent for its
 /// whole run, so this refuses rather than hang the caller until the reply
 /// finishes.
-fn lock_between_turns(
+pub(crate) fn lock_between_turns(
     arc: &Arc<Mutex<Agent>>,
 ) -> Result<tokio::sync::MutexGuard<'_, Agent>, String> {
     arc.try_lock()
@@ -389,7 +389,7 @@ impl SessionServiceBuilder {
         mut self,
         factory: impl Fn(&str) -> Result<OxenClient, String> + Send + Sync + 'static,
     ) -> Self {
-        self.client_factory = Some(Box::new(factory));
+        self.client_factory = Some(Arc::new(factory));
         self
     }
 
@@ -413,7 +413,7 @@ impl SessionServiceBuilder {
             ),
             active_project: Mutex::new(self.active_project.unwrap_or_default()),
             client_factory: self.client_factory.unwrap_or_else(|| {
-                Box::new(|model| {
+                Arc::new(|model| {
                     harness_runtime::connection::build_client(model).map_err(|e| e.to_string())
                 })
             }),
@@ -424,7 +424,7 @@ impl SessionServiceBuilder {
             // included — but a local model is only a *name* here: no server
             // starts until a chat on it is sent to (`ready_agent`), so
             // launching never commits a model's worth of memory.
-            local_server: Mutex::new(None),
+            local_server: Arc::new(Mutex::new(None)),
             local_model: Mutex::new(remembered_local_model()),
             pending_questions: PendingQuestions::default(),
             pending_approvals: PendingApprovals::default(),
@@ -476,7 +476,7 @@ pub struct SessionService {
     pub current: Mutex<Option<String>>,
     /// The one local `llama-server`, kept alive while new chats start on its
     /// model or a chat held in memory is on it.
-    pub local_server: Mutex<Option<LocalServer>>,
+    pub local_server: Arc<Mutex<Option<LocalServer>>>,
     /// The local model new sessions start on, instead of the cloud one.
     pub local_model: Mutex<Option<String>>,
     /// The cloud model new sessions start on when no local model is active.
@@ -534,7 +534,7 @@ pub struct SessionService {
 /// catalog id (`gemma-4-26b-a4b-q3` → `gemma-4-26b-a4b-it-gguf-q3-k-m`), the
 /// same offline-first resolution the CLI's `--local` uses; a model that
 /// isn't on disk says so instead of failing deeper in.
-fn installed_local_id(id: &str) -> Result<String, String> {
+pub(crate) fn installed_local_id(id: &str) -> Result<String, String> {
     let store = ModelStore::open().map_err(|e| e.to_string())?;
     match harness_local::resolve_runnable(&store, id) {
         Ok(harness_local::Runnable::Installed { model, .. }) => Ok(model.id),
@@ -635,7 +635,10 @@ impl SessionService {
     /// A client for local model `id` without loading it: the running server
     /// when it serves `id`, else a dormant client [`Self::ready_agent`] wakes
     /// on the chat's first send, reporting the window it will be started with.
-    async fn local_client(&self, id: &str) -> Result<(OxenClient, String, Option<usize>), String> {
+    pub(crate) async fn local_client(
+        &self,
+        id: &str,
+    ) -> Result<(OxenClient, String, Option<usize>), String> {
         let id = installed_local_id(id)?;
         if llama_server_path().is_none() {
             return Err(format!(
@@ -923,6 +926,8 @@ impl SessionService {
         }
         let arc = self.agent_or_build(session).await?;
         let mut agent = lock_between_turns(&arc)?;
+        // Picking one model is choosing to leave the lineup.
+        self.forget_lineup(&mut agent)?;
         let client = (self.client_factory)(model)?;
         // The new model's catalog-reported window, when cached; `None` falls
         // back to the name-derived one.
@@ -950,6 +955,7 @@ impl SessionService {
         let (client, id, context) = self.local_client(id).await?;
         let arc = self.agent_or_build(session).await?;
         let mut agent = lock_between_turns(&arc)?;
+        self.forget_lineup(&mut agent)?;
         self.move_agent(&mut agent, client, &id, MODE_LOCAL, context)?;
         let info = self.info_for(&agent);
         drop(agent);
@@ -962,7 +968,7 @@ impl SessionService {
     /// Point a chat's agent at `model` on `client`, recording the move on its
     /// session row first so the row a cold resume rebuilds from never lags
     /// the live agent.
-    fn move_agent(
+    pub(crate) fn move_agent(
         &self,
         agent: &mut Agent,
         client: OxenClient,
@@ -990,7 +996,7 @@ impl SessionService {
                 },
             )
             .map_err(|e| format!("recording {model} on session {session}: {e}"))?;
-        agent.set_client(client.clone());
+        agent.set_client(client);
         agent.set_model(model);
         // `None` limits fall back to the name-derived window and the
         // configured reply reserve.
@@ -998,10 +1004,9 @@ impl SessionService {
         agent.set_max_output_tokens(harness_local::limits::max_output_tokens(model));
         agent.set_accepts_images(harness_local::limits::accepts_images(model));
         // Follow the move through to the fleet spawner so a later
-        // spawn_agents fleet runs on the new model/endpoint.
+        // spawn_agents fleet runs on the new model, endpoint and limits.
         if let Some(spawner) = self.fleet_spawner_for(&session) {
-            spawner.set_client(client);
-            spawner.set_model(model);
+            spawner.follow(agent);
         }
         Ok(())
     }
@@ -1024,6 +1029,9 @@ impl SessionService {
             .session_meta(session)
             .map_err(|e| format!("reading session {session}: {e}"))?;
         agent.set_compression_mode(harness_runtime::compression::mode());
+        // A rebuilt agent comes back at its chat's stage, and in plan mode
+        // if that is where it was left.
+        self.restore_lineup(session, agent)?;
 
         // Built dormant on a local default (a new chat, or one that fell
         // back to the default): this is the send that loads the model.
@@ -1796,7 +1804,40 @@ impl SessionService {
             price_book: Some(harness_agent::PriceBook::new(
                 harness_local::rates::for_ledger,
             )),
+            // A subagent on another model (a role, a lineup stage) reaches
+            // that model's own endpoint, with that model's limits.
+            endpoints: Some(self.endpoints()),
             ..AgentConfig::default()
+        })
+    }
+
+    /// The host's directory of models, for subagents that run on a model
+    /// other than their chat's. Starts nothing: a local model answers only
+    /// while its server is the one running (see `review_models`, which
+    /// loads a local review model before the reviewers ask).
+    fn endpoints(&self) -> harness_agent::Endpoints {
+        let factory = self.client_factory.clone();
+        let local_server = self.local_server.clone();
+        harness_agent::Endpoints::new(move |model| {
+            if let Ok(id) = installed_local_id(model) {
+                let mut guard = local_server.try_lock().ok()?;
+                let server = guard.as_mut()?;
+                return (server.model_id() == id && server.is_alive()).then(|| {
+                    harness_agent::ModelEndpoint {
+                        client: OxenClient::new(server.base_url(), "local", &id),
+                        context_window: Some(server.context_size() as usize),
+                        max_output_tokens: None,
+                        // llama-server runs it without a vision projector.
+                        accepts_images: Some(false),
+                    }
+                });
+            }
+            Some(harness_agent::ModelEndpoint {
+                client: factory(model).ok()?,
+                context_window: harness_local::limits::context_window(model),
+                max_output_tokens: harness_local::limits::max_output_tokens(model),
+                accepts_images: harness_local::limits::accepts_images(model),
+            })
         })
     }
 
@@ -1930,7 +1971,11 @@ impl SessionService {
     async fn build_fresh_agent(&self, root: &Path) -> Result<Agent, String> {
         let (client, label, ctx) = self.client_for().await?;
         let mode = self.mode_of(&label).await;
-        self.new_agent(client, &label, ctx, mode, root)
+        let mut agent = self.new_agent(client, &label, ctx, mode, root)?;
+        // The user's last pick was a lineup: new chats start on it, as they
+        // start on the last model.
+        self.adopt_default_lineup(&mut agent).await;
+        Ok(agent)
     }
 
     /// Build an agent bound to an existing session id, rooted at `root` (its
@@ -2076,6 +2121,13 @@ impl SessionService {
                 .to_string(),
             service_tier: agent.service_tier().map(str::to_string),
             service_tiers: harness_local::limits::service_tiers(agent.model()),
+            lineup: self
+                .chat_lineup(agent.session_id())
+                .ok()
+                .flatten()
+                .as_ref()
+                .map(crate::lineup::lineup_info),
+            plan_mode: agent.plan_mode() || self.recorded_plan_mode(agent.session_id()),
         }
     }
 
@@ -2130,6 +2182,13 @@ impl SessionService {
             compression_mode: harness_runtime::compression::mode().as_str().to_string(),
             permission_mode: permission_mode.label().to_string(),
             service_tier,
+            lineup: self
+                .chat_lineup(id)
+                .ok()
+                .flatten()
+                .as_ref()
+                .map(crate::lineup::lineup_info),
+            plan_mode: self.recorded_plan_mode(id),
         }
     }
 
@@ -2382,10 +2441,59 @@ impl SessionService {
     /// cancel the turn and whatever was queued for it runs at once.
     async fn execute_turn(&self, session: &str, kind: TurnKind) -> Result<String, String> {
         let mut kind = kind;
+        // An auto lineup reviews what a message changed once, not after
+        // every turn the review itself sets off.
+        let mut reviewed = false;
         loop {
+            let started = std::time::SystemTime::now();
+            let before = self.auto_tree_fingerprint(session);
             let (result, leftovers) = self.execute_one_turn(session, kind).await;
             match result {
-                Ok(text) if leftovers.is_empty() => return Ok(text),
+                Ok(text) if leftovers.is_empty() => {
+                    let changed_tree =
+                        before.is_some() && self.auto_tree_fingerprint(session) != before;
+                    let next = self
+                        .after_turn(session, started, changed_tree, reviewed)
+                        .await;
+                    let prompt = match next {
+                        crate::lineup::AfterTurn::Wait => return Ok(text),
+                        crate::lineup::AfterTurn::Turn(prompt) => {
+                            self.auto_notice(session, "Plan approved automatically. Implementing.");
+                            prompt
+                        }
+                        crate::lineup::AfterTurn::Review => {
+                            reviewed = true;
+                            self.auto_notice(session, "Reviewing what this turn changed.");
+                            let review = self.run_code_review(session, None).await;
+                            match review {
+                                Ok(review) if review.findings > 0 && self.may_fix(session) => {
+                                    self.auto_notice(
+                                        session,
+                                        &format!(
+                                            "The review found {} problem(s). Fixing them.",
+                                            review.findings
+                                        ),
+                                    );
+                                    crate::lineup::AUTO_FIX_PROMPT.to_string()
+                                }
+                                Ok(_) => return Ok(text),
+                                // The work is done and saved; a review that
+                                // could not run is reported, not fatal.
+                                Err(e) => {
+                                    self.auto_notice(
+                                        session,
+                                        &format!("The automatic review didn't run: {e}"),
+                                    );
+                                    return Ok(text);
+                                }
+                            }
+                        }
+                    };
+                    kind = TurnKind::Fresh {
+                        prompt,
+                        attachments: Vec::new(),
+                    };
+                }
                 Ok(_) => {
                     // Each is about to reach the model as the follow-up
                     // turn's prompt: announce it like a mid-turn delivery, so
@@ -2408,6 +2516,36 @@ impl SessionService {
         }
     }
 
+    /// Say what an auto lineup is doing between turns.
+    fn auto_notice(&self, session: &str, text: &str) {
+        self.sink.emit(ProtocolEvent::Notice {
+            session: session.to_string(),
+            kind: "lineup_auto".into(),
+            text: text.to_string(),
+        });
+    }
+
+    /// A fingerprint of the uncommitted changes in `session`'s workspace,
+    /// for a chat on an auto lineup: how the turn loop tells whether a turn
+    /// changed anything worth reviewing. `None` for every other chat, so
+    /// they never pay for the diff.
+    fn auto_tree_fingerprint(&self, session: &str) -> Option<u64> {
+        use std::hash::{Hash, Hasher};
+        let chat = self.chat_lineup(session).ok().flatten()?;
+        if !chat.lineup.auto {
+            return None;
+        }
+        let root = self.session_workspace(session);
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        match harness_review::resolve_target(&root, harness_review::ReviewTarget::Uncommitted) {
+            Ok(input) => input.diff.hash(&mut hasher),
+            // A clean tree, or no repository: one fixed value, so "still
+            // nothing to review" reads as unchanged.
+            Err(_) => 0u8.hash(&mut hasher),
+        }
+        Some(hasher.finish())
+    }
+
     /// One turn of [`Self::execute_turn`]'s loop. Returns the turn's result
     /// plus any interjections still undelivered after a *successful* turn —
     /// drained here, while the agent is guaranteed alive, because
@@ -2425,20 +2563,33 @@ impl SessionService {
             Ok(arc) => arc,
             Err(e) => return (Err(e), Vec::new()),
         };
+        // The user's new message, when the turn has one: a lineup's plan
+        // check reads it to decide whether to plan first.
+        let fresh_prompt = match &kind {
+            TurnKind::Fresh { prompt, .. } => Some(prompt.clone()),
+            TurnKind::Retry | TurnKind::Deliver => None,
+        };
         let ready = {
             let mut agent = arc.lock().await;
-            self.ready_agent(session, &mut agent)
-                .await
-                .map(|()| agent.model().to_string())
+            match self.ready_agent(session, &mut agent).await {
+                Ok(()) => self
+                    .stage_for_turn(&mut agent, fresh_prompt.as_deref())
+                    .await
+                    .map(|()| agent.model().to_string()),
+                Err(e) => Err(e),
+            }
         };
         let model = match ready {
             Ok(model) => model,
             Err(e) => return (Err(e), Vec::new()),
         };
         // Sending a message is using the model: new chats (and the next
-        // launch) start on it.
-        let local = installed_local_id(&model).is_ok();
-        self.remember_last_model(session, &model, local).await;
+        // launch) start on it. A chat on a lineup is using the lineup, which
+        // is remembered when it is picked; its stage's model is not a pick.
+        if !matches!(self.chat_lineup(session), Ok(Some(_))) {
+            let local = installed_local_id(&model).is_ok();
+            self.remember_last_model(session, &model, local).await;
+        }
 
         let sid = session.to_string();
         // The context window is fixed for the turn; capture it once so live
@@ -2704,12 +2855,25 @@ impl SessionService {
                 self.cancels.lock().await.remove(session);
                 return Err(e);
             }
-            let runner = harness_review::ReviewRunner::new(
+            // On a lineup the finders and the verifier run on its review
+            // and verify models, not the chat's.
+            let models = match self.review_models(session).await {
+                Ok(models) => models,
+                Err(e) => {
+                    drop(agent);
+                    self.cancels.lock().await.remove(session);
+                    return Err(e);
+                }
+            };
+            let mut runner = harness_review::ReviewRunner::new(
                 harness_review::ReviewConfig::load(),
                 target.clone(),
                 &root,
             )
             .with_cancel(cancel);
+            if let Some(models) = models {
+                runner = runner.with_models(models);
+            }
             let sid = session.to_string();
             let sink = self.sink.clone();
             // Fan-out lanes stream N agents at once; coalesce their tokens
@@ -2784,6 +2948,15 @@ impl SessionService {
                     agent
                         .inject_exchange(user.clone(), assistant.clone())
                         .map_err(|e| e.to_string())?;
+                    // Findings move a lineup to its fix stage for the turn
+                    // that addresses them.
+                    if let Err(e) = self.after_review(&mut agent, report.findings.len()).await {
+                        self.sink.emit(ProtocolEvent::Notice {
+                            session: session.to_string(),
+                            kind: "lineup_stage_failed".into(),
+                            text: format!("Couldn't move this chat to its fix stage: {e}"),
+                        });
+                    }
                     Ok(harness_protocol::ReviewResult {
                         status: "ok".into(),
                         user,

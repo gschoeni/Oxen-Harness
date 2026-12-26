@@ -25,7 +25,7 @@ pub use config::{
 };
 pub use findings::{Finding, ReviewReport};
 pub use prompts::default_steps;
-pub use runner::{session_exchange, ReviewEvent, ReviewRunner};
+pub use runner::{session_exchange, ReviewEvent, ReviewModels, ReviewRunner};
 pub use target::{resolve_target, ReviewInput, ReviewTarget};
 
 /// Errors from resolving or running a review.

@@ -75,9 +75,26 @@ pub struct ReviewStep {
     /// the step's output.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub agents: Vec<StepAgent>,
+    /// Which lineup stage's model runs this step: `"review"` or `"verify"`.
+    /// Unset, a step named `verify` runs on the verify model and every other
+    /// step on the review model. Ignored when the chat has no lineup.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<String>,
 }
 
+/// The lineup stage whose model checks findings instead of looking for them.
+pub const VERIFY_STAGE: &str = "verify";
+
 impl ReviewStep {
+    /// Whether this step checks earlier findings (the verify stage's work)
+    /// instead of finding or reporting them (the review stage's).
+    pub fn verifies(&self) -> bool {
+        match self.stage.as_deref() {
+            Some(stage) => stage.trim().eq_ignore_ascii_case(VERIFY_STAGE),
+            None => self.name.trim().eq_ignore_ascii_case(VERIFY_STAGE),
+        }
+    }
+
     /// The reviewers this step actually runs: `agents` when set, else one
     /// agent named after the step running `prompt`.
     pub fn resolved_agents(&self) -> Vec<StepAgent> {
@@ -245,6 +262,7 @@ mod tests {
                 name: "lone".into(),
                 prompt: "look".into(),
             }],
+            stage: None,
         }
         .normalized();
         assert!(!step.is_fan_out());
@@ -265,6 +283,7 @@ mod tests {
                     prompt: "y".into(),
                 },
             ],
+            stage: None,
         }
         .normalized();
         assert!(fan.is_fan_out());
@@ -279,6 +298,7 @@ mod tests {
                     name: "solo".into(),
                     prompt: "Review {{diff}} and report.".into(),
                     agents: Vec::new(),
+                    stage: None,
                 },
                 ReviewStep {
                     name: "fan".into(),
@@ -293,6 +313,7 @@ mod tests {
                             prompt: "look right".into(),
                         },
                     ],
+                    stage: None,
                 },
             ],
             max_findings: 3,

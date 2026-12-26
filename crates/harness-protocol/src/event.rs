@@ -240,6 +240,30 @@ pub enum ProtocolEvent {
     /// The turn ended in an error (auth failure, exhausted retries, …).
     #[serde(rename = "turn.failed")]
     TurnFailed { session: String, error: String },
+    /// A chat with a lineup moved to another stage, and so (usually) to
+    /// another model. Sent when the user picks a stage, when plan mode turns
+    /// on or a plan is approved, and when the harness advances a stage by
+    /// itself. `reason` says which, in a few words a client can show.
+    #[serde(rename = "session.stage")]
+    StageChanged {
+        session: String,
+        lineup: String,
+        stage: String,
+        model: String,
+        reason: String,
+    },
+    /// Plan mode turned on or off for a chat: while on, the working tree is
+    /// read-only and the model researches and writes a plan.
+    #[serde(rename = "session.plan_mode")]
+    PlanMode { session: String, on: bool },
+    /// A plan-mode turn finished and left a plan on disk, waiting for the
+    /// user to approve it (`path` is relative to the workspace).
+    #[serde(rename = "plan.ready")]
+    PlanReady {
+        session: String,
+        path: String,
+        text: String,
+    },
     /// A message sent with `…/interject` just reached the model: it is in
     /// the transcript and the next round answers it. Until this arrives the
     /// message is only queued — a client shows it as pending and may still
@@ -499,6 +523,9 @@ impl ProtocolEvent {
             Self::TurnStarted { .. } => "turn.started",
             Self::TurnCompleted { .. } => "turn.completed",
             Self::TurnFailed { .. } => "turn.failed",
+            Self::StageChanged { .. } => "session.stage",
+            Self::PlanMode { .. } => "session.plan_mode",
+            Self::PlanReady { .. } => "plan.ready",
             Self::Interjected { .. } => "turn.interjected",
             Self::DeliveryReady { .. } => "turn.delivery_ready",
             Self::Question { .. } => "agent.question",
@@ -555,6 +582,9 @@ impl ProtocolEvent {
             | Self::TurnCompleted { session, .. }
             | Self::TurnFailed { session, .. }
             | Self::Interjected { session, .. }
+            | Self::StageChanged { session, .. }
+            | Self::PlanMode { session, .. }
+            | Self::PlanReady { session, .. }
             | Self::DeliveryReady { session }
             | Self::Question { session, .. }
             | Self::ApprovalRequest { session, .. }

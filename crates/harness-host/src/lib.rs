@@ -18,6 +18,7 @@
 
 mod agents;
 mod bridges;
+pub mod lineup;
 pub mod local_media;
 mod rewind;
 mod service;

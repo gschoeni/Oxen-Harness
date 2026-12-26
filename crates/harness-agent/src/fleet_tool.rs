@@ -603,6 +603,24 @@ impl FleetSpawner {
             .client = client;
     }
 
+    /// Bring future subagents in line with `agent` as it is now: its client,
+    /// model, limits, roles, and the lineup stage its spend is ledgered
+    /// under. Call it after anything that moves the live agent (a model
+    /// swap, a stage change), so lanes never run on the previous model's
+    /// context window.
+    pub fn follow(&self, agent: &Agent) {
+        let mut endpoint = self.endpoint.lock().expect("fleet endpoint poisoned");
+        endpoint.client = agent.client().clone();
+        let config = agent.config();
+        endpoint.config.model = config.model.clone();
+        endpoint.config.context_window = config.context_window;
+        endpoint.config.max_output_tokens = config.max_output_tokens;
+        endpoint.config.accepts_images = config.accepts_images;
+        endpoint.config.roles = config.roles.clone();
+        endpoint.config.reasoning_effort = config.reasoning_effort.clone();
+        endpoint.config.usage_tags = config.usage_tags.clone();
+    }
+
     /// Point future subagents at a new model — call it wherever the live
     /// agent's model is swapped ([`Agent::set_model`]).
     pub fn set_model(&self, model: impl Into<String>) {
@@ -662,7 +680,13 @@ impl FleetSpawner {
         // place, shared with `Agent::side_agent`.
         let (client, mut config) = {
             let endpoint = self.endpoint.lock().expect("fleet endpoint poisoned");
-            (endpoint.client.clone(), endpoint.config.for_subagent())
+            let config = endpoint.config.for_subagent();
+            // A lane on another model goes to that model's own endpoint.
+            let client =
+                endpoint
+                    .config
+                    .client_for(&config.model, &endpoint.config.model, &endpoint.client);
+            (client, config)
         };
         options.profile.apply_prompt(&mut config.system_prompt);
         // An isolated lane works in its own checkout, so its file and shell
@@ -791,16 +815,19 @@ impl FleetSpawner {
                  automatically) or stop it first"
             ))));
         }
-        let (client, mut config) = {
+        let (session_client, session_config) = {
             let endpoint = self.endpoint.lock().expect("fleet endpoint poisoned");
             (endpoint.client.clone(), endpoint.config.clone())
         };
+        let mut config = session_config.clone();
         let parent = self.session().unwrap_or_default();
         let mut ancestor = id.to_string();
         while ancestor != parent {
             config = config.for_subagent();
             ancestor = store.session_meta(&ancestor)?.parent_session;
         }
+        let client =
+            session_config.client_for(&config.model, &session_config.model, &session_client);
         let profile = LaneProfile::load(&store, id)?;
         profile.apply_prompt(&mut config.system_prompt);
         let workspace_lane = store

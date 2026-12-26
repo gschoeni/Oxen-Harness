@@ -33,6 +33,7 @@ pub mod connection;
 pub mod context_files;
 pub mod documents;
 pub mod limits;
+pub mod lineups;
 pub mod media;
 pub mod models;
 pub mod preview;

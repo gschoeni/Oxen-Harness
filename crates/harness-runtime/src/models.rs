@@ -58,6 +58,10 @@ pub struct ModelsConfig {
     /// The desktop picker and `oxen-harness --local <id>` are how it runs.
     #[serde(default)]
     pub active_local: String,
+    /// The lineup the user last put a chat on (blank when they last picked a
+    /// single model). New chats start on it, as they start on the last model.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub lineup: String,
 }
 
 /// Read the persisted config (empty if the file is absent or unreadable).
@@ -204,6 +208,23 @@ pub fn active_local() -> Option<String> {
 pub fn set_active_local(id: &str) -> Result<(), RuntimeError> {
     let mut cfg = load();
     cfg.active_local = id.trim().to_string();
+    write(&cfg)
+}
+
+/// The lineup new chats start on, if the user's last pick was a lineup.
+pub fn selected_lineup() -> Option<String> {
+    Some(load().lineup.trim().to_string()).filter(|name| !name.is_empty())
+}
+
+/// Remember `name` as the lineup new chats start on, or forget it with
+/// `None` (the user went back to a single model). Writes only on a change.
+pub fn set_selected_lineup(name: Option<&str>) -> Result<(), RuntimeError> {
+    let mut cfg = load();
+    let name = name.map(str::trim).unwrap_or_default();
+    if cfg.lineup == name {
+        return Ok(());
+    }
+    cfg.lineup = name.to_string();
     write(&cfg)
 }
 

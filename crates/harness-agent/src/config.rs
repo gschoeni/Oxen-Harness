@@ -338,6 +338,62 @@ pub struct AgentConfig {
     /// outside a lineup. Subagents inherit it, so a review lane's spend lands
     /// on the review stage.
     pub usage_tags: UsageTags,
+    /// How to reach a model other than the session's: its client and its
+    /// limits. Asked whenever a subagent runs on a different model (a role
+    /// model, a lineup stage), so the call goes to that model's endpoint
+    /// with that model's context window. `None` sends every model to the
+    /// session's client with unknown limits.
+    pub endpoints: Option<Endpoints>,
+}
+
+/// Where a model is served and what it can take, as far as the host knows.
+#[derive(Debug, Clone)]
+pub struct ModelEndpoint {
+    pub client: harness_llm::OxenClient,
+    /// Context window in tokens; `None` derives it from the model's name.
+    pub context_window: Option<usize>,
+    /// The model's maximum reply size; `None` keeps the small safe reserve.
+    pub max_output_tokens: Option<usize>,
+    /// Whether the model reads images; `None` is unknown (images are sent).
+    pub accepts_images: Option<bool>,
+}
+
+/// The lookup an [`Endpoints`] wraps: model id → where and how it runs.
+pub type EndpointLookup = Arc<dyn Fn(&str) -> Option<ModelEndpoint> + Send + Sync>;
+
+/// The host's directory of models (see [`AgentConfig::endpoints`]). It
+/// answers without starting anything: a local model that isn't loaded yet is
+/// the host's to load before the work that needs it.
+///
+/// A newtype so [`AgentConfig`] keeps its `Debug` derive.
+#[derive(Clone)]
+pub struct Endpoints(EndpointLookup);
+
+impl std::fmt::Debug for Endpoints {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Endpoints(..)")
+    }
+}
+
+impl Endpoints {
+    pub fn new(lookup: impl Fn(&str) -> Option<ModelEndpoint> + Send + Sync + 'static) -> Self {
+        Self(Arc::new(lookup))
+    }
+
+    pub fn get(&self, model: &str) -> Option<ModelEndpoint> {
+        (self.0)(model)
+    }
+}
+
+/// A lineup stage as an agent runs it: which stage, on which model, thinking
+/// how hard, on which service tier.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StageModel {
+    /// The stage's name (`"plan"`, `"review"`, …), as ledgered.
+    pub stage: String,
+    pub model: String,
+    pub effort: Option<String>,
+    pub tier: Option<String>,
 }
 
 /// Where in a lineup an agent's spend belongs (see `plans/lineups.md`).
@@ -460,14 +516,8 @@ impl AgentConfig {
         }
         config.max_resident_context_chars =
             config.max_resident_context_chars.min(LANE_RESIDENT_CHARS);
-        config.model = config.roles.resolve(Role::Smol, &config.model).to_owned();
-        // A lane on a different model has different limits; the parent's
-        // catalog facts must not be mistaken for the child's.
-        if config.model != self.model {
-            config.context_window = None;
-            config.max_output_tokens = None;
-            config.accepts_images = None;
-        }
+        let lane_model = config.roles.resolve(Role::Smol, &config.model).to_owned();
+        config.seat_on(&lane_model);
         // A tier is the chat's own opt-in to pricier calls; a fleet of lanes
         // would multiply it without anyone having chosen that.
         config.service_tier = None;
@@ -493,6 +543,61 @@ impl AgentConfig {
             prompt.push_str(appendix);
             prompt
         });
+        config
+    }
+
+    /// Put this configuration on `model`. A different model has different
+    /// limits, so the session model's catalog facts are replaced by that
+    /// model's (from [`Self::endpoints`]), or cleared when the host doesn't
+    /// know them: a guess from the model's name beats another model's
+    /// numbers. A no-op for the model already in place.
+    fn seat_on(&mut self, model: &str) {
+        if self.model == model {
+            return;
+        }
+        let known = self.endpoints.as_ref().and_then(|e| e.get(model));
+        self.context_window = known.as_ref().and_then(|e| e.context_window);
+        self.max_output_tokens = known.as_ref().and_then(|e| e.max_output_tokens);
+        self.accepts_images = known.as_ref().and_then(|e| e.accepts_images);
+        self.model = model.to_owned();
+    }
+
+    /// The client `model`'s calls go through: its own endpoint when the host
+    /// lists one (a local model beside a cloud chat, or the reverse), else
+    /// `session`, the client the session model uses.
+    pub fn client_for(
+        &self,
+        model: &str,
+        session_model: &str,
+        session: &harness_llm::OxenClient,
+    ) -> harness_llm::OxenClient {
+        if model == session_model {
+            return session.clone();
+        }
+        self.endpoints
+            .as_ref()
+            .and_then(|e| e.get(model))
+            .map_or_else(|| session.clone(), |e| e.client)
+    }
+
+    /// [`Self::for_subagent`] for one stage of a lineup: the subagent runs on
+    /// the stage's model, effort and tier instead of the `smol` role, and its
+    /// spend is ledgered under the stage. The tier is kept here, unlike a
+    /// fleet's, because a lineup names it per stage on purpose.
+    pub fn for_stage(&self, stage: &StageModel) -> AgentConfig {
+        let mut config = self.for_subagent();
+        // `for_subagent` routed to the smol role; start again from the
+        // session model so limits are looked up for the stage's model.
+        config.model = self.model.clone();
+        config.context_window = self.context_window;
+        config.max_output_tokens = self.max_output_tokens;
+        config.accepts_images = self.accepts_images;
+        config.seat_on(&stage.model);
+        if stage.effort.is_some() {
+            config.reasoning_effort = stage.effort.clone();
+        }
+        config.service_tier = stage.tier.clone().filter(|t| !t.is_empty());
+        config.usage_tags.stage = stage.stage.clone();
         config
     }
 
@@ -566,6 +671,7 @@ impl Default for AgentConfig {
             local_stop_reason: None,
             price_book: None,
             usage_tags: UsageTags::default(),
+            endpoints: None,
         }
     }
 }
@@ -583,6 +689,128 @@ pub const DEFAULT_TOOL_RESULT_CAP: usize = 30_000;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A host that knows one other model, `small`, served somewhere else.
+    fn endpoints() -> Endpoints {
+        Endpoints::new(|model| {
+            (model == "small" || model == "reviewer").then(|| ModelEndpoint {
+                client: harness_llm::OxenClient::new("http://other-endpoint", "k", model),
+                context_window: Some(64_000),
+                max_output_tokens: Some(8_000),
+                accepts_images: Some(false),
+            })
+        })
+    }
+
+    fn parent() -> AgentConfig {
+        AgentConfig {
+            model: "big".into(),
+            context_window: Some(1_000_000),
+            max_output_tokens: Some(64_000),
+            accepts_images: Some(true),
+            ..AgentConfig::default()
+        }
+    }
+
+    #[test]
+    fn a_lane_on_another_model_gets_that_models_limits_and_endpoint() {
+        let session = harness_llm::OxenClient::new("http://session-endpoint", "k", "big");
+        let mut config = parent();
+        config.roles.smol = Some("small".into());
+
+        // The host knows nothing about `small`: its limits are unknown, never
+        // the session model's, and it goes to the session's client.
+        let lane = config.for_subagent();
+        assert_eq!(lane.model, "small");
+        assert_eq!(
+            (
+                lane.context_window,
+                lane.max_output_tokens,
+                lane.accepts_images
+            ),
+            (None, None, None)
+        );
+        assert_eq!(
+            config.client_for("small", "big", &session).base_url(),
+            "http://session-endpoint"
+        );
+
+        // The host lists it: the lane budgets for its window, won't be sent
+        // images it can't read, and its calls go to its own endpoint.
+        config.endpoints = Some(endpoints());
+        let lane = config.for_subagent();
+        assert_eq!(
+            (
+                lane.context_window,
+                lane.max_output_tokens,
+                lane.accepts_images
+            ),
+            (Some(64_000), Some(8_000), Some(false))
+        );
+        assert_eq!(
+            config.client_for("small", "big", &session).base_url(),
+            "http://other-endpoint"
+        );
+        // The session model never leaves the session's client.
+        assert_eq!(
+            config.client_for("big", "big", &session).base_url(),
+            "http://session-endpoint"
+        );
+    }
+
+    #[test]
+    fn a_lane_on_the_session_model_keeps_the_sessions_limits() {
+        let mut config = parent();
+        config.endpoints = Some(endpoints());
+        let lane = config.for_subagent();
+        assert_eq!(lane.model, "big");
+        assert_eq!(lane.context_window, Some(1_000_000));
+        assert_eq!(lane.accepts_images, Some(true));
+    }
+
+    #[test]
+    fn a_stage_subagent_runs_on_the_stage_not_the_smol_role() {
+        let mut config = parent();
+        config.endpoints = Some(endpoints());
+        config.roles.smol = Some("small".into());
+        config.service_tier = Some("ultrafast".into());
+        config.reasoning_effort = Some("high".into());
+        config.usage_tags.lineup = "frugal".into();
+
+        let review = config.for_stage(&StageModel {
+            stage: "review".into(),
+            model: "reviewer".into(),
+            effort: Some("medium".into()),
+            tier: None,
+        });
+        assert_eq!(review.model, "reviewer");
+        assert_eq!(review.context_window, Some(64_000));
+        assert_eq!(review.reasoning_effort.as_deref(), Some("medium"));
+        // The chat's own tier does not leak onto another model.
+        assert_eq!(review.service_tier, None);
+        assert_eq!(
+            (
+                review.usage_tags.lineup.as_str(),
+                review.usage_tags.stage.as_str()
+            ),
+            ("frugal", "review")
+        );
+        // Still a subagent: budgeted rounds, one level deeper.
+        assert_eq!(review.round_budget, Some(RoundBudget::SUBAGENT));
+        assert_eq!(review.depth, config.depth + 1);
+
+        // A stage on the session's own model keeps the session's limits,
+        // and a stage with no effort of its own keeps the subagent's.
+        let same = config.for_stage(&StageModel {
+            stage: "verify".into(),
+            model: "big".into(),
+            effort: None,
+            tier: Some("ultrafast".into()),
+        });
+        assert_eq!(same.context_window, Some(1_000_000));
+        assert_eq!(same.reasoning_effort.as_deref(), Some("high"));
+        assert_eq!(same.service_tier.as_deref(), Some("ultrafast"));
+    }
 
     #[test]
     fn a_subagent_thinks_at_the_subagent_effort_or_else_its_parents() {

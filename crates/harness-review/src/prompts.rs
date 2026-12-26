@@ -35,16 +35,19 @@ pub fn default_steps() -> Vec<ReviewStep> {
                     prompt: finder_prompt(CALLERS_LENS),
                 },
             ],
+            stage: None,
         },
         ReviewStep {
             name: "verify".to_string(),
             prompt: VERIFY_PROMPT.to_string(),
             agents: Vec::new(),
+            stage: None,
         },
         ReviewStep {
             name: "report".to_string(),
             prompt: REPORT_PROMPT.to_string(),
             agents: Vec::new(),
+            stage: None,
         },
     ]
 }

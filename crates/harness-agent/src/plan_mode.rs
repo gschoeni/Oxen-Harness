@@ -1,0 +1,302 @@
+//! Plan mode: research read-only, write a plan, run it once it's approved.
+//!
+//! While plan mode is on the permission gate holds the working tree
+//! read-only (see `harness_permissions::PermissionGate::set_plan_mode`) and
+//! the model researches, then writes an execution plan to
+//! `.oxen-harness/plans/`, the only path it can still write. Approving that
+//! file turns the latch off and yields the prompt that runs the plan as the
+//! authoritative brief.
+//!
+//! The mechanics live here so every front end (the CLI's `/plan`, the
+//! desktop's plan button, a lineup's plan stage) behaves the same way.
+
+use std::path::{Path, PathBuf};
+
+use crate::{plan_approved_prompt, Agent, AgentError, PLAN_MODE_ENTER, PLAN_MODE_EXIT};
+
+/// Plan mode's one writable directory, relative to the workspace root. Must
+/// match the gate's own allowance in `harness-permissions`.
+pub const PLANS_DIR: &str = ".oxen-harness/plans";
+
+/// An approved plan, ready to run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApprovedPlan {
+    /// The plan file, relative to the workspace.
+    pub path: String,
+    /// The prompt that executes it: run this as the next turn.
+    pub prompt: String,
+}
+
+/// Why plan mode couldn't be changed.
+#[derive(Debug, thiserror::Error)]
+pub enum PlanModeError {
+    /// Without a gate "plan mode" would be an instruction the model could
+    /// simply ignore, which is worse than saying so.
+    #[error("plan mode needs the permission gate, and this session has none")]
+    NoGate,
+    #[error("no plan found: turn plan mode on and let the model write one to {PLANS_DIR}/")]
+    NoPlan,
+    #[error("reading the plan at {path}: {source}")]
+    Unreadable {
+        path: String,
+        source: std::io::Error,
+    },
+    #[error(transparent)]
+    Agent(#[from] AgentError),
+}
+
+impl Agent {
+    /// Whether the tree is held read-only for planning.
+    pub fn plan_mode(&self) -> bool {
+        self.permission_gate().is_some_and(|gate| gate.plan_mode())
+    }
+
+    /// Lock the tree and tell the model to research and write a plan.
+    /// A no-op when plan mode is already on.
+    pub fn enter_plan_mode(&mut self) -> Result<(), PlanModeError> {
+        let gate = self
+            .permission_gate()
+            .cloned()
+            .ok_or(PlanModeError::NoGate)?;
+        if gate.plan_mode() {
+            return Ok(());
+        }
+        gate.set_plan_mode(true);
+        self.inject_exchange(
+            PLAN_MODE_ENTER,
+            "Understood — plan mode is on. I'll explore read-only and write the plan to \
+             `.oxen-harness/plans/` before touching anything.",
+        )?;
+        Ok(())
+    }
+
+    /// Unlock the tree without approving anything. A no-op when plan mode is
+    /// already off.
+    pub fn leave_plan_mode(&mut self) -> Result<(), PlanModeError> {
+        let gate = self
+            .permission_gate()
+            .cloned()
+            .ok_or(PlanModeError::NoGate)?;
+        if !gate.plan_mode() {
+            return Ok(());
+        }
+        gate.set_plan_mode(false);
+        self.inject_exchange(
+            PLAN_MODE_EXIT,
+            "Understood — plan mode is off. I won't start any work until you ask.",
+        )?;
+        Ok(())
+    }
+
+    /// Approve the plan at `given` (relative to `workspace`, or absolute),
+    /// or the newest plan on disk: unlock the tree and return the prompt
+    /// that runs it. The latch comes off first, since the approved turn is
+    /// the work and must not trip over the mode that produced the plan.
+    pub fn approve_plan(
+        &mut self,
+        workspace: &Path,
+        given: Option<&str>,
+    ) -> Result<ApprovedPlan, PlanModeError> {
+        let gate = self
+            .permission_gate()
+            .cloned()
+            .ok_or(PlanModeError::NoGate)?;
+        let path = resolve_plan(workspace, given).ok_or(PlanModeError::NoPlan)?;
+        let text = read_plan(&path)?;
+        let shown = display_plan(workspace, &path);
+        gate.set_plan_mode(false);
+        Ok(ApprovedPlan {
+            prompt: plan_approved_prompt(&shown, &text),
+            path: shown,
+        })
+    }
+}
+
+/// The text of the plan at `path`.
+pub fn read_plan(path: &Path) -> Result<String, PlanModeError> {
+    std::fs::read_to_string(path).map_err(|source| PlanModeError::Unreadable {
+        path: path.display().to_string(),
+        source,
+    })
+}
+
+/// A plan path as the user (and the model) should see it: workspace-relative.
+pub fn display_plan(workspace: &Path, path: &Path) -> String {
+    path.strip_prefix(workspace)
+        .unwrap_or(path)
+        .display()
+        .to_string()
+}
+
+/// The plan file to act on: the given path (relative to the workspace, or
+/// absolute), else the most recently modified file in the plans directory.
+pub fn resolve_plan(workspace: &Path, given: Option<&str>) -> Option<PathBuf> {
+    match given {
+        Some(given) => {
+            let path = Path::new(given);
+            let path = if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                workspace.join(path)
+            };
+            path.is_file().then_some(path)
+        }
+        None => newest_plan(&workspace.join(PLANS_DIR)),
+    }
+}
+
+/// The newest plan on disk. Ties break on the file name, so the answer is
+/// stable when two plans share a timestamp (coarse filesystem clocks make that
+/// likelier than it sounds).
+pub fn newest_plan(dir: &Path) -> Option<PathBuf> {
+    let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
+    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+        let path = entry.path();
+        if !entry.file_type().is_ok_and(|t| t.is_file()) {
+            continue;
+        }
+        let Ok(modified) = entry.metadata().and_then(|m| m.modified()) else {
+            continue;
+        };
+        if best
+            .as_ref()
+            .is_none_or(|(best_time, best_path)| (modified, &path) > (*best_time, best_path))
+        {
+            best = Some((modified, path));
+        }
+    }
+    best.map(|(_, path)| path)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use harness_llm::OxenClient;
+    use harness_store::HistoryStore;
+    use harness_tools::ToolRegistry;
+
+    use super::*;
+    use crate::test_support::test_session;
+    use crate::AgentConfig;
+
+    struct NeverAsk;
+
+    #[async_trait::async_trait]
+    impl harness_permissions::CommandApprover for NeverAsk {
+        async fn approve(
+            &self,
+            _request: &harness_permissions::ApprovalRequest,
+        ) -> Result<Option<harness_permissions::ApprovalDecision>, String> {
+            Ok(Some(harness_permissions::ApprovalDecision::Deny))
+        }
+    }
+
+    fn agent(workspace: &Path, gated: bool) -> Agent {
+        let store = Arc::new(HistoryStore::open_in_memory().unwrap());
+        let session = test_session(&store, "m");
+        Agent::new(
+            OxenClient::new("http://127.0.0.1:1", "k", "m"),
+            ToolRegistry::new(),
+            store,
+            session,
+            AgentConfig {
+                system_prompt: None,
+                permissions: gated.then(|| {
+                    Arc::new(harness_permissions::PermissionGate::new(
+                        workspace,
+                        Arc::new(NeverAsk),
+                    ))
+                }),
+                ..AgentConfig::default()
+            },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn plan_mode_locks_tells_the_model_once_and_approval_unlocks() {
+        let ws = tempfile::tempdir().unwrap();
+        let mut agent = agent(ws.path(), true);
+        assert!(!agent.plan_mode());
+
+        agent.enter_plan_mode().unwrap();
+        assert!(agent.plan_mode());
+        let told = agent.messages().len();
+        // Turning it on twice must not tell the model twice.
+        agent.enter_plan_mode().unwrap();
+        assert_eq!(agent.messages().len(), told);
+
+        // Nothing written yet: approval is refused and the tree stays locked.
+        assert!(matches!(
+            agent.approve_plan(ws.path(), None),
+            Err(PlanModeError::NoPlan)
+        ));
+        assert!(agent.plan_mode());
+
+        let dir = ws.path().join(PLANS_DIR);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("add-cache.md"), "## Approach\nAdd the cache.").unwrap();
+        let approved = agent.approve_plan(ws.path(), None).unwrap();
+        assert_eq!(approved.path, ".oxen-harness/plans/add-cache.md");
+        assert!(approved.prompt.contains("Add the cache."));
+        assert!(approved.prompt.contains("<approved-plan"));
+        assert!(
+            !agent.plan_mode(),
+            "the approved turn must be able to write"
+        );
+    }
+
+    #[test]
+    fn leaving_without_approving_unlocks_and_says_it_is_not_an_approval() {
+        let ws = tempfile::tempdir().unwrap();
+        let mut agent = agent(ws.path(), true);
+        // Already off: nothing to say.
+        agent.leave_plan_mode().unwrap();
+        let before = agent.messages().len();
+        agent.enter_plan_mode().unwrap();
+        agent.leave_plan_mode().unwrap();
+        assert!(!agent.plan_mode());
+        assert_eq!(agent.messages().len(), before + 4);
+    }
+
+    #[test]
+    fn a_session_with_no_gate_refuses_plan_mode_instead_of_pretending() {
+        let ws = tempfile::tempdir().unwrap();
+        let mut agent = agent(ws.path(), false);
+        assert!(matches!(
+            agent.enter_plan_mode(),
+            Err(PlanModeError::NoGate)
+        ));
+        assert!(!agent.plan_mode());
+    }
+
+    #[test]
+    fn the_newest_plan_wins_and_an_explicit_path_overrides_it() {
+        let ws = tempfile::tempdir().unwrap();
+        let dir = ws.path().join(PLANS_DIR);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(resolve_plan(ws.path(), None), None);
+
+        // Written oldest-first, then stamped explicitly: relying on the clock
+        // between two writes is exactly the flake this test would hide.
+        let older = dir.join("older.md");
+        let newer = dir.join("newer.md");
+        std::fs::write(&older, "# older").unwrap();
+        std::fs::write(&newer, "# newer").unwrap();
+        let stamp = |path: &Path, secs: u64| {
+            let file = std::fs::File::options().write(true).open(path).unwrap();
+            let when = std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs);
+            file.set_times(std::fs::FileTimes::new().set_modified(when))
+                .unwrap();
+        };
+        stamp(&newer, 1_700_000_000);
+        stamp(&older, 1_600_000_000);
+        assert_eq!(resolve_plan(ws.path(), None), Some(newer));
+        assert_eq!(
+            resolve_plan(ws.path(), Some(".oxen-harness/plans/older.md")),
+            Some(older)
+        );
+        assert_eq!(resolve_plan(ws.path(), Some("missing.md")), None);
+    }
+}

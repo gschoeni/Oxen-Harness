@@ -103,11 +103,13 @@ async fn two_steps_chain_previous_output_and_yield_parsed_findings() {
                 name: "find".into(),
                 prompt: "Find problems in:\n{{diff}}".into(),
                 agents: Vec::new(),
+                stage: None,
             },
             ReviewStep {
                 name: "report".into(),
                 prompt: "Report on these candidates:\n{{previous}}".into(),
                 agents: Vec::new(),
+                stage: None,
             },
         ],
         max_findings: 5,
@@ -139,6 +141,103 @@ async fn two_steps_chain_previous_output_and_yield_parsed_findings() {
 }
 
 #[tokio::test]
+async fn a_lineup_puts_finding_and_verifying_on_their_own_models() {
+    let Some((_dir, root)) = dirty_repo() else {
+        return;
+    };
+    let mut server = mockito::Server::new_async().await;
+    let reply = |server: &mut mockito::Server, model: &str, marker: &str, text: &str| {
+        server
+            .mock("POST", "/chat/completions")
+            .match_body(mockito::Matcher::AllOf(vec![
+                mockito::Matcher::Regex(format!(r#""model":"{model}""#)),
+                mockito::Matcher::Regex(marker.to_string()),
+            ]))
+            .with_status(200)
+            .with_header("content-type", "text/event-stream")
+            .with_body(sse_prose(text))
+            .expect(1)
+    };
+    let report_json =
+        r#"{"findings":[],"overall_correctness":"correct","overall_explanation":"Nothing real."}"#;
+    // Each step's prompt carries the step before it, so the mocks can only
+    // be served in order, and each only by the model its stage names.
+    let find = reply(&mut server, "finder", "STEP-FIND", "CANDIDATE-A")
+        .create_async()
+        .await;
+    let verify = reply(
+        &mut server,
+        "checker",
+        "STEP-VERIFY[^\"]*CANDIDATE-A",
+        "CHECKED-B",
+    )
+    .create_async()
+    .await;
+    let report = reply(
+        &mut server,
+        "finder",
+        "STEP-REPORT[^\"]*CHECKED-B",
+        report_json,
+    )
+    .create_async()
+    .await;
+
+    let step = |name: &str, marker: &str| ReviewStep {
+        name: name.into(),
+        prompt: format!("{marker} {{{{previous}}}}"),
+        agents: Vec::new(),
+        stage: None,
+    };
+    let config = ReviewConfig {
+        steps: vec![
+            step("find", "STEP-FIND"),
+            step("verify", "STEP-VERIFY"),
+            step("report", "STEP-REPORT"),
+        ],
+        max_findings: 5,
+        max_parallel: 2,
+    };
+    let stage = |stage: &str, model: &str| harness_agent::StageModel {
+        stage: stage.into(),
+        model: model.into(),
+        effort: None,
+        tier: None,
+    };
+    let (agent, store, session) = agent(&server.url(), &root);
+    ReviewRunner::new(config, ReviewTarget::Uncommitted, &root)
+        .with_models(harness_review::ReviewModels {
+            review: stage("review", "finder"),
+            verify: stage("verify", "checker"),
+        })
+        .run(&agent, |_| {})
+        .await
+        .unwrap();
+    find.assert_async().await;
+    verify.assert_async().await;
+    report.assert_async().await;
+
+    // The ledger says which stage spent what, on the chat that ran it.
+    let calls = store
+        .usage_calls(&harness_store::UsageFilter {
+            tree: Some(&session),
+            ..Default::default()
+        })
+        .unwrap();
+    let seen: Vec<(&str, &str)> = calls
+        .iter()
+        .map(|c| (c.stage.as_str(), c.model.as_str()))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("review", "finder"),
+            ("verify", "checker"),
+            ("review", "finder")
+        ]
+    );
+}
+
+#[tokio::test]
 async fn a_stopped_fan_out_step_reports_the_stop_rather_than_an_all_failed_fleet() {
     let Some((_dir, root)) = dirty_repo() else {
         return;
@@ -162,11 +261,13 @@ async fn a_stopped_fan_out_step_reports_the_stop_rather_than_an_all_failed_fleet
                         prompt: "inspect\n{{diff}}".into(),
                     },
                 ],
+                stage: None,
             },
             ReviewStep {
                 name: "report".into(),
                 prompt: "Combine:\n{{previous}}".into(),
                 agents: Vec::new(),
+                stage: None,
             },
         ],
         max_findings: 5,
@@ -255,11 +356,13 @@ async fn a_fan_out_step_runs_agents_in_parallel_and_combines_their_outputs() {
                         prompt: "LANE-RIGHT: inspect\n{{diff}}".into(),
                     },
                 ],
+                stage: None,
             },
             ReviewStep {
                 name: "report".into(),
                 prompt: "Combine:\n{{previous}}".into(),
                 agents: Vec::new(),
+                stage: None,
             },
         ],
         max_findings: 5,

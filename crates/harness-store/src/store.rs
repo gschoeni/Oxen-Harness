@@ -243,6 +243,15 @@ fn migrations() -> Migrations<'static> {
 /// Shape is `harness_agent`'s `SubagentResult`; the store only relays it.
 pub const LANE_STATE: &str = "lane";
 
+/// `session_state` key for a chat's lineup: which named set of stage models
+/// it runs and the stage it is in. Shape is `harness_runtime`'s `ChatLineup`;
+/// the store only relays it.
+pub const LINEUP_STATE: &str = "lineup";
+
+/// `session_state` key for a chat held in plan mode (`true`), so the
+/// read-only latch survives the chat's agent being rebuilt.
+pub const PLAN_MODE_STATE: &str = "plan_mode";
+
 /// `session_state` key for a session's `map_agents` memo: finished rows by
 /// (item, task, schema) hash, so a run re-issued after a restart only runs
 /// what's left. Shape is a map of hash → `SubagentResult`.

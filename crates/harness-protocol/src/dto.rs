@@ -76,6 +76,42 @@ pub struct SessionInfo {
     /// catalog — what a client may offer to switch to. Empty for most models.
     #[serde(default)]
     pub service_tiers: Vec<String>,
+    /// The lineup this chat runs, and the stage it is in. Absent for a chat
+    /// on a single model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lineup: Option<LineupInfo>,
+    /// Whether the working tree is held read-only for planning.
+    #[serde(default)]
+    pub plan_mode: bool,
+}
+
+/// A chat's lineup as a client shows it: its name, the stage the chat is in,
+/// and what every stage runs on once inheritance is settled.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LineupInfo {
+    pub name: String,
+    /// The stage the chat is in (`"plan"`, `"implement"`, `"review"`,
+    /// `"verify"`, `"fix"`).
+    pub stage: String,
+    /// Whether stages advance without waiting for approval.
+    #[serde(default)]
+    pub auto: bool,
+    /// Every stage, in running order.
+    pub seats: Vec<LineupSeat>,
+}
+
+/// One stage of a lineup and the model it resolves to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LineupSeat {
+    pub stage: String,
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tier: Option<String>,
+    /// Whether the lineup names this model for the stage itself (`false`
+    /// means the stage inherits it from another stage or from the chat).
+    pub own: bool,
 }
 
 /// A resumed session: its info plus the verbatim transcript to re-render.
