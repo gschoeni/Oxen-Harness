@@ -1082,7 +1082,7 @@ async fn list_lineups(
     Path(id): Path<String>,
 ) -> ApiResult<Json<LineupEntries>> {
     authorize(&state, &headers, None)?;
-    Ok(Json(state.service.lineups(&id)))
+    Ok(Json(state.service.lineups(&id)?))
 }
 
 #[derive(Deserialize)]

@@ -682,10 +682,11 @@ impl FleetSpawner {
             let endpoint = self.endpoint.lock().expect("fleet endpoint poisoned");
             let config = endpoint.config.for_subagent();
             // A lane on another model goes to that model's own endpoint.
-            let client =
-                endpoint
-                    .config
-                    .client_for(&config.model, &endpoint.config.model, &endpoint.client);
+            let client = endpoint.config.client_for(
+                &config.model,
+                &endpoint.config.model,
+                &endpoint.client,
+            )?;
             (client, config)
         };
         options.profile.apply_prompt(&mut config.system_prompt);
@@ -827,7 +828,7 @@ impl FleetSpawner {
             ancestor = store.session_meta(&ancestor)?.parent_session;
         }
         let client =
-            session_config.client_for(&config.model, &session_config.model, &session_client);
+            session_config.client_for(&config.model, &session_config.model, &session_client)?;
         let profile = LaneProfile::load(&store, id)?;
         profile.apply_prompt(&mut config.system_prompt);
         let workspace_lane = store

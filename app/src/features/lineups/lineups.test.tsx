@@ -79,6 +79,16 @@ describe("ModelPicker: lineups", () => {
   });
 });
 
+describe("ModelPicker: an unreadable lineups file", () => {
+  it("says why the lineups are missing instead of showing none", async () => {
+    ipc.listLineups.mockRejectedValue("/repo/.oxen-harness/lineups.json isn't a valid lineups file");
+    open();
+    render(<ModelPicker disabled={false} />);
+    await userEvent.click(screen.getByTitle("Switch model or lineup"));
+    expect(await screen.findByRole("alert")).toHaveTextContent("isn't a valid lineups file");
+  });
+});
+
 describe("LineupBuilder", () => {
   it("says what is missing instead of saving a lineup with no name or models", async () => {
     open();
@@ -148,15 +158,22 @@ describe("StagePicker", () => {
     open({ model: "coder", lineup: ipc.lineupInfo() });
     render(<StagePicker disabled={false} />);
     await userEvent.click(screen.getByText("Implement"));
-    const review = screen.getByRole("option", { name: /Review/ });
-    expect(within(review).getByText("finder")).toBeInTheDocument();
-    expect(within(review).getByText("looks for problems in the diff")).toBeInTheDocument();
-    await userEvent.click(review);
+    // Only the stages a chat can sit in are choices; review and verify are
+    // listed for their models and how to run them.
+    const choices = screen.getAllByRole("option").map((o) => o.textContent ?? "");
+    expect(choices).toHaveLength(3);
+    expect(choices.map((c) => /^(Plan|Implement|Fix)/.exec(c)?.[0])).toEqual(["Plan", "Implement", "Fix"]);
+    expect(screen.getByText("run with /code-review")).toBeInTheDocument();
+    expect(screen.getByText(/Verify checks each finding is real/)).toBeInTheDocument();
+    const fix = screen.getByRole("option", { name: /Fix/ });
+    expect(within(fix).getByText("coder")).toBeInTheDocument();
+    expect(within(fix).getByText("fixes the findings you choose")).toBeInTheDocument();
+    await userEvent.click(fix);
 
-    expect(ipc.setSessionStage).toHaveBeenCalledWith(SESSION, "review");
+    expect(ipc.setSessionStage).toHaveBeenCalledWith(SESSION, "fix");
     const state = useStore.getState();
-    expect(state.session?.lineup?.stage).toBe("review");
-    expect(state.session?.model).toBe("finder");
+    expect(state.session?.lineup?.stage).toBe("fix");
+    expect(state.session?.model).toBe("coder");
   });
 
   it("says so when the switch is refused", async () => {
@@ -183,10 +200,24 @@ describe("PlanModeButton", () => {
     expect(planning).toHaveClass("picker-accent");
 
     useStore.setState({ plans: { [SESSION]: { session: SESSION, path: "p.md", text: "# p" } } });
+    // While planning, the button opens the two ways out.
     await userEvent.click(planning);
+    await userEvent.click(screen.getByText("Leave plan mode"));
     expect(ipc.setPlanMode).toHaveBeenLastCalledWith(SESSION, false);
     // Leaving plan mode puts the waiting plan away with it.
     await waitFor(() => expect(useStore.getState().plans[SESSION]).toBeUndefined());
+  });
+
+  it("can approve the newest plan when its card is gone (after a reload)", async () => {
+    open({ plan_mode: true });
+    render(<PlanModeButton disabled={false} />);
+    await userEvent.click(screen.getByRole("button", { name: "Planning" }));
+    await userEvent.click(screen.getByText("Approve the newest plan and run it"));
+    // No card means no path: the backend approves the newest plan on disk.
+    expect(ipc.approvePlan).toHaveBeenCalledWith(SESSION, undefined);
+    await waitFor(() =>
+      expect(ipc.runTurn).toHaveBeenCalledWith(SESSION, "<approved-plan>run it</approved-plan>", []),
+    );
   });
 
   it("names the planning model for a chat on a lineup, and reports a refusal in the chat", async () => {

@@ -16,7 +16,9 @@ use std::path::Path;
 
 use harness_agent::{Agent, ModelRoles, PlanVerdict, StageModel};
 use harness_protocol::{LineupInfo, LineupSeat, ProtocolEvent, SessionInfo};
-use harness_runtime::lineups::{ChatLineup, Entry, Files, Lineup, Scope, Stage};
+use harness_runtime::lineups::{
+    follow_up, ChatLineup, Entry, Files, Follow, Lineup, Scope, Stage, TurnEnd, AUTO_FIX_PROMPT,
+};
 use harness_store::{LINEUP_STATE, MODE_CLOUD, MODE_LOCAL, PLAN_MODE_STATE};
 
 use crate::service::{installed_local_id, lock_between_turns, SessionService};
@@ -42,6 +44,9 @@ pub(crate) enum AfterTurn {
     /// Review what the turn changed.
     Review,
 }
+
+/// The prompt of an auto lineup's fix turn.
+pub(crate) const FIX_PROMPT: &str = AUTO_FIX_PROMPT;
 
 /// The stage as an agent runs it.
 fn stage_model(chat: &ChatLineup, stage: Stage) -> StageModel {
@@ -86,8 +91,16 @@ impl SessionService {
     }
 
     /// Every lineup `session` can pick: the user's, then its project's.
-    pub fn lineups(&self, session: &str) -> Vec<Entry> {
-        self.lineup_files(session).list()
+    /// Fails, naming the file, when one of them can't be parsed: a picker
+    /// that quietly listed nothing would look like the lineups were gone.
+    pub fn lineups(&self, session: &str) -> Result<Vec<Entry>, String> {
+        let files = self.lineup_files(session);
+        let problems = files.problems();
+        if problems.is_empty() {
+            Ok(files.list())
+        } else {
+            Err(problems.join("; "))
+        }
     }
 
     /// Save a lineup and return the refreshed list.
@@ -130,16 +143,11 @@ impl SessionService {
 
     /// Whether `session` is held in plan mode, as recorded: the truth for a
     /// chat whose agent isn't in memory.
-    pub(crate) fn recorded_plan_mode(&self, session: &str) -> bool {
-        self.store()
-            .ok()
-            .and_then(|store| {
-                store
-                    .session_state::<bool>(session, PLAN_MODE_STATE)
-                    .ok()
-                    .flatten()
-            })
-            .unwrap_or(false)
+    pub(crate) fn recorded_plan_mode(&self, session: &str) -> Result<bool, String> {
+        self.store()?
+            .session_state::<bool>(session, PLAN_MODE_STATE)
+            .map(|on| on.unwrap_or(false))
+            .map_err(|e| format!("reading plan mode for session {session}: {e}"))
     }
 
     fn record_plan_mode(&self, session: &str, on: bool) -> Result<(), String> {
@@ -203,7 +211,7 @@ impl SessionService {
         let base_model = current
             .map(|chat| chat.base_model)
             .unwrap_or_else(|| agent.model().to_string());
-        let mut chat = ChatLineup::new(lineup, base_model);
+        let mut chat = ChatLineup::new(lineup, base_model, saved);
         let stage = if agent.plan_mode() {
             Stage::Plan
         } else {
@@ -243,7 +251,7 @@ impl SessionService {
         self.store()?
             .clear_session_state(&session, LINEUP_STATE)
             .map_err(|e| format!("clearing the lineup of session {session}: {e}"))?;
-        agent.leave_lineup(None);
+        agent.leave_lineup();
         agent.set_roles(self.roles_for(None));
         if let Some(spawner) = self.fleet_spawner_for(&session) {
             spawner.follow(agent);
@@ -264,7 +272,11 @@ impl SessionService {
         }
     }
 
-    /// Move a chat to `stage` by hand.
+    /// Move a chat to `stage` by hand. Plan is plan mode (the tree locks),
+    /// implement leaves it, and fix puts the next turn on the fix model.
+    /// Review and verify are not places a chat can sit: they run in fresh
+    /// contexts when a review is asked for, so picking one is refused with
+    /// how to get there.
     pub async fn set_session_stage(
         &self,
         session: &str,
@@ -273,11 +285,26 @@ impl SessionService {
         let stage = Stage::parse(stage).ok_or_else(|| {
             format!("`{stage}` isn't a stage; stages are plan, implement, review, verify, fix")
         })?;
+        match stage {
+            Stage::Plan => return self.set_plan_mode(session, true).await,
+            Stage::Review | Stage::Verify => {
+                return Err(format!(
+                    "the {} stage runs when you ask for a code review (/code-review); a chat \
+                     can be moved to plan, implement or fix",
+                    stage.name()
+                ))
+            }
+            Stage::Implement | Stage::Fix => {}
+        }
         let arc = self.agent_or_build(session).await?;
         let mut agent = lock_between_turns(&arc)?;
         let mut chat = self
             .chat_lineup(session)?
             .ok_or_else(|| "this chat has no lineup; pick one first".to_string())?;
+        if agent.plan_mode() {
+            agent.leave_plan_mode().map_err(|e| e.to_string())?;
+            self.record_plan_mode(session, false)?;
+        }
         chat.fix_next = stage == Stage::Fix;
         self.enter_stage(&mut agent, &mut chat, stage, "stage chosen")
             .await?;
@@ -404,7 +431,8 @@ impl SessionService {
     /// latch, and its lineup's stage on its spend. The model is already
     /// right, since the session row names it.
     pub(crate) fn restore_lineup(&self, session: &str, agent: &mut Agent) -> Result<(), String> {
-        if self.recorded_plan_mode(session) && !agent.plan_mode() {
+        // A read that fails must not unlock a tree the chat left locked.
+        if self.recorded_plan_mode(session)? && !agent.plan_mode() {
             if let Some(gate) = agent.permission_gate() {
                 gate.set_plan_mode(true);
             }
@@ -435,7 +463,7 @@ impl SessionService {
         let Some(lineup) = self.lineup_files(&session).find(&name) else {
             return;
         };
-        let mut chat = ChatLineup::new(lineup, agent.model().to_string());
+        let mut chat = ChatLineup::new(lineup, agent.model().to_string(), true);
         if let Err(e) = self
             .enter_stage(agent, &mut chat, Stage::Implement, "lineup chosen")
             .await
@@ -484,7 +512,17 @@ impl SessionService {
                 });
             }
         }
-        self.enter_stage(agent, &mut chat, stage, reason).await
+        let planned_by_check = stage == Stage::Plan && !turn.stage.eq(&Stage::Plan);
+        let entered = self.enter_stage(agent, &mut chat, stage, reason).await;
+        if entered.is_err() && planned_by_check {
+            // The user never asked for plan mode: a check whose stage can't
+            // be entered must not leave their tree locked.
+            if let Some(gate) = agent.permission_gate() {
+                gate.set_plan_mode(false);
+            }
+            self.record_plan_mode(&session, false)?;
+        }
+        entered
     }
 
     /// The review and verify models for a chat's lineup, when it has one.
@@ -544,97 +582,140 @@ impl SessionService {
             .await
     }
 
-    /// What a chat has spent so far, in dollars, as far as it can be priced.
-    fn spent_usd(&self, session: &str) -> f64 {
-        let Ok(store) = self.store() else {
-            return 0.0;
-        };
-        let rows = store.usage_for_tree_by_model(session).unwrap_or_default();
-        harness_store::spend::price_rows(&rows, true, harness_local::rates::lookup)
-            .price
-            .usd()
-            .unwrap_or(0.0)
+    /// What a chat has spent so far on model calls, subagents included.
+    fn spent(&self, session: &str) -> Result<harness_store::spend::Price, String> {
+        let rows = self
+            .store()?
+            .usage_for_tree_by_model(session)
+            .map_err(|e| format!("reading what session {session} has spent: {e}"))?;
+        Ok(harness_store::spend::price_rows(&rows, true, harness_local::rates::lookup).price)
     }
 
-    /// Whether an auto run has reached its lineup's dollar cap. Says so in
-    /// the chat the first time, so a stopped run explains itself.
+    /// Whether an auto run must stop before `next` because of its lineup's
+    /// dollar cap, saying why in the chat. A cap is a promise not to spend
+    /// past a figure, so it also stops a run whose spend can't be read or
+    /// priced at all: carrying on would turn "unknown" into "under the cap".
     fn over_cap(&self, session: &str, chat: &ChatLineup, next: &str) -> bool {
         let Some(cap) = chat.lineup.max_usd else {
             return false;
         };
-        let spent = self.spent_usd(session);
-        if spent < cap {
-            return false;
-        }
+        let name = &chat.lineup.name;
+        let text = match self.spent(session).map(|price| (price.usd(), price)) {
+            Ok((Some(spent), _)) if spent < cap => return false,
+            Ok((Some(spent), _)) => format!(
+                "Stopped before {next}: this chat has spent ${spent:.2}, and the {name} \
+                 lineup's cap is ${cap:.2}. Raise max_usd or continue by hand."
+            ),
+            Ok((None, price)) => format!(
+                "Stopped before {next}: the {name} lineup has a ${cap:.2} cap, and this chat's \
+                 spend can't be priced (no rate on record for {}). Continue by hand, or remove \
+                 the cap.",
+                match price.unpriced() {
+                    [] => "its models yet".to_string(),
+                    models => models.join(", "),
+                }
+            ),
+            Err(e) => {
+                format!("Stopped before {next}: the {name} lineup has a ${cap:.2} cap, and {e}.")
+            }
+        };
         self.sink.emit(ProtocolEvent::Notice {
             session: session.to_string(),
             kind: "lineup_cap".into(),
-            text: format!(
-                "Stopped before {next}: this chat has spent ${spent:.2}, and the {} lineup's \
-                 cap is ${cap:.2}. Raise max_usd or continue by hand.",
-                chat.lineup.name
-            ),
+            text,
         });
         true
     }
 
-    /// Decide what follows a turn that just succeeded.
+    /// Decide what follows a turn that just ended (the rule itself is
+    /// [`follow_up`]; this is the host acting on it).
     ///
     /// A plan-mode turn that left a plan on disk announces it (`plan.ready`)
     /// so a client can offer to approve it; an auto lineup approves it and
     /// runs it. An auto lineup's implementing turn that changed the tree is
-    /// followed by a review, once per user message (`reviewed`).
+    /// followed by a review, once per user message (`reviewed`). A turn that
+    /// was `cut_short` is followed by nothing.
     pub(crate) async fn after_turn(
         &self,
         session: &str,
         started: std::time::SystemTime,
         changed_tree: bool,
         reviewed: bool,
+        cut_short: bool,
     ) -> AfterTurn {
-        let Some(arc) = self.agent_for(session).await else {
+        // A background chat's idle agent may have been dropped the moment
+        // its turn ended; rebuild it rather than letting an auto run stop
+        // there. A rebuilt agent has no plan-mode latch until it is
+        // restored from what the chat recorded.
+        let Ok(arc) = self.agent_or_build(session).await else {
             return AfterTurn::Wait;
         };
+        // Held by a turn the user has already started: that turn decides.
         let Ok(mut agent) = arc.try_lock() else {
             return AfterTurn::Wait;
         };
+        if self.restore_lineup(session, &mut agent).is_err() {
+            return AfterTurn::Wait;
+        }
         let chat = self.chat_lineup(session).ok().flatten();
-        let auto = chat.as_ref().is_some_and(|chat| chat.lineup.auto);
-        if agent.plan_mode() {
-            let root = self.session_workspace(session);
-            let Some((path, text)) = fresh_plan(&root, started) else {
-                return AfterTurn::Wait;
-            };
-            self.sink.emit(ProtocolEvent::PlanReady {
+        let root = self.session_workspace(session);
+        let plan = agent
+            .plan_mode()
+            .then(|| fresh_plan(&root, started))
+            .flatten();
+        let follow = follow_up(
+            chat.as_ref(),
+            TurnEnd {
+                cut_short,
+                plan_mode: agent.plan_mode(),
+                wrote_plan: plan.is_some(),
+                changed_tree,
+                reviewed,
+                unattended: false,
+            },
+        );
+        let notice = |kind: &str, text: String| {
+            self.sink.emit(ProtocolEvent::Notice {
                 session: session.to_string(),
-                path: path.clone(),
+                kind: kind.into(),
                 text,
             });
-            let Some(chat) = chat.filter(|_| auto) else {
-                return AfterTurn::Wait;
-            };
-            if self.over_cap(session, &chat, "running the plan") {
-                return AfterTurn::Wait;
-            }
-            return match self.approve_plan_on(&mut agent, Some(&path)).await {
-                Ok(approved) => AfterTurn::Turn(approved.prompt),
-                Err(e) => {
-                    self.sink.emit(ProtocolEvent::Notice {
-                        session: session.to_string(),
-                        kind: "plan_not_approved".into(),
-                        text: format!("Couldn't start the plan automatically: {e}"),
-                    });
-                    AfterTurn::Wait
+        };
+        match (follow, chat, plan) {
+            (Follow::PlanReady { approve }, chat, Some((path, text))) => {
+                self.sink.emit(ProtocolEvent::PlanReady {
+                    session: session.to_string(),
+                    path: path.clone(),
+                    text,
+                });
+                let Some(chat) = chat.filter(|_| approve) else {
+                    return AfterTurn::Wait;
+                };
+                if self.over_cap(session, &chat, "running the plan") {
+                    return AfterTurn::Wait;
                 }
-            };
-        }
-        match chat {
-            Some(chat)
-                if auto
-                    && !reviewed
-                    && changed_tree
-                    && chat.stage == Stage::Implement
-                    && !self.over_cap(session, &chat, "the review") =>
-            {
+                match self.approve_plan_on(&mut agent, Some(&path)).await {
+                    Ok(approved) => AfterTurn::Turn(approved.prompt),
+                    Err(e) => {
+                        notice(
+                            "plan_not_approved",
+                            format!("Couldn't start the plan automatically: {e}"),
+                        );
+                        AfterTurn::Wait
+                    }
+                }
+            }
+            (Follow::PlanMissing, _, _) => {
+                notice(
+                    "plan_missing",
+                    "This turn was meant to write a plan and didn't, so there is nothing to \
+                     approve. The tree is still read-only: ask for the plan again, or turn plan \
+                     mode off."
+                        .to_string(),
+                );
+                AfterTurn::Wait
+            }
+            (Follow::Review, Some(chat), _) if !self.over_cap(session, &chat, "the review") => {
                 AfterTurn::Review
             }
             _ => AfterTurn::Wait,
@@ -713,9 +794,3 @@ fn fresh_plan(root: &Path, since: std::time::SystemTime) -> Option<(String, Stri
     let text = harness_agent::plan_mode::read_plan(&path).ok()?;
     Some((harness_agent::plan_mode::display_plan(root, &path), text))
 }
-
-/// The prompt an auto lineup's fix turn runs after a review found problems.
-pub(crate) const AUTO_FIX_PROMPT: &str = "Fix every finding in the review above that is marked \
-    CONFIRMED. For a finding marked PLAUSIBLE, check it against the code first and fix it only if \
-    it is real. When you are done, say which findings you fixed, which you left and why, and how \
-    you checked each fix.";

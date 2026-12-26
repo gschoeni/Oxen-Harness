@@ -118,6 +118,14 @@ pub struct Agent {
     /// The session whose usage ledger this agent's spend lands in, when it is
     /// not this agent's own (see [`Agent::set_usage_session`]).
     usage_session: Option<String>,
+    /// The `seq` of the user message that started the turn now running (or
+    /// the last one run): what every usage row of the turn is filed under,
+    /// however many messages the turn has persisted since.
+    pub(crate) turn_seq: Option<i64>,
+    /// The session's own reasoning effort, kept while a lineup stage
+    /// overrides it so stages that name none (and leaving the lineup) get
+    /// it back.
+    base_effort: Option<Option<String>>,
     /// Model rounds the most recent turn took (see [`Agent::rounds_last_turn`]).
     pub(crate) rounds_last_turn: u32,
     /// Why the most recent turn ended early (see [`TurnStop`]).
@@ -361,6 +369,8 @@ impl Agent {
             last_persisted_seq,
             persist_transcript: true,
             usage_session: None,
+            turn_seq: None,
+            base_effort: None,
             rounds_last_turn: 0,
             stop: None,
             fork_slot: None,
@@ -447,6 +457,8 @@ impl Agent {
             last_persisted_seq,
             persist_transcript: true,
             usage_session: None,
+            turn_seq: None,
+            base_effort: None,
             rounds_last_turn: 0,
             stop: None,
             fork_slot: None,
@@ -741,7 +753,12 @@ impl Agent {
     /// ([`Self::set_client`], [`Self::set_model`] and the limit setters),
     /// since only the host knows where a model is served.
     pub fn enter_stage(&mut self, lineup: &str, stage: &StageModel) {
-        self.config.reasoning_effort = stage.effort.clone();
+        let own = self
+            .base_effort
+            .get_or_insert_with(|| self.config.reasoning_effort.clone())
+            .clone();
+        // A stage that names no effort thinks as the session would.
+        self.config.reasoning_effort = stage.effort.clone().or(own);
         self.set_service_tier(stage.tier.clone());
         self.config.usage_tags = UsageTags {
             lineup: lineup.to_owned(),
@@ -749,12 +766,21 @@ impl Agent {
         };
     }
 
-    /// Leave any lineup: later calls are ledgered under no stage. Effort and
-    /// tier go back to `effort` and the model's default tier.
-    pub fn leave_lineup(&mut self, effort: Option<String>) {
-        self.config.reasoning_effort = effort;
+    /// Leave any lineup: later calls are ledgered under no stage, think at
+    /// the session's own effort again, and run on the model's default tier.
+    pub fn leave_lineup(&mut self) {
+        if let Some(own) = self.base_effort.take() {
+            self.config.reasoning_effort = own;
+        }
         self.set_service_tier(None);
         self.config.usage_tags = UsageTags::default();
+    }
+
+    /// Whether the most recent turn was cut short: stopped by the user (its
+    /// cancel token fired) or by a budget or loop guard. Nothing should
+    /// follow such a turn automatically.
+    pub fn last_turn_cut_short(&self) -> bool {
+        self.cancel.is_cancelled() || self.stop.is_some()
     }
 
     /// The lineup and stage this agent's calls are ledgered under.
@@ -1165,7 +1191,7 @@ impl Agent {
         let started = std::time::Instant::now();
         let client = self
             .config
-            .client_for(model, &self.config.model, &self.client);
+            .client_for(model, &self.config.model, &self.client)?;
         let assembled = client
             .stream_chat(&request, &CancellationToken::new(), |_| {})
             .await?;
@@ -1224,7 +1250,7 @@ impl Agent {
         })?;
         let client = self
             .config
-            .client_for(&config.model, &self.config.model, &self.client);
+            .client_for(&config.model, &self.config.model, &self.client)?;
         let mut side = Agent::new(
             client,
             subagent_tools(self.tools.clone()),
@@ -1275,7 +1301,7 @@ impl Agent {
                     .as_deref()
                     .unwrap_or_else(|| model.split('@').next().unwrap_or(model)),
                 request_id: &request_id,
-                turn_seq: self.current_turn_seq(),
+                turn_seq: self.turn_seq,
                 rate: self.config.price_book.as_ref().and_then(|b| b.rate(model)),
             },
         );

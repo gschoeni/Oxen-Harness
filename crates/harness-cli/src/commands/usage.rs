@@ -67,13 +67,14 @@ struct FormatArgs {
 /// `7d`, `12h`, `30m` as a number of seconds.
 fn parse_age(age: &str) -> Result<i64> {
     let age = age.trim();
-    let (digits, unit) = age.split_at(age.len().saturating_sub(1));
-    let per = match unit {
-        "d" => 86_400,
-        "h" => 3_600,
-        "m" => 60,
+    let mut digits = age.chars();
+    let per = match digits.next_back() {
+        Some('d') => 86_400,
+        Some('h') => 3_600,
+        Some('m') => 60,
         _ => bail!("--since takes an age like 7d, 12h or 30m, not `{age}`"),
     };
+    let digits = digits.as_str();
     let n: i64 = digits
         .parse()
         .map_err(|_| anyhow::anyhow!("--since takes an age like 7d, 12h or 30m, not `{age}`"))?;
@@ -773,6 +774,9 @@ mod tests {
         assert_eq!(parse_age("12h").unwrap(), 12 * 3_600);
         assert_eq!(parse_age("30m").unwrap(), 1_800);
         assert!(parse_age("soon").is_err());
+        // A multibyte last character is an error, not a panic.
+        assert!(parse_age("7д").is_err());
+        assert!(parse_age("").is_err());
         let error = parse_group("colour").unwrap_err().to_string();
         assert!(
             error.contains("stage") && error.contains("lineup"),

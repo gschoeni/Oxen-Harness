@@ -59,6 +59,13 @@ pub enum AgentError {
         reason: Option<String>,
         source: Box<LlmError>,
     },
+    /// A model other than the session's was asked for, and the host says it
+    /// can't be reached right now (a local model that isn't loaded, an
+    /// endpoint with no credentials). Sending the call to the session's
+    /// endpoint instead would reach the wrong server under a name it has
+    /// never heard of.
+    #[error("{model} can't be reached: {reason}")]
+    ModelUnavailable { model: String, reason: String },
     #[error("{model} stopped the response due to a content filter (content_filter)")]
     ContentFiltered { model: String },
     #[error("{}", empty_reply_message(model, *attempts, *output_cap))]

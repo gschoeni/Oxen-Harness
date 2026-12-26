@@ -207,9 +207,11 @@ pub(crate) async fn run_turn_and_drain(
         if run_one_and_drain(agent, request, ui, queue, carryover).await? {
             return Ok(true);
         }
-        // An interrupted or failed turn hands control back: nothing follows
-        // it automatically.
-        if ends_mid_turn(agent.messages()) {
+        // An interrupted, stopped or failed turn hands control back: nothing
+        // follows it automatically. (A Ctrl-C that lands while prose streams
+        // leaves a complete-looking transcript, so the transcript's shape
+        // alone can't tell.)
+        if ends_mid_turn(agent.messages()) || agent.last_turn_cut_short() {
             return Ok(false);
         }
         let changed = watch.is_some() && crate::lineup::watch_tree(agent, false) != watch;

@@ -10,6 +10,11 @@ export const STAGE_BLURB: Record<LineupStage, string> = {
   fix: "fixes the findings you choose",
 };
 
+/** The stages a chat can be moved to by hand. Review and verify are not
+ *  places a chat sits: they run, in fresh contexts, when a review is asked
+ *  for. */
+export const MANUAL_STAGES: readonly LineupStage[] = ["plan", "implement", "fix"];
+
 /** The stage whose model a stage takes when it names none of its own.
  *  Implement has no parent: it runs on the chat's model. Mirrors
  *  `harness_runtime::lineups::Stage::inherits`. */
@@ -29,9 +34,13 @@ export function blankLineup(name = ""): Lineup {
   return { name, stages: LINEUP_STAGES.map((stage) => ({ stage })) };
 }
 
+/** Stage names match as the backend matches them: case and padding aside.
+ *  A hand-edited `"Plan"` is the plan stage, not a second, unknown one. */
+const isStage = (written: string, stage: string) => written.trim().toLowerCase() === stage;
+
 /** The model a stage names for itself, or null when it inherits. */
 export function ownModel(lineup: Lineup, stage: LineupStage): string | null {
-  const model = lineup.stages.find((s) => s.stage === stage)?.model?.trim();
+  const model = lineup.stages.find((s) => isStage(s.stage, stage))?.model?.trim();
   return model ? model : null;
 }
 
@@ -48,14 +57,14 @@ export function stageModel(lineup: Lineup, stage: LineupStage, chatModel: string
  *  stay in running order; ones this build doesn't know are kept as they are. */
 export function withStageModel(lineup: Lineup, stage: LineupStage, model: string | null): Lineup {
   const next = model?.trim() || null;
-  const existing = lineup.stages.find((s) => s.stage === stage);
+  const existing = lineup.stages.find((s) => isStage(s.stage, stage));
   const updated = existing
-    ? { ...existing, model: next, tier: existing.model === next ? existing.tier : null }
+    ? { ...existing, stage, model: next, tier: existing.model === next ? existing.tier : null }
     : { stage, model: next };
   const known = LINEUP_STAGES.map((name) =>
-    name === stage ? updated : (lineup.stages.find((s) => s.stage === name) ?? { stage: name }),
+    name === stage ? updated : (lineup.stages.find((s) => isStage(s.stage, name)) ?? { stage: name }),
   );
-  const custom = lineup.stages.filter((s) => !(LINEUP_STAGES as readonly string[]).includes(s.stage));
+  const custom = lineup.stages.filter((s) => !LINEUP_STAGES.some((name) => isStage(s.stage, name)));
   return { ...lineup, stages: [...known, ...custom] };
 }
 

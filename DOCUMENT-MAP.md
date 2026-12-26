@@ -141,6 +141,7 @@ oxen-harness/
 - `crates/harness-agent/src/{plan_mode.rs,agent/plan_check.rs}` — plan mode shared by every front end, and the one-call check that decides whether a prompt is planned first.
 - `crates/harness-host/src/lineup.rs` and `crates/harness-cli/src/lineup.rs` — each host's side of lineups: swapping the agent between stage models, auto runs, the dollar cap, `/lineup`.
 - `app/src/features/lineups/` — the desktop's lineup builder, stage picker, plan button and plan card, and the spend-by-stage table.
+- `scripts/mock-lineup-endpoint.py` — an offline model endpoint that answers by model name, for trying lineups with no key or spend.
 - `plans/lineups.md` — named sets of stage models (plan, implement, review, verify, fix): decisions, cost-tracking rules, and build order.
 - `plans/harbor-pilot-2026-12-23.md` — pilot results, discarded experiments, limitations and release checks.
 - `plans/harness2-lessons-2026-12-23.md` — Harness² findings, HTTPX and TOML evidence, and new evaluation proposals.

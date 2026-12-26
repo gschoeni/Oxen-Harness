@@ -227,3 +227,11 @@ p.lineup-problems {
   gap: var(--space-1);
   margin-bottom: var(--space-3);
 }
+
+/* Review and verify in the stage menu: shown for their models, not pickable. */
+.stage-info {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-3);
+  text-align: left;
+}

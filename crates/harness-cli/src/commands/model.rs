@@ -235,7 +235,7 @@ pub(crate) async fn handle_repl(rest: Option<String>, agent: &mut Agent, ui: &Ui
     // Picking one model is choosing to leave the lineup.
     if crate::lineup::chat(agent).is_some() {
         crate::lineup::forget(agent)?;
-        crate::lineup::forget_default();
+        crate::lineup::forget_default(ui);
         println!("  {}", ui.dim("lineup off: this chat is on one model now"));
     }
     if let Some(local_id) = crate::local::installed_local(id) {

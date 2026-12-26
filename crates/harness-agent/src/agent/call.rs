@@ -584,6 +584,7 @@ pub(super) fn error_kind(e: &AgentError) -> &'static str {
         AgentError::ContextWindowExceeded { .. } => "context_window_exceeded",
         AgentError::RetriesExhausted { .. } => "retries_exhausted",
         AgentError::LocalServerGone { .. } => "local_server_gone",
+        AgentError::ModelUnavailable { .. } => "model_unavailable",
         AgentError::TimedOut { .. } => "timed_out",
         AgentError::ContentFiltered { .. } => "content_filter",
         AgentError::EmptyReply { .. } => "empty_reply",
@@ -922,6 +923,14 @@ mod tests {
         assert_eq!(call.model, "backup-model");
         assert_eq!(call.requested_model, "claude-opus-4-8");
         assert!(call.turn_seq.is_some());
+        // The row carries the seq of the user message that started the turn,
+        // not of whatever message the turn persisted last.
+        assert_eq!(call.turn_seq, agent.turn_seq);
+        let persisted = store.messages(&session).unwrap().len() as i64;
+        assert!(
+            call.turn_seq.unwrap() < persisted - 1,
+            "the reply was persisted after the turn's first message"
+        );
         let expected =
             call.prompt_tokens as f64 * 0.000_001 + call.completion_tokens as f64 * 0.000_002;
         assert_eq!(
@@ -983,6 +992,7 @@ mod tests {
                         context_window: Some(50_000),
                         max_output_tokens: None,
                         accepts_images: Some(false),
+                        unavailable: None,
                     })
                 })),
                 ..AgentConfig::default()
@@ -1070,7 +1080,7 @@ mod tests {
         assert_eq!(calls[0].model, "planner@ultrafast");
 
         // Leaving the lineup clears all three.
-        agent.leave_lineup(None);
+        agent.leave_lineup();
         assert_eq!(agent.usage_tags(), &crate::UsageTags::default());
         assert_eq!(agent.service_tier(), None);
     }

@@ -2459,3 +2459,14 @@ only. A lineup alternating two local models reloads at every move, and the
 terminal cannot review on a local model the chat is not already running.
 A headless run prints its per-stage cost table to stderr as text; there is
 no JSON form of it yet (`usage --session <id> --by stage --json` has one).
+
+**After review (same day):** an independent read of the branch found that
+an auto run kept going after a stopped turn, that a retry or a background
+delivery could spend the one-turn fix stage, that moving to a stage by hand
+was undone by the next turn, that the dollar cap passed when spend couldn't
+be priced, and that a malformed `lineups.json` would be saved over. All
+fixed, with regression tests. Two rules came out of it. What follows a turn
+is one function, `harness_runtime::lineups::follow_up`, that both hosts
+call, so they cannot disagree about when a run continues. And a model the
+host knows but cannot reach is an error (`AgentError::ModelUnavailable`),
+never a call sent to the session's endpoint under that model's name.

@@ -794,6 +794,9 @@ interface AppState {
   /** The saved lineups the chat in view can pick (the user's, then its
    *  project's). Refreshed when a picker opens. */
   lineups: LineupEntry[];
+  /** Why the lineups couldn't be listed (a lineups file that won't parse),
+   *  or null. The last good list stays in `lineups`. */
+  lineupsError: string | null;
   loadLineups: () => Promise<void>;
   /** Save a lineup, and with `use` put the chat in view on it. */
   saveLineup: (lineup: Lineup, scope?: "user" | "project", use?: boolean) => Promise<void>;
@@ -1566,6 +1569,7 @@ export const useStore = create<AppState>((rawSet, get) => {
     projects: [],
     cloudModels: [],
     lineups: [],
+    lineupsError: null,
     plans: {},
     localSwitch: null,
     downloads: {},
@@ -1988,9 +1992,13 @@ export const useStore = create<AppState>((rawSet, get) => {
     loadLineups: async () => {
       const session = get().session?.session_id;
       if (!session) return;
-      // A failed read leaves the last list showing rather than emptying it.
-      const lineups = await listLineups(session).catch(() => null);
-      if (lineups) set({ lineups });
+      // A failed read leaves the last list showing rather than emptying it,
+      // and says why: a file that won't parse must not look like no lineups.
+      try {
+        set({ lineups: await listLineups(session), lineupsError: null });
+      } catch (e) {
+        set({ lineupsError: String(e) });
+      }
     },
 
     saveLineup: async (lineup, scope = "user", use = false) => {

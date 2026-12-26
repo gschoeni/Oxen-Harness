@@ -1059,15 +1059,58 @@ async fn lineups_stages_plan_mode_and_usage_over_http() {
     assert_eq!(approved["path"], ".oxen-harness/plans/p.md");
     assert!(approved["prompt"].as_str().unwrap().contains("Do it."));
 
-    // A stage can be picked by hand, and an unknown one is refused by name.
-    let info: Value = post(at("stage"), json!({"stage": "review"}))
+    // A chat can be moved by hand to a stage it can sit in. Review runs
+    // when a review is asked for, and an unknown stage is refused by name.
+    let info: Value = post(at("stage"), json!({"stage": "fix"}))
         .await
         .json()
         .await
         .unwrap();
-    assert_eq!(info["lineup"]["stage"], "review");
+    assert_eq!(info["lineup"]["stage"], "fix");
+    let review = post(at("stage"), json!({"stage": "review"})).await;
+    assert!(!review.status().is_success());
+    assert!(review.text().await.unwrap().contains("/code-review"));
     let bad = post(at("stage"), json!({"stage": "deploy"})).await;
     assert!(bad.text().await.unwrap().contains("isn't a stage"));
+    // Moving to plan by hand is plan mode: the tree locks.
+    let info: Value = post(at("stage"), json!({"stage": "plan"}))
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        (&info["plan_mode"], &info["model"]),
+        (&json!(true), &json!("planner"))
+    );
+    let info: Value = post(at("stage"), json!({"stage": "implement"}))
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        (&info["plan_mode"], &info["model"]),
+        (&json!(false), &json!("coder"))
+    );
+
+    // A lineups file that can't be parsed is named, not shown as empty.
+    std::fs::write(
+        workspace.path().join(".oxen-harness/lineups.json"),
+        "{ not json",
+    )
+    .unwrap();
+    let broken = client()
+        .get(at("lineups"))
+        .bearer_auth(TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert!(!broken.status().is_success());
+    assert!(broken
+        .text()
+        .await
+        .unwrap()
+        .contains("isn't a valid lineups file"));
+    std::fs::remove_file(workspace.path().join(".oxen-harness/lineups.json")).unwrap();
 
     // The chat's spend by stage: one planning call, and the rows sum to the
     // total.

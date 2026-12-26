@@ -2,14 +2,16 @@ import { useState } from "react";
 import { ChevronDown, Milestone } from "lucide-react";
 import { Button } from "../../components/ui";
 import { Menu, MenuHead, MenuItem, useMenuState } from "../../components/ui/Menu";
-import { STAGE_BLURB, stageName } from "../../lib/lineups";
+import { MANUAL_STAGES, STAGE_BLURB, stageName } from "../../lib/lineups";
 import { useStore } from "../../lib/store";
 import type { LineupStage } from "../../lib/types";
 
 /** Beside the model picker, for a chat on a lineup: the stage it is in, and
  *  a menu of every stage with the model it runs on. The harness moves between
  *  stages by itself (plan mode, a plan approved, a review's findings); this
- *  is for moving by hand. Hidden for a chat on a single model. */
+ *  is for moving by hand, to the stages a chat can sit in. Plan is plan mode
+ *  (the tree locks); review and verify are listed for their models but run
+ *  only when a review is asked for. Hidden for a chat on a single model. */
 export function StagePicker({ disabled }: { disabled: boolean }) {
   const lineup = useStore((s) => s.session?.lineup);
   const changeStage = useStore((s) => s.changeStage);
@@ -64,17 +66,30 @@ export function StagePicker({ disabled }: { disabled: boolean }) {
       {open && (
         <Menu className="picker-menu">
           <MenuHead aside={lineup.auto && "runs without stopping"}>{lineup.name} · stages</MenuHead>
-          {lineup.seats.map((seat) => (
-            <MenuItem
-              key={seat.stage}
-              active={seat.stage === lineup.stage}
-              name={stageName(seat.stage)}
-              description={STAGE_BLURB[seat.stage]}
-              title={[seat.model, seat.effort && `${seat.effort} effort`, seat.tier].filter(Boolean).join(" · ")}
-              hint={<span className="menu-rate-note">{seat.model}</span>}
-              onSelect={() => pick(seat.stage)}
-            />
-          ))}
+          {lineup.seats
+            .filter((seat) => MANUAL_STAGES.includes(seat.stage))
+            .map((seat) => (
+              <MenuItem
+                key={seat.stage}
+                active={seat.stage === lineup.stage}
+                name={stageName(seat.stage)}
+                description={STAGE_BLURB[seat.stage]}
+                title={[seat.model, seat.effort && `${seat.effort} effort`, seat.tier].filter(Boolean).join(" · ")}
+                hint={<span className="menu-rate-note">{seat.model}</span>}
+                onSelect={() => pick(seat.stage)}
+              />
+            ))}
+          <MenuHead aside="run with /code-review">Review</MenuHead>
+          {lineup.seats
+            .filter((seat) => !MANUAL_STAGES.includes(seat.stage))
+            .map((seat) => (
+              <div className="menu-empty stage-info" key={seat.stage}>
+                <span>
+                  {stageName(seat.stage)} {STAGE_BLURB[seat.stage]}
+                </span>
+                <span className="menu-rate-note">{seat.model}</span>
+              </div>
+            ))}
           {error && (
             <div className="menu-empty menu-error" role="alert">
               {error}

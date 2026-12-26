@@ -309,6 +309,42 @@ async fn a_chat_on_a_lineup_runs_each_stage_on_its_own_model() {
     assert_eq!(fresh.model, "coder");
     assert_eq!(fresh.lineup.unwrap().name, "frugal");
 
+    // --- A retry continues at the recorded stage; it is not a new turn. -----
+    // (Regression: the one-turn fix flag used to be spent by whatever turn
+    // ran next, so a retried fix turn ran, and was billed, as implement.)
+    let fixing = service.set_session_stage(&chat, "fix").await.unwrap();
+    assert_eq!(fixing.lineup.unwrap().stage, "fix");
+    let refused = server
+        .mock("POST", "/chat/completions")
+        .match_body(mockito::Matcher::Regex("TASK-FIX".into()))
+        .with_status(400)
+        .with_body(r#"{"error":{"title":"bad request"}}"#)
+        .expect(1)
+        .create_async()
+        .await;
+    assert!(service
+        .run_turn(&chat, "TASK-FIX fix 1 and 3".into(), vec![])
+        .await
+        .is_err());
+    refused.assert_async().await;
+    refused.remove_async().await;
+    let retried = reply(&mut server, "coder", "TASK-FIX", "fixed")
+        .expect(1)
+        .create_async()
+        .await;
+    service.retry_turn(&chat).await.unwrap();
+    retried.assert_async().await;
+    assert_eq!(
+        ledger(&store, &chat).last().unwrap(),
+        &row("fix", "turn", "coder")
+    );
+    // Review and verify are not stages a chat can sit in.
+    assert!(service
+        .set_session_stage(&chat, "verify")
+        .await
+        .unwrap_err()
+        .contains("/code-review"));
+
     // --- Picking a single model leaves the lineup. --------------------------
     let info = service.set_session_model(&chat, "solo").await.unwrap();
     assert_eq!((info.model.as_str(), info.lineup), ("solo", None));

@@ -171,6 +171,31 @@ separate polish commit.
 - A local model as a review stage in the terminal when the chat is on a
   different model.
 
+## Try it offline
+
+No API key and no spend: a mock endpoint that answers by model name.
+
+```sh
+scripts/mock-lineup-endpoint.py 18431 /tmp/lineup-requests.log &
+mkdir -p /tmp/lineup-demo && cd /tmp/lineup-demo && git init -q \
+  && echo 'fn a() {}' > a.rs && git add . && git commit -qm init
+export OXEN_HARNESS_DIR=/tmp/lineup-home OXEN_API_KEY=x   # a throwaway config home
+
+# The whole pipeline, unattended, ending with a cost table by stage:
+oxen-harness --base-url http://127.0.0.1:18431 --model coder --workspace . --yolo \
+  --lineup 'plan=planner,implement=coder,review=finder,smol=tiny' -p 'BIG add the feature'
+
+oxen-harness usage --by stage          # the same spend, from the ledger
+oxen-harness usage --by lineup --json
+oxen-harness usage --by session        # find the session id, then:
+oxen-harness usage explain <session>   # every call, with rates and request ids
+cat /tmp/lineup-requests.log           # which model got which request
+```
+
+A prompt without the word BIG is answered directly by `coder`; with it, the
+plan check sends it to `planner` first. Add `max=0.01` to the lineup to see
+the dollar cap stop the run before the plan is implemented.
+
 ## Known costs of the design
 
 - A stage swap in the chat re-reads the transcript uncached, once per swap.

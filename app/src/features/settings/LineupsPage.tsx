@@ -16,6 +16,7 @@ export function LineupsPage() {
   const session = useStore((s) => s.session?.session_id);
   const current = useStore((s) => s.session?.lineup?.name);
   const lineups = useStore((s) => s.lineups);
+  const lineupsError = useStore((s) => s.lineupsError);
   const loadLineups = useStore((s) => s.loadLineups);
   const removeLineup = useStore((s) => s.removeLineup);
   const changeLineup = useStore((s) => s.changeLineup);
@@ -64,6 +65,11 @@ export function LineupsPage() {
           terminal.
         </p>
         {error && <span className="save-status err">{error}</span>}
+        {lineupsError && (
+          <span className="save-status err" role="alert">
+            Lineups couldn't be read: {lineupsError}
+          </span>
+        )}
 
         {!session ? (
           <p className="hint">Open a chat to see the lineups for its project.</p>

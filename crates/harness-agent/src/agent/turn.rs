@@ -305,8 +305,9 @@ impl Agent {
         let mut continuation = ToolContinuation::for_model(&self.config.model);
 
         let started = tokio::time::Instant::now();
+        self.turn_seq = self.current_turn_seq();
         let mut turn = TurnState {
-            turn_seq: self.current_turn_seq(),
+            turn_seq: self.turn_seq,
             ..TurnState::default()
         };
         self.rounds_last_turn = 0;

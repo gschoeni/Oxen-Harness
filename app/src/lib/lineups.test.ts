@@ -50,6 +50,17 @@ describe("lineups: editing", () => {
     expect(stageModel(next, "fix", "chat")).toBe("flash");
   });
 
+  it("reads a hand-capitalized stage as the stage it is, and writes it back normalized", () => {
+    const edited: Lineup = { name: "h", stages: [{ stage: " Plan ", model: "fable" }] };
+    expect(stageModel(edited, "plan", "chat")).toBe("fable");
+    const next = withStageModel(edited, "plan", "other");
+    // One plan entry, not the old one plus a new one the backend would reject.
+    expect(next.stages.filter((s) => s.stage.trim().toLowerCase() === "plan")).toEqual([
+      { stage: "plan", model: "other", tier: null },
+    ]);
+    expect(next.stages).toHaveLength(5);
+  });
+
   it("a new model drops the stage's tier, the same model keeps it, and null inherits again", () => {
     const tiered: Lineup = { name: "t", stages: [{ stage: "plan", model: "fable", tier: "ultrafast" }] };
     expect(withStageModel(tiered, "plan", "fable").stages[0].tier).toBe("ultrafast");

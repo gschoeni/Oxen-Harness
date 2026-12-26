@@ -213,11 +213,11 @@ PUT  /v1/connection    {host, api_key, brave_api_key} → 204 (then refresh-clie
 Lineups (a model for each stage: `plan`, `implement`, `review`, `verify`, `fix`):
 
 ```
-GET    /v1/sessions/{id}/lineups           the lineups this chat can pick: the user's, then its project's, each with `scope`
+GET    /v1/sessions/{id}/lineups           the lineups this chat can pick: the user's, then its project's, each with `scope` (400 naming the file when a lineups file can't be parsed)
 PUT    /v1/sessions/{id}/lineups           {lineup, scope?: "user"|"project"} → the refreshed list (400 names what is wrong)
 DELETE /v1/sessions/{id}/lineups/{name}    ?scope=user|project → the refreshed list
 POST   /v1/sessions/{id}/lineup            {name} a saved lineup, {lineup} an unsaved one, or {} to go back to one model → SessionInfo
-POST   /v1/sessions/{id}/stage             {stage} → SessionInfo — move by hand
+POST   /v1/sessions/{id}/stage             {stage} → SessionInfo — move by hand to `plan` (turns plan mode on), `implement` (turns it off) or `fix`; `review` and `verify` run with `…/review` and are refused here (400)
 POST   /v1/sessions/{id}/plan-mode         {on} → SessionInfo
 POST   /v1/sessions/{id}/plan/approve      {path?} → {path, prompt} — send `prompt` as the chat's next turn
 GET    /v1/sessions/{id}/usage?by=         this chat's spend, subagents included, by `stage` (default) or any `/v1/usage` grouping

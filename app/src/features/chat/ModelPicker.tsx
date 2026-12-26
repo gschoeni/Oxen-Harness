@@ -29,6 +29,7 @@ export function ModelPicker({
   // A chat on a lineup shows the lineup, not whichever stage's model it is on.
   const lineup = useStore((s) => (onStartupChoice ? null : (s.session?.lineup ?? null)));
   const lineups = useStore((s) => s.lineups);
+  const lineupsError = useStore((s) => (onStartupChoice ? null : s.lineupsError));
   const loadLineups = useStore((s) => s.loadLineups);
   const changeLineup = useStore((s) => s.changeLineup);
   const [building, setBuilding] = useState(false);
@@ -323,6 +324,11 @@ export function ModelPicker({
               </>
             )}
 
+            {lineupsError && (
+              <div className="menu-empty menu-error" role="alert">
+                Lineups couldn't be read: {lineupsError}
+              </div>
+            )}
             {nothingFound && <div className="menu-empty">No models match “{query.trim()}”.</div>}
             {refreshError && (
               <div className="menu-empty menu-error" role="alert">

@@ -10,9 +10,13 @@ use tauri::State;
 
 use crate::state::AppState;
 
-/// Every lineup the chat can pick: the user's, then its project's.
+/// Every lineup the chat can pick: the user's, then its project's. Fails,
+/// naming the file, when a lineups file can't be parsed.
 #[tauri::command]
-pub(crate) fn list_lineups(state: State<'_, AppState>, session: String) -> Vec<Entry> {
+pub(crate) fn list_lineups(
+    state: State<'_, AppState>,
+    session: String,
+) -> Result<Vec<Entry>, String> {
     state.lineups(&session)
 }
 

@@ -358,6 +358,10 @@ pub struct ModelEndpoint {
     pub max_output_tokens: Option<usize>,
     /// Whether the model reads images; `None` is unknown (images are sent).
     pub accepts_images: Option<bool>,
+    /// Why the model can't be called right now, when it can't: its calls
+    /// then fail with this reason instead of going to the session's
+    /// endpoint, which serves some other model.
+    pub unavailable: Option<String>,
 }
 
 /// The lookup an [`Endpoints`] wraps: model id → where and how it runs.
@@ -566,21 +570,28 @@ impl AgentConfig {
 
     /// The client `model`'s calls go through: its own endpoint when the host
     /// lists one (a local model beside a cloud chat, or the reverse), else
-    /// `session`, the client the session model uses.
+    /// `session`, the client the session model uses. Fails when the host
+    /// says the model can't be reached, rather than sending its name to an
+    /// endpoint that serves something else.
     pub fn client_for(
         &self,
         model: &str,
         session_model: &str,
         session: &harness_llm::OxenClient,
-    ) -> harness_llm::OxenClient {
+    ) -> Result<harness_llm::OxenClient, crate::AgentError> {
         if model == session_model {
-            return session.clone();
+            return Ok(session.clone());
         }
-        self.endpoints
-            .as_ref()
-            .and_then(|e| e.get(model))
-            .and_then(|e| e.client)
-            .unwrap_or_else(|| session.clone())
+        let Some(endpoint) = self.endpoints.as_ref().and_then(|e| e.get(model)) else {
+            return Ok(session.clone());
+        };
+        if let Some(reason) = endpoint.unavailable {
+            return Err(crate::AgentError::ModelUnavailable {
+                model: model.to_owned(),
+                reason,
+            });
+        }
+        Ok(endpoint.client.unwrap_or_else(|| session.clone()))
     }
 
     /// [`Self::for_subagent`] for one stage of a lineup: the subagent runs on
@@ -705,6 +716,7 @@ mod tests {
                 context_window: Some(64_000),
                 max_output_tokens: Some(8_000),
                 accepts_images: Some(false),
+                unavailable: None,
             })
         })
     }
@@ -738,7 +750,10 @@ mod tests {
             (None, None, None)
         );
         assert_eq!(
-            config.client_for("small", "big", &session).base_url(),
+            config
+                .client_for("small", "big", &session)
+                .unwrap()
+                .base_url(),
             "http://session-endpoint"
         );
 
@@ -755,14 +770,37 @@ mod tests {
             (Some(64_000), Some(8_000), Some(false))
         );
         assert_eq!(
-            config.client_for("small", "big", &session).base_url(),
+            config
+                .client_for("small", "big", &session)
+                .unwrap()
+                .base_url(),
             "http://other-endpoint"
         );
         // The session model never leaves the session's client.
         assert_eq!(
-            config.client_for("big", "big", &session).base_url(),
+            config
+                .client_for("big", "big", &session)
+                .unwrap()
+                .base_url(),
             "http://session-endpoint"
         );
+
+        // A model the host knows but can't reach fails by name, instead of
+        // being sent to the session's endpoint.
+        config.endpoints = Some(Endpoints::new(|model| {
+            Some(ModelEndpoint {
+                client: None,
+                context_window: None,
+                max_output_tokens: None,
+                accepts_images: None,
+                unavailable: Some(format!("{model} isn't loaded")),
+            })
+        }));
+        let error = config
+            .client_for("small", "big", &session)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(error, "small can't be reached: small isn't loaded");
     }
 
     #[test]

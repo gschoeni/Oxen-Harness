@@ -19,6 +19,11 @@ use crate::Agent;
 /// How long the check may hold a turn back before it is skipped.
 const TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 8 });
 
+/// Room for the one-word answer. More than a word's worth, because a model
+/// that thinks before it speaks spends reply tokens on the thinking, and a
+/// cap it exhausts there reads as no answer at all.
+const REPLY_TOKENS: usize = 256;
+
 /// The most of a prompt the check reads. A long paste is judged by its
 /// opening, which is where the request is.
 const PROMPT_CHARS: usize = 4_000;
@@ -56,11 +61,17 @@ impl Agent {
     pub async fn plan_check(&self, prompt: &str) -> PlanVerdict {
         let model = self.config.roles.resolve(Role::Smol, self.model());
         let input = self.plan_check_input(prompt);
-        let request = self.one_shot_with_model(model, INSTRUCTIONS, &input, "plan_check", Some(16));
-        let outcome = tokio::select! {
-            _ = self.cancel.cancelled() => return PlanVerdict::Direct,
-            result = tokio::time::timeout(TIMEOUT, request) => result,
-        };
+        let request = self.one_shot_with_model(
+            model,
+            INSTRUCTIONS,
+            &input,
+            "plan_check",
+            Some(REPLY_TOKENS),
+        );
+        // Bounded by the timeout alone: the agent's cancel token here is the
+        // previous turn's, and a turn the user stopped must not disable the
+        // check for the one after it.
+        let outcome = tokio::time::timeout(TIMEOUT, request).await;
         let failure = match outcome {
             Ok(Ok((reply, _))) => match parse_verdict(&reply) {
                 Some(verdict) => return verdict,

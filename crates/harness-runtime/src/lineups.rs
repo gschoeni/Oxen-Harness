@@ -15,7 +15,7 @@
 
 use std::path::{Path, PathBuf};
 
-use harness_config::{paths, read_versioned, write_versioned};
+use harness_config::{paths, write_versioned};
 use serde::{Deserialize, Serialize};
 
 use crate::RuntimeError;
@@ -447,10 +447,49 @@ impl Files {
         }
     }
 
-    fn read(&self, scope: Scope) -> Vec<Lineup> {
-        self.path(scope)
-            .map(|path| read_versioned::<LineupsFile>(path).1.lineups)
-            .unwrap_or_default()
+    /// The lineups saved in `scope`. A file that isn't there is an empty
+    /// list; one that is there but can't be parsed is an error, so nothing
+    /// ever saves over lineups it failed to read.
+    fn read(&self, scope: Scope) -> Result<Vec<Lineup>, RuntimeError> {
+        let Ok(path) = self.path(scope) else {
+            return Ok(Vec::new());
+        };
+        let text = match std::fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => {
+                return Err(RuntimeError::Invalid(format!(
+                    "can't read {}: {e}",
+                    path.display()
+                )))
+            }
+        };
+        let unreadable = |e: serde_json::Error| {
+            RuntimeError::Invalid(format!(
+                "{} isn't a valid lineups file ({e}); fix or remove it",
+                path.display()
+            ))
+        };
+        let value: serde_json::Value = serde_json::from_str(&text).map_err(unreadable)?;
+        // The versioned envelope is flat today; an older nested one reads too.
+        let lineups = value
+            .get("lineups")
+            .or_else(|| value.get("data").and_then(|data| data.get("lineups")));
+        match lineups {
+            Some(lineups) => serde_json::from_value(lineups.clone()).map_err(unreadable),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// What is wrong with the lineup files, one line per unreadable file.
+    /// Empty when both read. [`Self::list`] leaves an unreadable file's
+    /// lineups out; this is how a front end says why.
+    pub fn problems(&self) -> Vec<String> {
+        [Scope::User, Scope::Project]
+            .into_iter()
+            .filter_map(|scope| self.read(scope).err())
+            .map(|e| e.to_string())
+            .collect()
     }
 
     /// Every lineup for this workspace, the user's first then the project's.
@@ -458,7 +497,7 @@ impl Files {
     pub fn list(&self) -> Vec<Entry> {
         let mut out: Vec<Entry> = Vec::new();
         for scope in [Scope::User, Scope::Project] {
-            for lineup in self.read(scope) {
+            for lineup in self.read(scope).unwrap_or_default() {
                 if lineup.name.trim().is_empty() {
                     continue;
                 }
@@ -487,7 +526,7 @@ impl Files {
     pub fn save(&self, scope: Scope, lineup: &Lineup) -> Result<(), RuntimeError> {
         lineup.check()?;
         let path = self.path(scope)?;
-        let mut lineups = self.read(scope);
+        let mut lineups = self.read(scope)?;
         match lineups
             .iter_mut()
             .find(|l| same_name(&l.name, &lineup.name))
@@ -507,7 +546,7 @@ impl Files {
     /// has no such lineup.
     pub fn remove(&self, scope: Scope, name: &str) -> Result<bool, RuntimeError> {
         let path = self.path(scope)?;
-        let mut lineups = self.read(scope);
+        let mut lineups = self.read(scope)?;
         let before = lineups.len();
         lineups.retain(|l| !same_name(&l.name, name));
         if lineups.len() == before {
@@ -568,6 +607,89 @@ pub struct ChatLineup {
     /// the plan check.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub plan_approved: bool,
+    /// Whether the lineup was picked from the saved ones. Only then does a
+    /// saved lineup of the same name replace this copy: an unsaved lineup
+    /// that happens to share a saved one's name must keep running as given.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub saved: bool,
+}
+
+/// The prompt of the one fix turn an unattended run makes after a review
+/// found problems.
+pub const AUTO_FIX_PROMPT: &str = "Fix every finding in the review above that is marked \
+    CONFIRMED. For a finding marked PLAUSIBLE, check it against the code first and fix it only if \
+    it is real. When you are done, say which findings you fixed, which you left and why, and how \
+    you checked each fix.";
+
+/// What a run with nobody to approve a plan tells the model when plan mode
+/// ended with no plan on disk.
+pub const NO_PLAN_PROMPT: &str = "No plan file was written, and nobody is here to approve one. \
+    Carry out the task now, following the approach you just described.";
+
+/// How a turn ended, as far as what should follow it is concerned.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TurnEnd {
+    /// The turn was stopped: by the user, a budget, or a loop guard.
+    pub cut_short: bool,
+    /// The tree is still held read-only for planning.
+    pub plan_mode: bool,
+    /// The turn left a new plan file on disk.
+    pub wrote_plan: bool,
+    /// The turn changed the working tree.
+    pub changed_tree: bool,
+    /// A review has already run for this user message.
+    pub reviewed: bool,
+    /// Nobody is there to ask (a headless run): act as an auto lineup would.
+    pub unattended: bool,
+}
+
+/// What follows a turn (see [`follow_up`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Follow {
+    /// Nothing: wait for the user.
+    Wait,
+    /// A plan is ready. `approve` says whether to approve and run it now
+    /// (an auto lineup, an unattended run) or to offer it to the user.
+    PlanReady { approve: bool },
+    /// An auto run is in plan mode and the turn wrote no plan to approve.
+    PlanMissing,
+    /// Review what the turn changed.
+    Review,
+}
+
+/// Decide what follows a finished turn. The one rule every front end runs:
+///
+/// - A turn that was cut short is followed by nothing. Stopping a run must
+///   stop it.
+/// - In plan mode, a new plan is offered, or approved when nobody is asked.
+/// - Otherwise an auto run reviews what an implementing turn changed, once
+///   per user message. The fix turn that may follow is on the fix stage, so
+///   it is never reviewed again.
+///
+/// Spending caps are the caller's to check before it acts on the answer.
+pub fn follow_up(chat: Option<&ChatLineup>, end: TurnEnd) -> Follow {
+    if end.cut_short {
+        return Follow::Wait;
+    }
+    let auto = end.unattended || chat.is_some_and(|chat| chat.lineup.auto);
+    if end.plan_mode {
+        return match (end.wrote_plan, auto) {
+            (true, approve) => Follow::PlanReady {
+                // Only a lineup has an implementing stage to hand the plan to.
+                approve: approve && chat.is_some(),
+            },
+            (false, true) if chat.is_some() => Follow::PlanMissing,
+            (false, _) => Follow::Wait,
+        };
+    }
+    match chat {
+        Some(chat)
+            if auto && !end.reviewed && end.changed_tree && chat.stage == Stage::Implement =>
+        {
+            Follow::Review
+        }
+        _ => Follow::Wait,
+    }
 }
 
 /// What a chat's lineup decides for one turn (see [`ChatLineup::next_turn`]).
@@ -579,13 +701,14 @@ pub struct TurnPlan {
 }
 
 impl ChatLineup {
-    pub fn new(lineup: Lineup, base_model: impl Into<String>) -> Self {
+    pub fn new(lineup: Lineup, base_model: impl Into<String>, saved: bool) -> Self {
         ChatLineup {
             lineup,
             stage: Stage::Implement,
             base_model: base_model.into(),
             fix_next: false,
             plan_approved: false,
+            saved,
         }
     }
 
@@ -633,8 +756,12 @@ impl ChatLineup {
         self.fix_next = true;
     }
 
-    /// Take the saved lineup of the same name, if there still is one.
+    /// Take the saved lineup of the same name, if this chat's lineup was a
+    /// saved one and there still is one.
     pub fn refresh(&mut self, files: &Files) {
+        if !self.saved {
+            return;
+        }
         if let Some(saved) = files.find(&self.lineup.name) {
             self.lineup = saved;
         }
@@ -843,7 +970,7 @@ mod tests {
     fn a_chat_runs_an_unsaved_lineup_from_its_own_copy_and_follows_saved_edits() {
         let dir = tempfile::tempdir().unwrap();
         let files = files(dir.path());
-        let mut chat = ChatLineup::new(frugal(), "chat-model");
+        let mut chat = ChatLineup::new(frugal(), "chat-model", true);
         assert_eq!(chat.stage, Stage::Implement);
         assert_eq!(chat.current_seat().model, "flash");
 
@@ -858,13 +985,18 @@ mod tests {
         chat.refresh(&files);
         assert_eq!(chat.seat(Stage::Plan).model, "bigger");
 
+        // An unsaved lineup that only shares the name keeps running as given.
+        let mut inline = ChatLineup::new(frugal(), "chat-model", false);
+        inline.refresh(&files);
+        assert_eq!(inline.seat(Stage::Plan).model, "fable");
+
         let json = serde_json::to_string(&chat).unwrap();
         assert_eq!(serde_json::from_str::<ChatLineup>(&json).unwrap(), chat);
     }
 
     #[test]
     fn a_chat_plans_in_plan_mode_fixes_once_after_a_review_and_otherwise_implements() {
-        let mut chat = ChatLineup::new(frugal(), "chat-model");
+        let mut chat = ChatLineup::new(frugal(), "chat-model", true);
         let turn = chat.next_turn(false);
         assert_eq!(turn.stage, Stage::Implement);
         assert!(
@@ -893,8 +1025,125 @@ mod tests {
     #[test]
     fn the_plan_check_is_skipped_when_planning_would_use_the_same_model() {
         let same = parse_inline("reviewed", "implement=flash,review=astra").unwrap();
-        let mut chat = ChatLineup::new(same, "chat-model");
+        let mut chat = ChatLineup::new(same, "chat-model", false);
         assert!(!chat.next_turn(false).check_for_plan);
+    }
+
+    #[test]
+    fn a_file_that_cant_be_parsed_is_reported_and_never_saved_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = files(dir.path());
+        files.save(Scope::User, &frugal()).unwrap();
+        let path = files.user.clone().unwrap();
+        // A hand edit gone wrong: a dollar amount as a string.
+        let broken = std::fs::read_to_string(&path).unwrap().replace(
+            "\"name\": \"frugal\"",
+            "\"name\": \"frugal\", \"max_usd\": \"5\"",
+        );
+        std::fs::write(&path, &broken).unwrap();
+
+        assert!(files.list().is_empty(), "nothing half-read is offered");
+        let problems = files.problems();
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(
+            problems[0].contains("isn't a valid lineups file"),
+            "{problems:?}"
+        );
+
+        // Saving or removing must not replace what couldn't be read.
+        let other = parse_inline("other", "plan=fable").unwrap();
+        assert!(files.save(Scope::User, &other).is_err());
+        assert!(files.remove(Scope::User, "frugal").is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), broken);
+
+        // The project's file is unaffected by the user's being broken.
+        files.save(Scope::Project, &other).unwrap();
+        assert_eq!(files.list().len(), 1);
+    }
+
+    #[test]
+    fn what_follows_a_turn() {
+        let gated = ChatLineup::new(frugal(), "chat-model", true);
+        let mut auto = gated.clone();
+        auto.lineup.auto = true;
+        let changed = TurnEnd {
+            changed_tree: true,
+            ..Default::default()
+        };
+
+        // A gated lineup never acts by itself; an auto one reviews once.
+        assert_eq!(follow_up(Some(&gated), changed), Follow::Wait);
+        assert_eq!(follow_up(Some(&auto), changed), Follow::Review);
+        assert_eq!(
+            follow_up(
+                Some(&auto),
+                TurnEnd {
+                    reviewed: true,
+                    ..changed
+                }
+            ),
+            Follow::Wait
+        );
+        assert_eq!(follow_up(Some(&auto), TurnEnd::default()), Follow::Wait);
+        // A headless run has nobody to ask, whatever the lineup says.
+        assert_eq!(
+            follow_up(
+                Some(&gated),
+                TurnEnd {
+                    unattended: true,
+                    ..changed
+                }
+            ),
+            Follow::Review
+        );
+        // The fix turn's own changes are not reviewed again.
+        let mut fixing = auto.clone();
+        fixing.stage = Stage::Fix;
+        assert_eq!(follow_up(Some(&fixing), changed), Follow::Wait);
+
+        // Stopping a turn stops the run, whatever it left behind.
+        for end in [
+            TurnEnd {
+                cut_short: true,
+                ..changed
+            },
+            TurnEnd {
+                cut_short: true,
+                plan_mode: true,
+                wrote_plan: true,
+                ..Default::default()
+            },
+        ] {
+            assert_eq!(follow_up(Some(&auto), end), Follow::Wait);
+        }
+
+        // Plan mode: a new plan is offered, or approved when nobody is asked.
+        let planned = TurnEnd {
+            plan_mode: true,
+            wrote_plan: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            follow_up(Some(&gated), planned),
+            Follow::PlanReady { approve: false }
+        );
+        assert_eq!(
+            follow_up(Some(&auto), planned),
+            Follow::PlanReady { approve: true }
+        );
+        // A chat with no lineup still gets its plan offered.
+        assert_eq!(
+            follow_up(None, planned),
+            Follow::PlanReady { approve: false }
+        );
+        // No plan written: an auto run says so instead of stalling silently.
+        let empty = TurnEnd {
+            plan_mode: true,
+            ..Default::default()
+        };
+        assert_eq!(follow_up(Some(&auto), empty), Follow::PlanMissing);
+        assert_eq!(follow_up(Some(&gated), empty), Follow::Wait);
+        assert_eq!(follow_up(None, empty), Follow::Wait);
     }
 
     #[test]

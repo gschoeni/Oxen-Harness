@@ -820,9 +820,9 @@ Make one in a line, or pick one like a model:
 /lineup new frugal plan=claude-fable-5-2 implement=deepseek-4.1-flash review=gpt-6.3-astra
 /lineup                 pick a saved lineup, or build one stage by stage
 /lineup show            this chat's lineup: each stage, its model and its rate
-/lineup stage review    move to a stage by hand
+/lineup stage fix       move by hand: plan (locks the tree), implement or fix
 /lineup auto on         run every stage without stopping for approval
-/lineup cap 5           stop an auto run once the chat has spent $5
+/lineup cap 5           stop an auto run once the chat has spent $5 (or its spend can't be priced)
 /lineup off             back to one model (so does /model)
 ```
 
@@ -845,7 +845,8 @@ A chat on a lineup moves between stages by itself:
   model; the chat then returns to implement.
 
 With `auto`, none of that waits for you: the plan is approved as written, the
-changes are reviewed once, and confirmed findings are fixed. A headless run
+changes are reviewed once, and confirmed findings are fixed. Stopping a turn
+stops the run: nothing follows a turn you interrupted, or one a budget ended. A headless run
 is always unattended, and ends with what each stage cost:
 
 ```sh

@@ -443,6 +443,17 @@ impl SessionServiceBuilder {
     }
 }
 
+/// A directory entry for a model that can't be called right now.
+fn unreachable_model(reason: String) -> harness_agent::ModelEndpoint {
+    harness_agent::ModelEndpoint {
+        client: None,
+        context_window: None,
+        max_output_tokens: None,
+        accepts_images: None,
+        unavailable: Some(reason),
+    }
+}
+
 /// Open the shared on-disk history store (the same DB the agents persist to).
 fn open_history_store() -> Result<HistoryStore, String> {
     let path = harness_config::paths::history_db().map_err(|e| e.to_string())?;
@@ -926,9 +937,11 @@ impl SessionService {
         }
         let arc = self.agent_or_build(session).await?;
         let mut agent = lock_between_turns(&arc)?;
-        // Picking one model is choosing to leave the lineup.
-        self.forget_lineup(&mut agent)?;
+        // Build the client first: a pick that fails must leave the chat as
+        // it was, lineup included. Then picking one model is choosing to
+        // leave the lineup.
         let client = (self.client_factory)(model)?;
+        self.forget_lineup(&mut agent)?;
         // The new model's catalog-reported window, when cached; `None` falls
         // back to the name-derived one.
         let context_window = harness_local::limits::context_window(model);
@@ -1820,23 +1833,43 @@ impl SessionService {
         let local_server = self.local_server.clone();
         harness_agent::Endpoints::new(move |model| {
             if let Ok(id) = installed_local_id(model) {
-                let mut guard = local_server.try_lock().ok()?;
-                let server = guard.as_mut()?;
-                return (server.model_id() == id && server.is_alive()).then(|| {
-                    harness_agent::ModelEndpoint {
-                        client: Some(OxenClient::new(server.base_url(), "local", &id)),
-                        context_window: Some(server.context_size() as usize),
+                // Held while a model loads: it can't be asked about yet.
+                let Ok(mut guard) = local_server.try_lock() else {
+                    return Some(unreachable_model(
+                        "a local model is loading; try again in a moment".to_string(),
+                    ));
+                };
+                let live = guard.as_mut().and_then(|server| {
+                    (server.model_id() == id && server.is_alive())
+                        .then(|| (server.base_url().to_string(), server.context_size()))
+                });
+                return Some(match live {
+                    Some((base_url, context)) => harness_agent::ModelEndpoint {
+                        client: Some(OxenClient::new(base_url, "local", &id)),
+                        context_window: Some(context as usize),
                         max_output_tokens: None,
                         // llama-server runs it without a vision projector.
                         accepts_images: Some(false),
-                    }
+                        unavailable: None,
+                    },
+                    // Never the session's client: the hub has not heard of
+                    // a local model, and another model's server would
+                    // answer under the wrong name.
+                    None => unreachable_model(format!(
+                        "it runs on this machine and isn't loaded (one local model runs at a \
+                         time; put the chat on {id}, or give this role a cloud model)"
+                    )),
                 });
             }
-            Some(harness_agent::ModelEndpoint {
-                client: Some(factory(model).ok()?),
-                context_window: harness_local::limits::context_window(model),
-                max_output_tokens: harness_local::limits::max_output_tokens(model),
-                accepts_images: harness_local::limits::accepts_images(model),
+            Some(match factory(model) {
+                Ok(client) => harness_agent::ModelEndpoint {
+                    client: Some(client),
+                    context_window: harness_local::limits::context_window(model),
+                    max_output_tokens: harness_local::limits::max_output_tokens(model),
+                    accepts_images: harness_local::limits::accepts_images(model),
+                    unavailable: None,
+                },
+                Err(e) => unreachable_model(e),
             })
         })
     }
@@ -2127,7 +2160,9 @@ impl SessionService {
                 .flatten()
                 .as_ref()
                 .map(crate::lineup::lineup_info),
-            plan_mode: agent.plan_mode() || self.recorded_plan_mode(agent.session_id()),
+            // A failed read shows as locked: the safe way to be wrong.
+            plan_mode: agent.plan_mode()
+                || self.recorded_plan_mode(agent.session_id()).unwrap_or(true),
         }
     }
 
@@ -2188,7 +2223,7 @@ impl SessionService {
                 .flatten()
                 .as_ref()
                 .map(crate::lineup::lineup_info),
-            plan_mode: self.recorded_plan_mode(id),
+            plan_mode: self.recorded_plan_mode(id).unwrap_or(true),
         }
     }
 
@@ -2447,13 +2482,13 @@ impl SessionService {
         loop {
             let started = std::time::SystemTime::now();
             let before = self.auto_tree_fingerprint(session);
-            let (result, leftovers) = self.execute_one_turn(session, kind).await;
+            let (result, leftovers, cut_short) = self.execute_one_turn(session, kind).await;
             match result {
                 Ok(text) if leftovers.is_empty() => {
                     let changed_tree =
                         before.is_some() && self.auto_tree_fingerprint(session) != before;
                     let next = self
-                        .after_turn(session, started, changed_tree, reviewed)
+                        .after_turn(session, started, changed_tree, reviewed, cut_short)
                         .await;
                     let prompt = match next {
                         crate::lineup::AfterTurn::Wait => return Ok(text),
@@ -2474,7 +2509,7 @@ impl SessionService {
                                             review.findings
                                         ),
                                     );
-                                    crate::lineup::AUTO_FIX_PROMPT.to_string()
+                                    crate::lineup::FIX_PROMPT.to_string()
                                 }
                                 Ok(_) => return Ok(text),
                                 // The work is done and saved; a review that
@@ -2557,11 +2592,11 @@ impl SessionService {
         &self,
         session: &str,
         kind: TurnKind,
-    ) -> (Result<String, String>, Vec<String>) {
+    ) -> (Result<String, String>, Vec<String>, bool) {
         // Get the live agent or rehydrate it from the database.
         let arc = match self.agent_or_build(session).await {
             Ok(arc) => arc,
-            Err(e) => return (Err(e), Vec::new()),
+            Err(e) => return (Err(e), Vec::new(), false),
         };
         // The user's new message, when the turn has one: a lineup's plan
         // check reads it to decide whether to plan first.
@@ -2571,17 +2606,22 @@ impl SessionService {
         };
         let ready = {
             let mut agent = arc.lock().await;
-            match self.ready_agent(session, &mut agent).await {
-                Ok(()) => self
-                    .stage_for_turn(&mut agent, fresh_prompt.as_deref())
-                    .await
-                    .map(|()| agent.model().to_string()),
-                Err(e) => Err(e),
-            }
+            // Only a new message settles the stage (and spends the one-turn
+            // fix and approved-plan flags). A retry or a background delivery
+            // continues at the stage the chat recorded, which `ready_agent`
+            // has just restored.
+            let staged = match self.ready_agent(session, &mut agent).await {
+                Ok(()) if fresh_prompt.is_some() => {
+                    self.stage_for_turn(&mut agent, fresh_prompt.as_deref())
+                        .await
+                }
+                other => other,
+            };
+            staged.map(|()| agent.model().to_string())
         };
         let model = match ready {
             Ok(model) => model,
-            Err(e) => return (Err(e), Vec::new()),
+            Err(e) => return (Err(e), Vec::new(), false),
         };
         // Sending a message is using the model: new chats (and the next
         // launch) start on it. A chat on a lineup is using the lineup, which
@@ -2618,6 +2658,7 @@ impl SessionService {
             spawner.set_cancel(cancel.clone());
         }
         let saved_delta;
+        let stopped_early;
         let stream_batch = StreamBatch::new(self.sink.clone(), sid.clone());
         // A dev server that died between turns is otherwise invisible to the
         // model — ride a one-time note along with the next fresh prompt.
@@ -2665,8 +2706,12 @@ impl SessionService {
                     .map(Option::unwrap_or_default),
             };
             saved_delta = agent.tokens_saved().saturating_sub(saved_before);
+            stopped_early = agent.turn_stop().is_some();
             r
         };
+        // Stopped by the user, or by a budget or loop guard: an auto lineup
+        // must not carry on by itself after either.
+        let cut_short = cancel.is_cancelled() || stopped_early;
         stream_batch.flush();
         // The turn is over (finished, stopped, or errored): drop its stop
         // signal so a later cancel can't fire against a stale token, and its
@@ -2705,7 +2750,7 @@ impl SessionService {
                 Err(error)
             }
         };
-        (result, leftovers)
+        (result, leftovers, cut_short)
     }
 
     /// Stop the in-flight turn for `session`, if any. Fires that turn's

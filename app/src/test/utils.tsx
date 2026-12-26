@@ -23,6 +23,7 @@ export function resetAll() {
     keyStatus: null,
     session: null,
     lineups: [],
+    lineupsError: null,
     plans: {},
     sessions: [],
     historyError: null,

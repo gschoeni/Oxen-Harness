@@ -12,25 +12,17 @@ use std::time::SystemTime;
 
 use anyhow::{anyhow, bail, Result};
 use harness_agent::{Agent, ModelRoles, PlanVerdict, StageModel};
-use harness_runtime::lineups::{parse_inline, ChatLineup, Files, Lineup, Scope, Stage};
-use harness_store::{LINEUP_STATE, MODE_CLOUD};
+use harness_runtime::lineups::{
+    follow_up, parse_inline, ChatLineup, Files, Follow, Lineup, Scope, Stage, TurnEnd,
+    AUTO_FIX_PROMPT, NO_PLAN_PROMPT,
+};
+use harness_store::{LINEUP_STATE, MODE_CLOUD, PLAN_MODE_STATE};
 
 use crate::picker::{self, Choice};
 use crate::theme::Ui;
 
 /// The name an unsaved `--lineup plan=…` runs under.
 const INLINE_NAME: &str = "inline";
-
-/// The prompt an unattended run's fix turn uses after a review found problems.
-const AUTO_FIX_PROMPT: &str = "Fix every finding in the review above that is marked CONFIRMED. \
-    For a finding marked PLAUSIBLE, check it against the code first and fix it only if it is \
-    real. When you are done, say which findings you fixed, which you left and why, and how you \
-    checked each fix.";
-
-/// What a run with nobody to approve a plan tells the model when plan mode
-/// ended with no plan on disk.
-const NO_PLAN_PROMPT: &str = "No plan file was written, and nobody is here to approve one. \
-    Carry out the task now, following the approach you just described.";
 
 /// The workspace this chat's agent is rooted in.
 pub(crate) fn workspace_of(agent: &Agent) -> PathBuf {
@@ -56,16 +48,48 @@ fn workspace(agent: &Agent) -> PathBuf {
 }
 
 fn files(agent: &Agent) -> Files {
+    // Tests run against the workspace's own file only: the user's real
+    // `~/.oxen-harness/lineups.json` must never shape (or be shaped by) one.
+    if cfg!(test) {
+        return Files {
+            user: None,
+            project: Some(workspace(agent).join(harness_runtime::lineups::PROJECT_LINEUPS_FILE)),
+            snapshot: false,
+        };
+    }
     Files::for_workspace(Some(&workspace(agent)))
 }
 
-/// The lineup this chat runs, if any.
+/// The lineup this chat runs, if any. A state row that can't be read is
+/// logged and treated as no lineup: the chat stays usable on its model, and
+/// the developer log says why its lineup went quiet.
 pub(crate) fn chat(agent: &Agent) -> Option<ChatLineup> {
-    agent
+    match agent
         .usage_store()
         .session_state(agent.session_id(), LINEUP_STATE)
-        .ok()
-        .flatten()
+    {
+        Ok(chat) => chat,
+        Err(e) => {
+            harness_agent::errlog::record(
+                agent.config().error_log.as_deref(),
+                "lineup_state_unreadable",
+                serde_json::json!({ "session": agent.session_id(), "error": e.to_string() }),
+            );
+            None
+        }
+    }
+}
+
+/// Record whether this chat is in plan mode, in the slot the desktop reads,
+/// so a chat left planning in one front end is still locked in the other.
+pub(crate) fn record_plan_mode(agent: &Agent) -> Result<()> {
+    let store = agent.usage_store();
+    if agent.plan_mode() {
+        store.save_session_state(agent.session_id(), PLAN_MODE_STATE, &true)
+    } else {
+        store.clear_session_state(agent.session_id(), PLAN_MODE_STATE)
+    }
+    .map_err(|e| anyhow!("recording plan mode for this chat: {e}"))
 }
 
 fn save(agent: &Agent, chat: &ChatLineup) -> Result<()> {
@@ -86,7 +110,12 @@ fn stage_model(chat: &ChatLineup, stage: Stage) -> StageModel {
 }
 
 fn roles(lineup: Option<&Lineup>) -> ModelRoles {
-    let limits = harness_runtime::limits::load();
+    // Tests take no roles from the user's real `limits.json`.
+    let limits = if cfg!(test) {
+        harness_runtime::limits::Limits::default()
+    } else {
+        harness_runtime::limits::load()
+    };
     let utility = lineup.map(|l| l.utility.clone()).unwrap_or_default();
     ModelRoles {
         smol: utility.smol.or(limits.smol_model),
@@ -99,23 +128,47 @@ fn roles(lineup: Option<&Lineup>) -> ModelRoles {
 /// the held local server for a local model, the saved connection for a cloud
 /// model reached from a local chat, and otherwise the session's own client.
 pub(crate) fn endpoints() -> harness_agent::Endpoints {
-    harness_agent::Endpoints::new(|model| {
+    let unreachable = |reason: String| harness_agent::ModelEndpoint {
+        client: None,
+        context_window: None,
+        max_output_tokens: None,
+        accepts_images: None,
+        unavailable: Some(reason),
+    };
+    harness_agent::Endpoints::new(move |model| {
         let serving = crate::local::serving();
         if let Some(local_id) = crate::local::installed_local(model) {
-            let (id, base_url, context) = serving.filter(|(id, _, _)| *id == local_id)?;
-            return Some(harness_agent::ModelEndpoint {
-                client: Some(harness_llm::OxenClient::new(base_url, "local", &id)),
-                context_window: Some(context),
-                max_output_tokens: None,
-                accepts_images: Some(false),
+            // Never the session's client for a local model that isn't the
+            // one running: the hub has not heard of it.
+            return Some(match serving.filter(|(id, _, _)| *id == local_id) {
+                Some((id, base_url, context)) => harness_agent::ModelEndpoint {
+                    client: Some(harness_llm::OxenClient::new(base_url, "local", &id)),
+                    context_window: Some(context),
+                    max_output_tokens: None,
+                    accepts_images: Some(false),
+                    unavailable: None,
+                },
+                None => unreachable(format!(
+                    "it runs on this machine and isn't loaded (the terminal runs one local \
+                     model, the chat's; give this role a cloud model, or /model {local_id})"
+                )),
             });
         }
+        // A local chat's client reaches only its own server, so a cloud
+        // model there needs the saved connection's.
+        let client = match serving {
+            Some(_) => match harness_runtime::connection::build_client(model) {
+                Ok(client) => Some(client),
+                Err(e) => return Some(unreachable(e.to_string())),
+            },
+            None => None,
+        };
         Some(harness_agent::ModelEndpoint {
-            // A local chat's client reaches only its own server.
-            client: serving.and_then(|_| harness_runtime::connection::build_client(model).ok()),
+            client,
             context_window: harness_local::limits::context_window(model),
             max_output_tokens: harness_local::limits::max_output_tokens(model),
             accepts_images: harness_local::limits::accepts_images(model),
+            unavailable: None,
         })
     })
 }
@@ -198,6 +251,17 @@ async fn enter_stage(
 /// spend and the lineup's roles. The model is already right (the session row
 /// names it).
 pub(crate) fn restore(agent: &mut Agent) {
+    // A chat left in plan mode (here or on the desktop) comes back locked.
+    // A read that fails locks too: the safe way to be wrong about a tree.
+    let planning = agent
+        .usage_store()
+        .session_state::<bool>(agent.session_id(), PLAN_MODE_STATE)
+        .map_or(true, |on| on.unwrap_or(false));
+    if planning {
+        if let Some(gate) = agent.permission_gate() {
+            gate.set_plan_mode(true);
+        }
+    }
     let Some(chat) = chat(agent) else {
         return;
     };
@@ -239,7 +303,7 @@ async fn use_lineup(agent: &mut Agent, lineup: Lineup, saved: bool, ui: &Ui) -> 
     let base_model = chat(agent)
         .map(|c| c.base_model)
         .unwrap_or_else(|| agent.model().to_string());
-    let mut next = ChatLineup::new(lineup, base_model);
+    let mut next = ChatLineup::new(lineup, base_model, saved);
     let stage = if agent.plan_mode() {
         Stage::Plan
     } else {
@@ -273,7 +337,7 @@ async fn leave(agent: &mut Agent, ui: &Ui) -> Result<()> {
         seat(agent, &current.base_model, ui).await?;
     }
     forget(agent)?;
-    forget_default();
+    forget_default(ui);
     println!(
         "  {} {}",
         ui.brown("🐂 lineup off:"),
@@ -292,7 +356,7 @@ pub(crate) fn forget(agent: &mut Agent) -> Result<()> {
         .usage_store()
         .clear_session_state(agent.session_id(), LINEUP_STATE)
         .map_err(|e| anyhow!("clearing this chat's lineup: {e}"))?;
-    agent.leave_lineup(None);
+    agent.leave_lineup();
     agent.set_roles(roles(None));
     crate::endpoint::follow_fleet(agent);
     Ok(())
@@ -300,8 +364,13 @@ pub(crate) fn forget(agent: &mut Agent) -> Result<()> {
 
 /// The user went back to a single model: new chats start on one too.
 /// Best-effort, like remembering a model pick.
-pub(crate) fn forget_default() {
-    let _ = harness_runtime::models::set_selected_lineup(None);
+pub(crate) fn forget_default(ui: &Ui) {
+    if let Err(e) = harness_runtime::models::set_selected_lineup(None) {
+        println!(
+            "  {} {e}",
+            ui.dim("couldn't save that choice, so new chats may still start on the lineup:")
+        );
+    }
 }
 
 /// Apply `--lineup` at startup, or bring a resumed chat back to its stage.
@@ -317,8 +386,8 @@ pub(crate) async fn startup(
         let (lineup, saved) = resolve(agent, given)?;
         return use_lineup(agent, lineup, saved, ui).await;
     }
+    restore(agent);
     if chat(agent).is_some() {
-        restore(agent);
         return Ok(());
     }
     if adopt_default {
@@ -348,16 +417,28 @@ pub(crate) async fn before_turn(agent: &mut Agent, prompt: Option<&str>, ui: &Ui
         agent.set_roles(roles(Some(&current.lineup)));
         if agent.plan_check(prompt).await == PlanVerdict::Plan {
             agent.enter_plan_mode()?;
+            record_plan_mode(agent)?;
             stage = Stage::Plan;
             why = "this looks worth planning first; /plan off to skip";
         }
     }
-    enter_stage(agent, &mut current, stage, why, ui).await
+    let planned_by_check = stage == Stage::Plan && turn.stage != Stage::Plan;
+    let entered = enter_stage(agent, &mut current, stage, why, ui).await;
+    if entered.is_err() && planned_by_check {
+        // The user never asked for plan mode: a check whose stage can't be
+        // entered must not leave their tree locked.
+        if let Some(gate) = agent.permission_gate() {
+            gate.set_plan_mode(false);
+        }
+        record_plan_mode(agent)?;
+    }
+    entered
 }
 
 /// `/plan` just changed plan mode: move the lineup with it. `approved` marks
 /// the next turn as running an approved plan, so it isn't re-checked.
 pub(crate) async fn after_plan_command(agent: &mut Agent, approved: bool, ui: &Ui) -> Result<()> {
+    record_plan_mode(agent)?;
     let Some(mut current) = chat(agent) else {
         return Ok(());
     };
@@ -444,29 +525,41 @@ pub(crate) enum Next {
     Review,
 }
 
-/// What this chat has spent so far, as far as it can be priced.
-fn spent_usd(agent: &Agent) -> f64 {
-    crate::spend::Ledger::for_agent(agent)
-        .and_then(|ledger| ledger.spend(crate::spend::Tokens::default()).ok())
-        .and_then(|spend| spend.price.usd())
-        .unwrap_or(0.0)
-}
-
+/// Whether an unattended run must stop before `next` because of its
+/// lineup's dollar cap, saying why. A cap is a promise not to spend past a
+/// figure, so it also stops a run whose spend can't be read or priced at
+/// all: carrying on would turn "unknown" into "under the cap".
 fn over_cap(agent: &Agent, current: &ChatLineup, next: &str, ui: &Ui) -> bool {
     let Some(cap) = current.lineup.max_usd else {
         return false;
     };
-    let spent = spent_usd(agent);
-    if spent < cap {
-        return false;
-    }
+    let name = &current.lineup.name;
+    let spend = crate::spend::Ledger::for_agent(agent)
+        .ok_or_else(|| "this chat's spend isn't being recorded".to_string())
+        .and_then(|ledger| {
+            ledger
+                .spend(crate::spend::Tokens::default())
+                .map_err(|e| format!("its spend couldn't be read ({e})"))
+        });
+    let why = match spend.map(|s| (s.price.usd(), s.price)) {
+        Ok((Some(spent), _)) if spent < cap => return false,
+        Ok((Some(spent), _)) => {
+            format!("this chat has spent ${spent:.2}, and the {name} lineup's cap is ${cap:.2}")
+        }
+        Ok((None, price)) => format!(
+            "the {name} lineup has a ${cap:.2} cap, and this chat's spend can't be priced \
+             (no rate on record for {})",
+            match price.unpriced() {
+                [] => "its models yet".to_string(),
+                models => models.join(", "),
+            }
+        ),
+        Err(e) => format!("the {name} lineup has a ${cap:.2} cap, and {e}"),
+    };
     println!(
         "  {} {}",
         ui.red("■ stopped before"),
-        ui.cream(&format!(
-            "{next}: this chat has spent ${spent:.2}, and the {} lineup's cap is ${cap:.2}",
-            current.lineup.name
-        ))
+        ui.cream(&format!("{next}: {why}"))
     );
     true
 }
@@ -478,12 +571,14 @@ fn fresh_plan(root: &Path, since: SystemTime) -> Option<String> {
     (modified >= since).then(|| harness_agent::plan_mode::display_plan(root, &path))
 }
 
-/// Decide what follows a finished turn.
+/// Decide what follows a finished turn (the rule itself is
+/// [`follow_up`], shared with the desktop's host; this is the terminal
+/// acting on it).
 ///
 /// A plan-mode turn that left a plan on disk is announced; an auto lineup
 /// (or an unattended run, which has nobody to ask) approves it and runs it.
-/// An implementing turn that changed the tree is followed by one review,
-/// and a review that found problems by one fix turn.
+/// An implementing turn that changed the tree is followed by one review. A
+/// turn that was cut short is followed by nothing.
 pub(crate) async fn after_turn(
     agent: &mut Agent,
     started: SystemTime,
@@ -493,51 +588,66 @@ pub(crate) async fn after_turn(
     ui: &Ui,
 ) -> Result<Next> {
     let current = chat(agent);
-    let auto = unattended || current.as_ref().is_some_and(|c| c.lineup.auto);
-    if agent.plan_mode() {
-        let root = workspace(agent);
-        let Some(path) = fresh_plan(&root, started) else {
-            if !unattended {
+    let root = workspace(agent);
+    let plan = agent
+        .plan_mode()
+        .then(|| fresh_plan(&root, started))
+        .flatten();
+    let follow = follow_up(
+        current.as_ref(),
+        TurnEnd {
+            cut_short: agent.last_turn_cut_short(),
+            plan_mode: agent.plan_mode(),
+            wrote_plan: plan.is_some(),
+            changed_tree,
+            reviewed: *reviewed,
+            unattended,
+        },
+    );
+    match (follow, current, plan) {
+        (Follow::PlanReady { approve }, current, Some(path)) => {
+            let Some(current) = current.filter(|_| approve) else {
+                println!(
+                    "  {} {}",
+                    ui.brown("🗺 plan ready:"),
+                    ui.cream(&format!(
+                        "{path} — /plan show to read it, /plan approve to run it"
+                    ))
+                );
+                return Ok(Next::Wait);
+            };
+            if over_cap(agent, &current, "running the plan", ui) {
                 return Ok(Next::Wait);
             }
-            agent.leave_plan_mode()?;
-            after_plan_command(agent, true, ui).await?;
-            return Ok(Next::Turn(NO_PLAN_PROMPT.to_string()));
-        };
-        let Some(current) = current.filter(|_| auto) else {
+            let approved = agent.approve_plan(&root, Some(&path))?;
             println!(
                 "  {} {}",
-                ui.brown("🗺 plan ready:"),
-                ui.cream(&format!(
-                    "{path} — /plan show to read it, /plan approve to run it"
-                ))
+                ui.green("🗺 plan approved automatically:"),
+                ui.cream(&approved.path)
             );
-            return Ok(Next::Wait);
-        };
-        if over_cap(agent, &current, "running the plan", ui) {
-            return Ok(Next::Wait);
+            after_plan_command(agent, true, ui).await?;
+            Ok(Next::Turn(approved.prompt))
         }
-        let approved = agent.approve_plan(&root, Some(&path))?;
-        println!(
-            "  {} {}",
-            ui.green("🗺 plan approved automatically:"),
-            ui.cream(&approved.path)
-        );
-        after_plan_command(agent, true, ui).await?;
-        return Ok(Next::Turn(approved.prompt));
+        // Nobody is here to ask for the plan again: go on without one.
+        (Follow::PlanMissing, _, _) if unattended => {
+            agent.leave_plan_mode()?;
+            after_plan_command(agent, true, ui).await?;
+            Ok(Next::Turn(NO_PLAN_PROMPT.to_string()))
+        }
+        (Follow::PlanMissing, _, _) => {
+            println!(
+                "  {} {}",
+                ui.brown("🗺 no plan was written:"),
+                ui.dim("the tree is still read-only — ask for the plan again, or /plan off")
+            );
+            Ok(Next::Wait)
+        }
+        (Follow::Review, Some(current), _) if !over_cap(agent, &current, "the review", ui) => {
+            *reviewed = true;
+            Ok(Next::Review)
+        }
+        _ => Ok(Next::Wait),
     }
-    let Some(current) = current.filter(|_| auto) else {
-        return Ok(Next::Wait);
-    };
-    if !*reviewed
-        && changed_tree
-        && current.stage == Stage::Implement
-        && !over_cap(agent, &current, "the review", ui)
-    {
-        *reviewed = true;
-        return Ok(Next::Review);
-    }
-    Ok(Next::Wait)
 }
 
 /// The per-stage cost table printed when an unattended lineup run ends, so a
@@ -619,6 +729,9 @@ fn print_seats(current: &ChatLineup, ui: &Ui) {
 }
 
 fn print_list(agent: &Agent, ui: &Ui) {
+    for problem in files(agent).problems() {
+        println!("  {} {}", ui.red("✗"), ui.dim(&problem));
+    }
     let entries = files(agent).list();
     if entries.is_empty() {
         println!(
@@ -739,9 +852,7 @@ pub(crate) async fn handle_repl(rest: Option<String>, agent: &mut Agent, ui: &Ui
             let stage = Stage::parse(name).ok_or_else(|| {
                 anyhow!("`{name}` isn't a stage; stages are plan, implement, review, verify, fix")
             })?;
-            let mut current = chat(agent).ok_or_else(|| anyhow!("this chat isn't on a lineup"))?;
-            current.fix_next = stage == Stage::Fix;
-            enter_stage(agent, &mut current, stage, "stage chosen", ui).await
+            move_to(agent, stage, ui).await
         }
         ("auto", flag) => {
             let on = match flag.to_ascii_lowercase().as_str() {
@@ -784,6 +895,34 @@ pub(crate) async fn handle_repl(rest: Option<String>, agent: &mut Agent, ui: &Ui
             use_lineup(agent, lineup, saved, ui).await
         }
     }
+}
+
+/// Move the chat to `stage` by hand. Plan is plan mode (the tree locks),
+/// implement leaves it, fix puts the next turn on the fix model. Review and
+/// verify are not places a chat can sit: they run when a review is asked for.
+async fn move_to(agent: &mut Agent, stage: Stage, ui: &Ui) -> Result<()> {
+    if chat(agent).is_none() {
+        bail!("this chat isn't on a lineup");
+    }
+    match stage {
+        Stage::Review | Stage::Verify => bail!(
+            "the {} stage runs when you ask for a code review (/code-review); a chat can be \
+             moved to plan, implement or fix",
+            stage.name()
+        ),
+        Stage::Plan => {
+            agent.enter_plan_mode()?;
+            return after_plan_command(agent, false, ui).await;
+        }
+        Stage::Implement | Stage::Fix => {}
+    }
+    if agent.plan_mode() {
+        agent.leave_plan_mode()?;
+        record_plan_mode(agent)?;
+    }
+    let mut current = chat(agent).ok_or_else(|| anyhow!("this chat isn't on a lineup"))?;
+    current.fix_next = stage == Stage::Fix;
+    enter_stage(agent, &mut current, stage, "stage chosen", ui).await
 }
 
 /// Change the chat's lineup in place and save it where it came from.
@@ -964,10 +1103,7 @@ mod tests {
     }
 
     fn on_lineup(agent: &Agent, spec: &str) -> ChatLineup {
-        let chat = ChatLineup::new(
-            parse_inline("unit-test-lineup-7f3", spec).unwrap(),
-            "chat-model",
-        );
+        let chat = ChatLineup::new(parse_inline("t", spec).unwrap(), "chat-model", false);
         save(agent, &chat).unwrap();
         chat
     }
@@ -976,15 +1112,7 @@ mod tests {
     fn a_name_resolves_to_a_saved_lineup_or_a_one_line_spec_or_says_what_exists() {
         let ws = tempfile::tempdir().unwrap();
         let agent = agent_in(ws.path());
-        let files = Files {
-            user: None,
-            project: Some(
-                ws.path()
-                    .join(harness_runtime::lineups::PROJECT_LINEUPS_FILE),
-            ),
-            snapshot: false,
-        };
-        files
+        files(&agent)
             .save(
                 Scope::Project,
                 &parse_inline("team", "plan=a,implement=b").unwrap(),
@@ -1052,6 +1180,135 @@ mod tests {
         assert_eq!(agent.usage_tags().stage, "implement");
     }
 
+    struct NeverAsk;
+
+    #[async_trait::async_trait]
+    impl harness_permissions::CommandApprover for NeverAsk {
+        async fn approve(
+            &self,
+            _request: &harness_permissions::ApprovalRequest,
+        ) -> Result<Option<harness_permissions::ApprovalDecision>, String> {
+            Ok(Some(harness_permissions::ApprovalDecision::Deny))
+        }
+    }
+
+    /// An agent with a permission gate, so plan mode can lock its tree.
+    fn gated_agent_in(workspace: &Path) -> Agent {
+        let store = Arc::new(HistoryStore::open_in_memory().unwrap());
+        let session = store
+            .create_session(&SessionMeta {
+                model: "chat-model".into(),
+                workspace: workspace.display().to_string(),
+                ..Default::default()
+            })
+            .unwrap();
+        Agent::new(
+            OxenClient::new("http://127.0.0.1:1", "k", "chat-model"),
+            ToolRegistry::new(),
+            store,
+            session,
+            AgentConfig {
+                system_prompt: None,
+                model: "chat-model".into(),
+                attachment_root: Some(workspace.to_path_buf()),
+                permissions: Some(Arc::new(harness_permissions::PermissionGate::new(
+                    workspace,
+                    Arc::new(NeverAsk),
+                ))),
+                ..AgentConfig::default()
+            },
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn moving_by_hand_goes_where_it_says_or_says_why_not() {
+        let ws = tempfile::tempdir().unwrap();
+        let mut agent = gated_agent_in(ws.path());
+        on_lineup(&agent, "implement=chat-model");
+        let ui = Ui::plain();
+
+        // Plan is plan mode: the tree locks, and the lock is recorded where
+        // the desktop reads it.
+        move_to(&mut agent, Stage::Plan, &ui).await.unwrap();
+        assert!(agent.plan_mode());
+        assert_eq!(chat(&agent).unwrap().stage, Stage::Plan);
+        let recorded: Option<bool> = agent
+            .usage_store()
+            .session_state(agent.session_id(), PLAN_MODE_STATE)
+            .unwrap();
+        assert_eq!(recorded, Some(true));
+        // The turn that follows stays on plan instead of snapping back.
+        before_turn(&mut agent, Some("write the plan"), &ui)
+            .await
+            .unwrap();
+        assert_eq!(agent.usage_tags().stage, "plan");
+
+        // Implement unlocks it again.
+        move_to(&mut agent, Stage::Implement, &ui).await.unwrap();
+        assert!(!agent.plan_mode());
+        let recorded: Option<bool> = agent
+            .usage_store()
+            .session_state(agent.session_id(), PLAN_MODE_STATE)
+            .unwrap();
+        assert_eq!(recorded, None);
+
+        // Review and verify aren't places a chat can sit.
+        let error = move_to(&mut agent, Stage::Review, &ui).await.unwrap_err();
+        assert!(error.to_string().contains("/code-review"), "{error}");
+        assert_eq!(chat(&agent).unwrap().stage, Stage::Implement);
+    }
+
+    #[tokio::test]
+    async fn a_chat_left_planning_elsewhere_comes_back_locked() {
+        let ws = tempfile::tempdir().unwrap();
+        let mut agent = gated_agent_in(ws.path());
+        // What the desktop records when its Plan button is on.
+        agent
+            .usage_store()
+            .save_session_state(agent.session_id(), PLAN_MODE_STATE, &true)
+            .unwrap();
+        assert!(!agent.plan_mode());
+        restore(&mut agent);
+        assert!(agent.plan_mode());
+    }
+
+    #[tokio::test]
+    async fn a_cap_stops_a_run_whose_spend_cant_be_priced() {
+        let ws = tempfile::tempdir().unwrap();
+        let mut agent = agent_in(ws.path());
+        on_lineup(&agent, "implement=chat-model,auto,max=5");
+        // Tokens on a model nothing has a rate for.
+        agent
+            .usage_store()
+            .record_model_usage_detailed(
+                "no-rate-model-7f3",
+                "oxen_cloud",
+                1000,
+                100,
+                &harness_store::UsageDetail {
+                    session_id: agent.session_id(),
+                    kind: "turn",
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let mut reviewed = false;
+        let next = after_turn(
+            &mut agent,
+            SystemTime::now(),
+            true,
+            &mut reviewed,
+            false,
+            &Ui::plain(),
+        )
+        .await
+        .unwrap();
+        // Unknown spend is not "under the cap": no review is started.
+        assert_eq!(next, Next::Wait);
+        assert!(!reviewed);
+    }
+
     #[tokio::test]
     async fn a_gated_lineup_never_reviews_or_approves_by_itself() {
         let ws = tempfile::tempdir().unwrap();
@@ -1078,7 +1335,7 @@ mod tests {
         let mut agent = agent_in(ws.path());
         on_lineup(&agent, "implement=chat-model");
         restore(&mut agent);
-        assert_eq!(agent.usage_tags().lineup, "unit-test-lineup-7f3");
+        assert_eq!(agent.usage_tags().lineup, "t");
         forget(&mut agent).unwrap();
         assert!(chat(&agent).is_none());
         assert_eq!(agent.usage_tags(), &harness_agent::UsageTags::default());
