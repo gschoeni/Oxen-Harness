@@ -479,6 +479,8 @@ impl Agent {
         self.cached_prompt_tokens_used += outcome.cached_prompt_tokens;
         self.cache_write_tokens_used += outcome.cache_write_tokens;
         let answered_by = outcome.billing_key(&self.config.model);
+        outcome.request_id = super::new_request_id();
+        outcome.requested_model = Some(self.config.model.clone());
         self.record_usage_event(
             &answered_by,
             prompt_delta,
@@ -527,7 +529,11 @@ impl Agent {
             "model_request",
             serde_json::json!({
                 "session": self.session_id(),
+                "request_id": outcome.request_id,
+                "lineup": self.config.usage_tags.lineup,
+                "stage": self.config.usage_tags.stage,
                 "model": outcome.model_or(&self.config.model),
+                "requested_model": self.config.model,
                 "kind": "turn",
                 "messages": message_count,
                 "est_prompt_tokens": est_prompt_tokens,
@@ -844,6 +850,175 @@ mod tests {
         assert_eq!(logged["model"], "backup-model");
         down.assert_async().await;
         healthy.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn a_ledger_row_says_which_stage_spent_what_and_joins_the_request_log() {
+        let mut server = mockito::Server::new_async().await;
+        let _down = server
+            .mock("POST", "/chat/completions")
+            .match_body(mockito::Matcher::Regex("claude-opus-4-8".into()))
+            .with_status(503)
+            .with_body(r#"{"error":{"title":"provider down"}}"#)
+            .create_async()
+            .await;
+        let _healthy = server
+            .mock("POST", "/chat/completions")
+            .match_body(mockito::Matcher::Regex("backup-model".into()))
+            .with_status(200)
+            .with_header("content-type", "text/event-stream")
+            .with_body(sse_prose("backup answer"))
+            .create_async()
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let request_log = dir.path().join("requests.jsonl");
+        let store = Arc::new(HistoryStore::open_in_memory().unwrap());
+        let session = test_session(&store, "claude-opus-4-8");
+        let mut agent = Agent::new(
+            OxenClient::new(server.url(), "key", "claude-opus-4-8"),
+            ToolRegistry::new(),
+            store.clone(),
+            session.clone(),
+            AgentConfig {
+                system_prompt: None,
+                retry: RetryPolicy {
+                    fallback_models: vec!["backup-model".into()],
+                    ..fast_retry(1)
+                },
+                request_log: Some(request_log.clone()),
+                usage_tags: crate::UsageTags {
+                    lineup: "frugal".into(),
+                    stage: "implement".into(),
+                },
+                // Only the model that answered has a rate: the row must be
+                // priced as that model, not as the one that was asked for.
+                price_book: Some(crate::PriceBook::new(|key| {
+                    (key == "backup-model").then_some(harness_core::pricing::ModelPricing {
+                        input_cost_per_token: 0.000_001,
+                        output_cost_per_token: 0.000_002,
+                        cached_input_cost_per_token: None,
+                    })
+                })),
+                ..AgentConfig::default()
+            },
+        )
+        .unwrap();
+        agent.run_turn("hello", |_| {}).await.unwrap();
+
+        let calls = store
+            .usage_calls(&harness_store::UsageFilter::default())
+            .unwrap();
+        assert_eq!(calls.len(), 1, "{calls:?}");
+        let call = &calls[0];
+        assert_eq!(
+            (
+                call.lineup.as_str(),
+                call.stage.as_str(),
+                call.kind.as_str()
+            ),
+            ("frugal", "implement", "turn")
+        );
+        assert_eq!(call.session_id, session);
+        assert_eq!(call.model, "backup-model");
+        assert_eq!(call.requested_model, "claude-opus-4-8");
+        assert!(call.turn_seq.is_some());
+        let expected =
+            call.prompt_tokens as f64 * 0.000_001 + call.completion_tokens as f64 * 0.000_002;
+        assert_eq!(
+            call.cost_nanos,
+            Some(harness_core::pricing::usd_to_nanos(expected))
+        );
+        assert_eq!(call.output_rate, Some(0.000_002));
+
+        let logged: serde_json::Value =
+            serde_json::from_str(std::fs::read_to_string(request_log).unwrap().trim()).unwrap();
+        assert!(call.request_id.starts_with("req-"), "{}", call.request_id);
+        assert_eq!(logged["request_id"], call.request_id.as_str());
+        assert_eq!(logged["stage"], "implement");
+        assert_eq!(logged["requested_model"], "claude-opus-4-8");
+    }
+
+    #[tokio::test]
+    async fn a_call_with_no_known_rate_is_ledgered_unpriced_not_free() {
+        let mut server = mockito::Server::new_async().await;
+        let _reply = server
+            .mock("POST", "/chat/completions")
+            .with_status(200)
+            .with_header("content-type", "text/event-stream")
+            .with_body(sse_prose("ok"))
+            .create_async()
+            .await;
+        let store = Arc::new(HistoryStore::open_in_memory().unwrap());
+        let session = test_session(&store, "mystery-model");
+        let mut agent = Agent::new(
+            OxenClient::new(server.url(), "key", "mystery-model"),
+            ToolRegistry::new(),
+            store.clone(),
+            session,
+            AgentConfig {
+                system_prompt: None,
+                model: "mystery-model".into(),
+                price_book: Some(crate::PriceBook::new(|_| None)),
+                ..AgentConfig::default()
+            },
+        )
+        .unwrap();
+        agent.run_turn("hello", |_| {}).await.unwrap();
+        let calls = store
+            .usage_calls(&harness_store::UsageFilter::default())
+            .unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].cost_nanos, None);
+        assert_eq!(
+            (calls[0].lineup.as_str(), calls[0].stage.as_str()),
+            ("", "")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_usage_row_that_cannot_be_written_is_reported_not_dropped() {
+        let mut server = mockito::Server::new_async().await;
+        let _reply = server
+            .mock("POST", "/chat/completions")
+            .with_status(200)
+            .with_header("content-type", "text/event-stream")
+            .with_body(sse_prose("ok"))
+            .create_async()
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let error_log = dir.path().join("errors.jsonl");
+        let store = Arc::new(HistoryStore::open_in_memory().unwrap());
+        let session = test_session(&store, "claude-opus-4-8");
+        let mut agent = Agent::new(
+            OxenClient::new(server.url(), "key", "claude-opus-4-8"),
+            ToolRegistry::new(),
+            store.clone(),
+            session.clone(),
+            AgentConfig {
+                system_prompt: None,
+                error_log: Some(error_log.clone()),
+                ..AgentConfig::default()
+            },
+        )
+        .unwrap();
+        store.break_usage_ledger().unwrap();
+
+        // The turn itself still succeeds: a broken meter must not cost the
+        // user their reply.
+        assert_eq!(agent.run_turn("hello", |_| {}).await.unwrap(), "ok");
+        assert_eq!(store.usage_write_failures(), 1);
+        let logged: Vec<serde_json::Value> = std::fs::read_to_string(error_log)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let lost = logged
+            .iter()
+            .find(|entry| entry["event"] == "usage_ledger_write_failed")
+            .expect("the lost row is in the developer log");
+        assert_eq!(lost["session"], session.as_str());
+        assert_eq!(lost["model"], "claude-opus-4-8");
+        assert!(lost["prompt_tokens"].as_u64().unwrap() > 0);
     }
 
     #[tokio::test]

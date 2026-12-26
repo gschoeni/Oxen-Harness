@@ -63,7 +63,7 @@ pub enum Command {
     /// `/plan show [path]` prints it, `/plan off` drops it.
     Plan(Option<String>),
     /// Show all-time input/output tokens and estimated spend by model.
-    Usage,
+    Usage(Option<String>),
     /// The agents hub: `/agents` lists this chat's subagent lanes, running
     /// and finished; `/agents read <n|id>` prints one's full reply;
     /// `/agents show <n|id>` prints its whole transcript.
@@ -305,9 +305,17 @@ pub(crate) const SLASH_COMMANDS: &[SlashSpec] = &[
     SlashSpec {
         name: "/usage",
         aliases: &[],
-        description: "show tokens and estimated spend by model",
-        build: |_| Command::Usage,
-        completer: ArgCompleter::None,
+        description: "show tokens and spend by model, stage, lineup, session or day",
+        build: Command::Usage,
+        completer: ArgCompleter::Static(&[
+            ("here", "this chat and its subagents, by stage"),
+            ("explain", "every model call of this chat, with rates and cost"),
+            ("stage", "all-time spend by lineup stage"),
+            ("lineup", "all-time spend by lineup"),
+            ("session", "all-time spend by session"),
+            ("day", "all-time spend by day"),
+            ("kind", "all-time spend by call kind (turn, summary, …)"),
+        ]),
     },
     SlashSpec {
         name: "/agents",
@@ -484,7 +492,7 @@ mod tests {
 
     #[test]
     fn usage_command() {
-        assert_eq!(parse_command("/usage"), Command::Usage);
+        assert_eq!(parse_command("/usage"), Command::Usage(None));
         assert_eq!(parse_command("/agents"), Command::Agents(None));
         assert_eq!(
             parse_command("/tasks kill 2"),

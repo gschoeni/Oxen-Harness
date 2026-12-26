@@ -475,6 +475,13 @@ pub struct ModelUsage {
     /// The part of `prompt_tokens` written into the provider's prompt cache,
     /// which bills at a premium over the input rate.
     pub cache_write_tokens: i64,
+    /// How many model calls these tokens are summed over.
+    pub calls: i64,
+    /// What these calls cost in nano-dollars, frozen when they were made.
+    /// `None` for calls recorded with no rate on hand: price those from the
+    /// current catalog (see [`crate::spend`]). Aggregates never mix the two,
+    /// so a model can appear as one frozen row and one unfrozen row.
+    pub cost_nanos: Option<i64>,
 }
 
 /// Per-call attribution recorded alongside one usage event. Everything is
@@ -498,6 +505,22 @@ pub struct UsageDetail<'a> {
     pub latency_ms: Option<u64>,
     /// Transient-failure retries burned before this call landed.
     pub retries: u32,
+    /// The lineup the session was running, or empty for a single-model chat.
+    pub lineup: &'a str,
+    /// The lineup stage that made the call (`"plan"`, `"implement"`, …), or
+    /// empty outside a lineup.
+    pub stage: &'a str,
+    /// The model the call asked for. Differs from the row's model when a
+    /// fallback answered; empty when unknown.
+    pub requested_model: &'a str,
+    /// The id this call carries in the developer request log.
+    pub request_id: &'a str,
+    /// The `seq` of the user message that started the turn, when the call
+    /// belongs to one.
+    pub turn_seq: Option<i64>,
+    /// The rates in force for the row's model when the call was made. With
+    /// them the row's cost is frozen; without, it is priced when read.
+    pub rate: Option<harness_core::pricing::ModelPricing>,
 }
 
 /// One session's token spend (see `HistoryStore::usage_for_session`),
@@ -549,6 +572,9 @@ pub struct DailyUsage {
 /// Tauri app.
 pub struct HistoryStore {
     conn: Mutex<Connection>,
+    /// Usage rows this process failed to write (see
+    /// [`HistoryStore::usage_write_failures`]).
+    pub(crate) usage_write_failures: std::sync::atomic::AtomicU64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -613,6 +639,7 @@ impl HistoryStore {
         migrate(&mut conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
+            usage_write_failures: std::sync::atomic::AtomicU64::new(0),
         })
     }
 
@@ -1536,7 +1563,7 @@ impl HistoryStore {
         Ok(())
     }
 
-    fn record_model_usage_at(
+    pub(crate) fn record_model_usage_at(
         &self,
         model: &str,
         source: &str,
@@ -1545,13 +1572,24 @@ impl HistoryStore {
         detail: &UsageDetail<'_>,
         created_at: i64,
     ) -> Result<(), HistoryError> {
+        let cost_nanos = detail.rate.map(|rate| {
+            harness_core::pricing::usd_to_nanos(rate.cost_of_call(
+                prompt_tokens.max(0) as usize,
+                detail.cached_prompt_tokens,
+                detail.cache_write_tokens,
+                completion_tokens.max(0) as usize,
+            ))
+        });
         let conn = self.lock()?;
         conn.execute(
             "INSERT INTO usage_events
                  (model, source, prompt_tokens, completion_tokens, created_at,
                   session_id, kind, cached_prompt_tokens, cache_write_tokens,
-                  latency_ms, retries)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                  latency_ms, retries, lineup, stage, requested_model,
+                  request_id, turn_seq, cost_nanos, input_rate, cached_rate,
+                  output_rate)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13,
+                     ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
             rusqlite::params![
                 model,
                 source,
@@ -1564,6 +1602,17 @@ impl HistoryStore {
                 detail.cache_write_tokens as i64,
                 detail.latency_ms.map(|ms| ms as i64),
                 detail.retries as i64,
+                detail.lineup,
+                detail.stage,
+                detail.requested_model,
+                detail.request_id,
+                detail.turn_seq,
+                cost_nanos,
+                detail.rate.map(|r| r.input_cost_per_token),
+                detail.rate.map(|r| r
+                    .cached_input_cost_per_token
+                    .unwrap_or(r.input_cost_per_token)),
+                detail.rate.map(|r| r.output_cost_per_token),
             ],
         )?;
         Ok(())
@@ -1664,20 +1713,37 @@ impl HistoryStore {
         &self,
         session_id: &str,
     ) -> Result<Vec<ModelUsage>, HistoryError> {
-        let conn = self.lock()?;
-        let mut stmt = conn.prepare(
+        self.model_usage_where(
             "WITH RECURSIVE tree(id) AS (
                  SELECT ?1
                  UNION ALL
                  SELECT s.id FROM sessions s JOIN tree ON s.parent_session = tree.id
-             )
+             )",
+            "session_id IN (SELECT id FROM tree)",
+            [session_id],
+        )
+    }
+
+    /// Per-model sums over the rows `filter` selects, busiest first. Calls
+    /// whose cost was frozen at write time and calls still waiting on a rate
+    /// are summed apart (see [`ModelUsage::cost_nanos`]).
+    fn model_usage_where<P: rusqlite::Params>(
+        &self,
+        prelude: &str,
+        filter: &str,
+        params: P,
+    ) -> Result<Vec<ModelUsage>, HistoryError> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(&format!(
+            "{prelude}
              SELECT model, source, SUM(prompt_tokens), SUM(completion_tokens),
-                    SUM(cached_prompt_tokens), SUM(cache_write_tokens)
-             FROM usage_events WHERE session_id IN (SELECT id FROM tree)
-             GROUP BY model, source
-             ORDER BY SUM(prompt_tokens + completion_tokens) DESC, model ASC",
-        )?;
-        let rows = stmt.query_map([session_id], |row| {
+                    SUM(cached_prompt_tokens), SUM(cache_write_tokens),
+                    COUNT(*), SUM(cost_nanos)
+             FROM usage_events WHERE {filter}
+             GROUP BY model, source, cost_nanos IS NULL
+             ORDER BY SUM(prompt_tokens + completion_tokens) DESC, model ASC"
+        ))?;
+        let rows = stmt.query_map(params, |row| {
             Ok(ModelUsage {
                 model: row.get(0)?,
                 source: row.get(1)?,
@@ -1685,6 +1751,8 @@ impl HistoryStore {
                 completion_tokens: row.get(3)?,
                 cached_prompt_tokens: row.get(4)?,
                 cache_write_tokens: row.get(5)?,
+                calls: row.get(6)?,
+                cost_nanos: row.get(7)?,
             })
         })?;
         rows.collect::<Result<Vec<_>, _>>()
@@ -1694,54 +1762,16 @@ impl HistoryStore {
     /// The per-model usage breakdown, busiest first — every model that has
     /// accumulated usage, with separate prompt and completion counts.
     pub fn model_usage_breakdown(&self) -> Result<Vec<ModelUsage>, HistoryError> {
-        let conn = self.lock()?;
-        let mut stmt = conn.prepare(
-            "SELECT model, source, SUM(prompt_tokens), SUM(completion_tokens),
-                    SUM(cached_prompt_tokens), SUM(cache_write_tokens)
-             FROM usage_events
-             GROUP BY model, source
-             ORDER BY SUM(prompt_tokens + completion_tokens) DESC, model ASC",
-        )?;
-        let rows = stmt.query_map([], |row| {
-            Ok(ModelUsage {
-                model: row.get(0)?,
-                source: row.get(1)?,
-                prompt_tokens: row.get(2)?,
-                completion_tokens: row.get(3)?,
-                cached_prompt_tokens: row.get(4)?,
-                cache_write_tokens: row.get(5)?,
-            })
-        })?;
-        let mut out = Vec::new();
-        for row in rows {
-            out.push(row?);
-        }
-        Ok(out)
+        self.model_usage_where("", "1", [])
     }
 
     /// Per-model usage for one local-calendar day (`YYYY-MM-DD`).
     pub fn model_usage_for_day(&self, date: &str) -> Result<Vec<ModelUsage>, HistoryError> {
-        let conn = self.lock()?;
-        let mut stmt = conn.prepare(
-            "SELECT model, source, SUM(prompt_tokens), SUM(completion_tokens),
-                    SUM(cached_prompt_tokens), SUM(cache_write_tokens)
-             FROM usage_events
-             WHERE date(created_at, 'unixepoch', 'localtime') = ?1
-             GROUP BY model, source
-             ORDER BY SUM(prompt_tokens + completion_tokens) DESC, model ASC",
-        )?;
-        let rows = stmt.query_map([date], |row| {
-            Ok(ModelUsage {
-                model: row.get(0)?,
-                source: row.get(1)?,
-                prompt_tokens: row.get(2)?,
-                completion_tokens: row.get(3)?,
-                cached_prompt_tokens: row.get(4)?,
-                cache_write_tokens: row.get(5)?,
-            })
-        })?;
-        rows.collect::<Result<Vec<_>, _>>()
-            .map_err(HistoryError::from)
+        self.model_usage_where(
+            "",
+            "date(created_at, 'unixepoch', 'localtime') = ?1",
+            [date],
+        )
     }
 
     /// Daily token totals for `year`, in the machine's local timezone. Days
@@ -2019,7 +2049,7 @@ fn append_message_row(
     Ok(next_seq)
 }
 
-fn now() -> i64 {
+pub(crate) fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
@@ -3034,6 +3064,7 @@ mod tests {
                     cache_write_tokens: 800,
                     latency_ms: Some(2_450),
                     retries: 1,
+                    ..Default::default()
                 },
             )
             .unwrap();

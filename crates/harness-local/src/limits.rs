@@ -96,7 +96,7 @@ pub fn accepts_images(model: &str) -> Option<bool> {
 
 /// Whether `id` names a local model: one installed in the store, or a
 /// catalog spec. Cloud ids never collide with these.
-fn is_local_model(id: &str) -> bool {
+pub(crate) fn is_local_model(id: &str) -> bool {
     if crate::catalog::find(id).is_some() {
         return true;
     }

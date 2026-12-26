@@ -311,11 +311,18 @@ pub(crate) async fn session_tree_usage(session: String) -> Result<UsageBreakdown
         tree.iter()
             .map(|m| (m.id.as_str(), std::path::Path::new(&m.workspace))),
     );
-    let pricing = pricing_catalog()
-        .await
-        .map_err(|e| format!("fetching model prices for chat {session}: {e}"))?;
+    // Calls whose cost was frozen when they were made need no catalog; only
+    // a chat with calls still waiting on a rate depends on the fetch.
+    let needs_rates = usage.iter().any(|u| u.cost_nanos.is_none());
+    let pricing = match pricing_catalog().await {
+        Ok(pricing) => Some(pricing),
+        Err(e) if needs_rates => {
+            return Err(format!("fetching model prices for chat {session}: {e}"))
+        }
+        Err(_) => None,
+    };
     Ok(with_media_spend(
-        price_usage_with_catalog(usage, Some(&pricing)),
+        price_usage_with_catalog(usage, pricing.as_ref()),
         media,
     ))
 }
@@ -402,51 +409,53 @@ async fn price_usage(usage: Vec<ModelUsage>) -> UsageBreakdown {
     price_usage_with_catalog(usage, pricing.as_ref())
 }
 
+/// Price ledger rows through the shared pricing module (the CLI's too, so
+/// both front ends show the same bill): a call's frozen cost stands, and
+/// calls recorded with no rate on hand price from `pricing`. A model's
+/// frozen and unfrozen calls come back as one row.
 fn price_usage_with_catalog(
     usage: Vec<ModelUsage>,
     pricing: Option<&HashMap<String, harness_local::source::ModelPricing>>,
 ) -> UsageBreakdown {
-    let mut rows = Vec::with_capacity(usage.len());
-    let mut total_cost = 0.0;
-    let mut priced_any = usage.is_empty();
-    let mut prompt_tokens = 0;
-    let mut completion_tokens = 0;
-    let mut has_unpriced_usage = false;
-    for u in usage {
-        prompt_tokens += u.prompt_tokens;
-        completion_tokens += u.completion_tokens;
-        let cost_usd = pricing
-            .and_then(|catalog| catalog.get(&u.model))
-            .map(|pricing| {
-                priced_any = true;
-                pricing.cost_of_call(
-                    u.prompt_tokens.max(0) as usize,
-                    u.cached_prompt_tokens.max(0) as usize,
-                    u.cache_write_tokens.max(0) as usize,
-                    u.completion_tokens.max(0) as usize,
-                )
-            });
-        if cost_usd.is_none() {
-            has_unpriced_usage = true;
+    let rate = |model: &str| pricing.and_then(|catalog| catalog.get(model)).copied();
+    let total = harness_store::spend::price_rows(&usage, true, rate);
+    let mut rows: Vec<ModelUsageRow> = Vec::with_capacity(usage.len());
+    for u in &usage {
+        let cost_usd = harness_store::spend::price_rows(std::slice::from_ref(u), true, rate)
+            .price
+            .usd();
+        match rows
+            .iter_mut()
+            .find(|row| row.model == u.model && row.source == u.source)
+        {
+            Some(row) => {
+                row.prompt_tokens += u.prompt_tokens;
+                row.completion_tokens += u.completion_tokens;
+                row.cost_usd = match (row.cost_usd, cost_usd) {
+                    (Some(a), Some(b)) => Some(a + b),
+                    (known, None) | (None, known) => known,
+                };
+            }
+            None => rows.push(ModelUsageRow {
+                model: u.model.clone(),
+                source: u.source.clone(),
+                prompt_tokens: u.prompt_tokens,
+                completion_tokens: u.completion_tokens,
+                cost_usd,
+            }),
         }
-        if let Some(cost) = cost_usd {
-            total_cost += cost;
-        }
-        rows.push(ModelUsageRow {
-            model: u.model,
-            source: u.source,
-            prompt_tokens: u.prompt_tokens,
-            completion_tokens: u.completion_tokens,
-            cost_usd,
-        });
     }
     sort_most_spent_first(&mut rows);
     UsageBreakdown {
         rows,
-        total_cost_usd: priced_any.then_some(total_cost),
-        prompt_tokens,
-        completion_tokens,
-        has_unpriced_usage,
+        total_cost_usd: if usage.is_empty() {
+            Some(0.0)
+        } else {
+            total.price.usd()
+        },
+        prompt_tokens: total.prompt_tokens as i64,
+        completion_tokens: total.completion_tokens as i64,
+        has_unpriced_usage: !total.price.is_complete(),
     }
 }
 
@@ -474,6 +483,8 @@ mod usage_tests {
                     completion_tokens: 5,
                     cached_prompt_tokens: 0,
                     cache_write_tokens: 0,
+                    calls: 1,
+                    cost_nanos: None,
                 },
                 ModelUsage {
                     model: "missing".into(),
@@ -482,6 +493,8 @@ mod usage_tests {
                     completion_tokens: 5,
                     cached_prompt_tokens: 0,
                     cache_write_tokens: 0,
+                    calls: 1,
+                    cost_nanos: None,
                 },
             ],
             Some(&catalog),
@@ -493,6 +506,31 @@ mod usage_tests {
             .rows
             .iter()
             .any(|row| row.model == "missing" && row.cost_usd.is_none()));
+    }
+
+    #[test]
+    fn a_frozen_cost_needs_no_catalog_and_merges_with_the_models_other_calls() {
+        let call = |cost_nanos| ModelUsage {
+            model: "worker".into(),
+            source: "oxen_cloud".into(),
+            prompt_tokens: 100,
+            completion_tokens: 10,
+            cached_prompt_tokens: 0,
+            cache_write_tokens: 0,
+            calls: 1,
+            cost_nanos,
+        };
+        // No catalog at all (offline): the frozen call still shows its cost.
+        let offline = price_usage_with_catalog(vec![call(Some(250_000_000))], None);
+        assert_eq!(offline.total_cost_usd, Some(0.25));
+        assert!(!offline.has_unpriced_usage);
+
+        // One model, some calls frozen and some not: one row, a floor total.
+        let mixed = price_usage_with_catalog(vec![call(Some(250_000_000)), call(None)], None);
+        assert_eq!(mixed.rows.len(), 1);
+        assert_eq!(mixed.rows[0].prompt_tokens, 200);
+        assert_eq!(mixed.rows[0].cost_usd, Some(0.25));
+        assert!(mixed.has_unpriced_usage);
     }
 
     fn media(model: &str, cost_usd: f64) -> harness_media::MediaSpend {
@@ -514,6 +552,8 @@ mod usage_tests {
                 completion_tokens: 5,
                 cached_prompt_tokens: 0,
                 cache_write_tokens: 0,
+                calls: 1,
+                cost_nanos: None,
             }],
             None,
         );

@@ -1,54 +1,544 @@
-//! `/usage` — all-time per-model token throughput and estimated Oxen spend.
+//! `/usage` and `oxen-harness usage`: what the ledger says was spent, cut
+//! by model, stage, lineup, session, day or call kind, and the call-by-call
+//! listing behind any figure (`usage explain`).
+//!
+//! Every view reads the same `usage_events` rows and prices them through
+//! [`harness_store::spend`], so the views always sum to the same total.
 
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
+use anyhow::{bail, Result};
 use harness_core::fmt::human_tokens;
+use harness_core::pricing::nanos_to_usd;
 use harness_llm::ChatMessage;
-use harness_store::{HistoryStore, ModelUsage};
+use harness_store::spend::{price_report, Report};
+use harness_store::{HistoryStore, UsageCall, UsageFilter, UsageGroup};
 
 use crate::spend::Price;
 use crate::theme::{format_usd, Ui};
 
-struct PricedUsage {
-    usage: ModelUsage,
-    cost: Option<f64>,
+/// `oxen-harness usage`: spend reports from the usage ledger.
+#[derive(Debug, clap::Args)]
+pub(crate) struct UsageArgs {
+    #[command(subcommand)]
+    action: Option<UsageAction>,
+    #[command(flatten)]
+    report: ReportArgs,
 }
 
-async fn priced_rows(store: &HistoryStore) -> Vec<PricedUsage> {
-    let Ok(usage) = store.model_usage_breakdown() else {
-        return Vec::new();
+#[derive(Debug, clap::Subcommand)]
+enum UsageAction {
+    /// List every model call of a session and its subagents: stage, model,
+    /// tokens, the rates applied, cost, and the request-log id.
+    Explain {
+        /// The session to explain (an id from `--by session` or /resume).
+        session: String,
+        #[command(flatten)]
+        format: FormatArgs,
+    },
+}
+
+#[derive(Debug, Default, clap::Args)]
+struct ReportArgs {
+    /// Group by: model, stage, lineup, session, day or kind.
+    #[arg(long, default_value = "model", value_name = "GROUP")]
+    by: String,
+    /// Only this session and its subagents.
+    #[arg(long, value_name = "ID")]
+    session: Option<String>,
+    /// Only calls newer than this: `7d`, `12h`, `30m`.
+    #[arg(long, value_name = "AGE")]
+    since: Option<String>,
+    #[command(flatten)]
+    format: FormatArgs,
+}
+
+#[derive(Debug, Default, Clone, Copy, clap::Args)]
+struct FormatArgs {
+    /// Print JSON instead of a table.
+    #[arg(long, conflicts_with = "csv")]
+    json: bool,
+    /// Print CSV instead of a table.
+    #[arg(long)]
+    csv: bool,
+}
+
+/// `7d`, `12h`, `30m` as a number of seconds.
+fn parse_age(age: &str) -> Result<i64> {
+    let age = age.trim();
+    let (digits, unit) = age.split_at(age.len().saturating_sub(1));
+    let per = match unit {
+        "d" => 86_400,
+        "h" => 3_600,
+        "m" => 60,
+        _ => bail!("--since takes an age like 7d, 12h or 30m, not `{age}`"),
     };
+    let n: i64 = digits
+        .parse()
+        .map_err(|_| anyhow::anyhow!("--since takes an age like 7d, 12h or 30m, not `{age}`"))?;
+    Ok(n.saturating_mul(per))
+}
+
+fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
+fn parse_group(name: &str) -> Result<UsageGroup> {
+    UsageGroup::parse(name).ok_or_else(|| {
+        let names: Vec<&str> = UsageGroup::ALL.iter().map(|g| g.name()).collect();
+        anyhow::anyhow!(
+            "can't group by `{name}`; choose one of: {}",
+            names.join(", ")
+        )
+    })
+}
+
+/// Make sure rates are on hand for calls that carry no frozen cost: the disk
+/// cache first, then one catalog fetch from the saved connection.
+async fn warm_rates() {
+    crate::pricing::seed_from_disk();
     let connection = harness_runtime::connection::load();
     let base_url = harness_runtime::connection::effective_base_url(&connection);
-    let token = harness_runtime::connection::effective_api_key(&base_url);
-    let pricing = harness_local::source::oxen_model_pricing_catalog_at(
-        &base_url,
-        (!token.trim().is_empty()).then_some(token.as_str()),
-    )
-    .await
-    .ok();
-    let mut rows = Vec::with_capacity(usage.len());
-    for usage in usage {
-        let cost = pricing
-            .as_ref()
-            .and_then(|catalog| catalog.get(&usage.model))
-            .map(|p| {
-                p.cost_of_call(
-                    usage.prompt_tokens.max(0) as usize,
-                    usage.cached_prompt_tokens.max(0) as usize,
-                    usage.cache_write_tokens.max(0) as usize,
-                    usage.completion_tokens.max(0) as usize,
-                )
-            });
-        rows.push(PricedUsage { usage, cost });
+    crate::pricing::warm_for(&base_url, harness_core::DEFAULT_MODEL).await;
+}
+
+/// The ledger rows `filter` selects, grouped and priced.
+pub(crate) fn report(
+    store: &HistoryStore,
+    filter: &UsageFilter<'_>,
+    by: UsageGroup,
+) -> Result<Report> {
+    let slices = store.usage_report(filter, by)?;
+    Ok(price_report(
+        &slices,
+        crate::pricing::is_warm(),
+        crate::pricing::session_rate,
+    ))
+}
+
+pub(crate) async fn run_cli(store: &HistoryStore, args: UsageArgs, ui: &Ui) -> Result<()> {
+    warm_rates().await;
+    match args.action {
+        Some(UsageAction::Explain { session, format }) => {
+            let calls = store.usage_calls(&UsageFilter {
+                tree: Some(&session),
+                ..Default::default()
+            })?;
+            print!("{}", render_calls(&calls, format, ui)?);
+        }
+        None => {
+            let by = parse_group(&args.report.by)?;
+            let since = match args.report.since.as_deref() {
+                Some(age) => Some(now() - parse_age(age)?),
+                None => None,
+            };
+            let filter = UsageFilter {
+                tree: args.report.session.as_deref(),
+                since,
+                until: None,
+            };
+            let report = report(store, &filter, by)?;
+            print!("{}", render_report(&report, by, args.report.format, ui)?);
+        }
     }
-    rows.sort_by(|a, b| {
-        b.cost
-            .partial_cmp(&a.cost)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| a.usage.model.cmp(&b.usage.model))
-    });
-    rows
+    Ok(())
+}
+
+/// What an empty group key means for each grouping.
+fn key_label(by: UsageGroup, key: &str) -> String {
+    if !key.is_empty() {
+        return key.to_string();
+    }
+    match by {
+        UsageGroup::Stage | UsageGroup::Lineup => "(no lineup)".into(),
+        UsageGroup::Session => "(no session)".into(),
+        UsageGroup::Kind => "(unknown)".into(),
+        UsageGroup::Model | UsageGroup::Day => "—".into(),
+    }
+}
+
+/// A price for a table cell: the figure, a floor (`$1.20+`), or a dash.
+fn price_cell(price: &Price) -> String {
+    match price {
+        Price::Priced(usd) => format_usd(*usd),
+        Price::Partial { usd, .. } => format!("{}+", format_usd(*usd)),
+        Price::Pending | Price::Unpriced(_) => "—".into(),
+    }
+}
+
+fn percent(share: f64) -> String {
+    format!("{:.0}%", share * 100.0)
+}
+
+/// Clip `text` to `width` characters, marking a cut with `…`.
+fn clip(text: &str, width: usize) -> String {
+    if text.chars().count() <= width {
+        return text.to_string();
+    }
+    let kept: String = text.chars().take(width.saturating_sub(1)).collect();
+    format!("{kept}…")
+}
+
+fn csv_field(text: &str) -> String {
+    if text.contains([',', '"', '\n']) {
+        format!("\"{}\"", text.replace('"', "\"\""))
+    } else {
+        text.to_string()
+    }
+}
+
+/// A report as a table, JSON, or CSV. The JSON and CSV carry the same rows
+/// as the table plus the exact dollar figure.
+pub(crate) fn render_report(
+    report: &Report,
+    by: UsageGroup,
+    format: impl Into<Format>,
+    ui: &Ui,
+) -> Result<String> {
+    let format = format.into();
+    let line_json = |key: &str, models: &[String], spend: &harness_store::spend::Spend| {
+        serde_json::json!({
+            by.name(): key,
+            "models": models,
+            "calls": spend.calls,
+            "prompt_tokens": spend.prompt_tokens,
+            "cached_prompt_tokens": spend.cached_prompt_tokens,
+            "completion_tokens": spend.completion_tokens,
+            "usd": spend.price.usd(),
+            "complete": spend.price.is_complete(),
+            "unpriced_models": spend.price.unpriced(),
+        })
+    };
+    match format {
+        Format::Json => {
+            let lines: Vec<_> = report
+                .lines
+                .iter()
+                .map(|l| line_json(&l.key, &l.models, &l.spend))
+                .collect();
+            let mut total = line_json("", &[], &report.total);
+            if let Some(map) = total.as_object_mut() {
+                map.remove(by.name());
+                map.remove("models");
+            }
+            Ok(format!(
+                "{}\n",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "by": by.name(),
+                    "rows": lines,
+                    "total": total,
+                }))?
+            ))
+        }
+        Format::Csv => {
+            let mut out = format!(
+                "{},models,calls,prompt_tokens,cached_prompt_tokens,completion_tokens,usd,complete\n",
+                by.name()
+            );
+            for line in &report.lines {
+                out.push_str(&format!(
+                    "{},{},{},{},{},{},{},{}\n",
+                    csv_field(&line.key),
+                    csv_field(&line.models.join(" ")),
+                    line.spend.calls,
+                    line.spend.prompt_tokens,
+                    line.spend.cached_prompt_tokens,
+                    line.spend.completion_tokens,
+                    line.spend
+                        .price
+                        .usd()
+                        .map(|u| format!("{u:.6}"))
+                        .unwrap_or_default(),
+                    line.spend.price.is_complete(),
+                ));
+            }
+            Ok(out)
+        }
+        Format::Table => {
+            if report.lines.is_empty() {
+                return Ok(format!("  {}\n", ui.dim("No model usage recorded yet.")));
+            }
+            let mut out = format!(
+                "  {}\n",
+                ui.brown(&format!("USAGE BY {}", by.name().to_uppercase()))
+            );
+            let show_models = by != UsageGroup::Model;
+            let header = if show_models {
+                format!(
+                    "{:<22} {:<26} {:>6} {:>8} {:>7} {:>8} {:>10}",
+                    by.name(),
+                    "models",
+                    "calls",
+                    "input",
+                    "cached",
+                    "output",
+                    "cost"
+                )
+            } else {
+                format!(
+                    "{:<30} {:>6} {:>8} {:>7} {:>8} {:>10}",
+                    by.name(),
+                    "calls",
+                    "input",
+                    "cached",
+                    "output",
+                    "cost"
+                )
+            };
+            out.push_str(&format!("  {}\n", ui.dim(&header)));
+            let row = |key: &str, models: &str, spend: &harness_store::spend::Spend| {
+                let numbers = format!(
+                    "{:>6} {:>8} {:>7} {:>8}",
+                    spend.calls,
+                    human_tokens(spend.prompt_tokens),
+                    percent(spend.cached_share()),
+                    human_tokens(spend.completion_tokens),
+                );
+                let cost = format!("{:>10}", price_cell(&spend.price));
+                if show_models {
+                    format!(
+                        "  {} {} {numbers} {}\n",
+                        ui.cream(&format!("{:<22}", clip(key, 22))),
+                        ui.dim(&format!("{:<26}", clip(models, 26))),
+                        ui.green(&cost),
+                    )
+                } else {
+                    format!(
+                        "  {} {numbers} {}\n",
+                        ui.cream(&format!("{:<30}", clip(key, 30))),
+                        ui.green(&cost),
+                    )
+                }
+            };
+            for line in &report.lines {
+                out.push_str(&row(
+                    &key_label(by, &line.key),
+                    &line.models.join(", "),
+                    &line.spend,
+                ));
+            }
+            out.push_str(&row("total", "", &report.total));
+            let unpriced = report.total.price.unpriced();
+            if !unpriced.is_empty() {
+                out.push_str(&format!(
+                    "  {}\n",
+                    ui.dim(&format!(
+                        "+ = a floor: no rate on record for {}",
+                        unpriced.join(", ")
+                    ))
+                ));
+            }
+            if matches!(report.total.price, Price::Pending) {
+                out.push_str(&format!(
+                    "  {}\n",
+                    ui.dim("— = rates not fetched yet (offline?); tokens are exact")
+                ));
+            }
+            Ok(out)
+        }
+    }
+}
+
+/// How a report is printed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Format {
+    Table,
+    Json,
+    Csv,
+}
+
+impl From<FormatArgs> for Format {
+    fn from(args: FormatArgs) -> Self {
+        if args.json {
+            Format::Json
+        } else if args.csv {
+            Format::Csv
+        } else {
+            Format::Table
+        }
+    }
+}
+
+/// A rate per token as dollars per million tokens, the unit price lists use.
+fn per_million(rate: Option<f64>) -> String {
+    rate.map_or_else(|| "—".into(), |r| format!("{:.2}", r * 1e6))
+}
+
+/// The call-by-call listing behind a session's spend.
+fn render_calls(calls: &[UsageCall], format: impl Into<Format>, ui: &Ui) -> Result<String> {
+    let rate = crate::pricing::session_rate;
+    let warm = crate::pricing::is_warm();
+    // A call with no frozen cost is priced from today's rates, and says so.
+    let cost = |call: &UsageCall| -> (Option<f64>, bool) {
+        match call.cost_nanos {
+            Some(nanos) => (Some(nanos_to_usd(nanos)), true),
+            None => (
+                harness_store::spend::price_rows(&[call.as_usage()], warm, rate)
+                    .price
+                    .usd(),
+                false,
+            ),
+        }
+    };
+    match format.into() {
+        Format::Json => {
+            let rows: Vec<_> = calls
+                .iter()
+                .map(|call| {
+                    let (usd, frozen) = cost(call);
+                    let mut row = serde_json::to_value(call)?;
+                    if let Some(map) = row.as_object_mut() {
+                        map.insert("usd".into(), serde_json::json!(usd));
+                        map.insert("cost_frozen".into(), serde_json::json!(frozen));
+                    }
+                    Ok(row)
+                })
+                .collect::<Result<_>>()?;
+            Ok(format!("{}\n", serde_json::to_string_pretty(&rows)?))
+        }
+        Format::Csv => {
+            let mut out = String::from(
+                "id,created_at,session,turn_seq,lineup,stage,kind,model,requested_model,\
+                 prompt_tokens,cached_prompt_tokens,cache_write_tokens,completion_tokens,\
+                 input_rate,cached_rate,output_rate,usd,cost_frozen,latency_ms,retries,request_id\n",
+            );
+            for call in calls {
+                let (usd, frozen) = cost(call);
+                let opt = |v: Option<f64>| v.map(|v| v.to_string()).unwrap_or_default();
+                out.push_str(&format!(
+                    "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
+                    call.id,
+                    call.created_at,
+                    csv_field(&call.session_id),
+                    call.turn_seq.map(|s| s.to_string()).unwrap_or_default(),
+                    csv_field(&call.lineup),
+                    csv_field(&call.stage),
+                    csv_field(&call.kind),
+                    csv_field(&call.model),
+                    csv_field(&call.requested_model),
+                    call.prompt_tokens,
+                    call.cached_prompt_tokens,
+                    call.cache_write_tokens,
+                    call.completion_tokens,
+                    opt(call.input_rate),
+                    opt(call.cached_rate),
+                    opt(call.output_rate),
+                    usd.map(|u| format!("{u:.9}")).unwrap_or_default(),
+                    frozen,
+                    call.latency_ms.map(|l| l.to_string()).unwrap_or_default(),
+                    call.retries,
+                    csv_field(&call.request_id),
+                ));
+            }
+            Ok(out)
+        }
+        Format::Table => {
+            if calls.is_empty() {
+                return Ok(format!(
+                    "  {}\n",
+                    ui.dim("No model calls recorded for that session.")
+                ));
+            }
+            let mut out = format!("  {}\n", ui.brown("MODEL CALLS"));
+            out.push_str(&format!(
+                "  {}\n",
+                ui.dim(&format!(
+                    "{:>5} {:<10} {:<8} {:<26} {:>8} {:>7} {:>8} {:>13} {:>10}  {}",
+                    "#",
+                    "stage",
+                    "kind",
+                    "model",
+                    "input",
+                    "cached",
+                    "output",
+                    "$/M in·out",
+                    "cost",
+                    "request"
+                ))
+            ));
+            let mut total = 0.0;
+            let mut unfrozen = 0usize;
+            let mut unpriced = 0usize;
+            for call in calls {
+                let (usd, frozen) = cost(call);
+                match usd {
+                    Some(usd) => total += usd,
+                    None => unpriced += 1,
+                }
+                if !frozen && usd.is_some() {
+                    unfrozen += 1;
+                }
+                // A fallback answered: show who was asked.
+                let bare = call.model.split('@').next().unwrap_or(&call.model);
+                let model = if call.requested_model.is_empty() || call.requested_model == bare {
+                    call.model.clone()
+                } else {
+                    format!("{}←{}", call.model, call.requested_model)
+                };
+                let prompt = call.prompt_tokens.max(0) as usize;
+                let cached = call.cached_prompt_tokens.max(0) as usize;
+                let share = if prompt > 0 {
+                    cached as f64 / prompt as f64
+                } else {
+                    0.0
+                };
+                let cell = match usd {
+                    Some(usd) if frozen => format_usd(usd),
+                    Some(usd) => format!("~{}", format_usd(usd)),
+                    None => "—".into(),
+                };
+                out.push_str(&format!(
+                    "  {:>5} {} {:<8} {} {:>8} {:>7} {:>8} {:>13} {}  {}\n",
+                    call.id,
+                    ui.cream(&format!(
+                        "{:<10}",
+                        clip(&key_label(UsageGroup::Stage, &call.stage), 10)
+                    )),
+                    clip(&call.kind, 8),
+                    format_args!("{:<26}", clip(&model, 26)),
+                    human_tokens(prompt),
+                    percent(share),
+                    human_tokens(call.completion_tokens.max(0) as usize),
+                    format!(
+                        "{}·{}",
+                        per_million(call.input_rate),
+                        per_million(call.output_rate)
+                    ),
+                    ui.green(&format!("{cell:>10}")),
+                    ui.dim(&call.request_id),
+                ));
+            }
+            out.push_str(&format!(
+                "  {}\n",
+                ui.dim(&format!(
+                    "{} calls · {}{}",
+                    calls.len(),
+                    format_usd(total),
+                    if unpriced > 0 { "+" } else { "" }
+                ))
+            ));
+            if unfrozen > 0 {
+                out.push_str(&format!(
+                    "  {}\n",
+                    ui.dim(&format!(
+                        "~ = {unfrozen} call(s) recorded with no rate on hand, priced at today's rates"
+                    ))
+                ));
+            }
+            if unpriced > 0 {
+                out.push_str(&format!(
+                    "  {}\n",
+                    ui.dim(&format!(
+                        "— = {unpriced} call(s) on a model with no rate on record"
+                    ))
+                ));
+            }
+            Ok(out)
+        }
+    }
 }
 
 /// All-time spend across every recorded model and project, priced from the
@@ -93,43 +583,200 @@ pub(crate) fn total_tokens(store: &HistoryStore) -> usize {
     estimated
 }
 
-pub(crate) async fn handle_repl(store: &Arc<HistoryStore>, ui: &Ui) {
-    let rows = priced_rows(store).await;
-    if rows.is_empty() {
-        println!("  {}", ui.dim("No model usage recorded yet."));
-        return;
+/// `/usage [here] [GROUP]` and `/usage explain`, from inside a chat. With
+/// no arguments: all-time spend by model. `here` limits the report to this
+/// chat and its subagents (by stage unless a group is named).
+pub(crate) async fn handle_repl(
+    rest: Option<String>,
+    store: &Arc<HistoryStore>,
+    session: &str,
+    ui: &Ui,
+) {
+    warm_rates().await;
+    let rest = rest.unwrap_or_default();
+    let words: Vec<&str> = rest.split_whitespace().collect();
+    let here = UsageFilter {
+        tree: Some(session),
+        ..Default::default()
+    };
+    let rendered = match words.as_slice() {
+        ["explain"] => store
+            .usage_calls(&here)
+            .map_err(anyhow::Error::from)
+            .and_then(|calls| render_calls(&calls, Format::Table, ui)),
+        ["here"] => report(store, &here, UsageGroup::Stage)
+            .and_then(|r| render_report(&r, UsageGroup::Stage, Format::Table, ui)),
+        ["here", group] => parse_group(group).and_then(|by| {
+            report(store, &here, by).and_then(|r| render_report(&r, by, Format::Table, ui))
+        }),
+        [] => report(store, &UsageFilter::default(), UsageGroup::Model)
+            .and_then(|r| render_report(&r, UsageGroup::Model, Format::Table, ui)),
+        [group] => parse_group(group).and_then(|by| {
+            report(store, &UsageFilter::default(), by)
+                .and_then(|r| render_report(&r, by, Format::Table, ui))
+        }),
+        _ => Err(anyhow::anyhow!(
+            "usage: /usage [here] [model|stage|lineup|session|day|kind], or /usage explain"
+        )),
+    };
+    match rendered {
+        Ok(text) => print!("{text}"),
+        Err(error) => println!("  {}", ui.red(&error.to_string())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use harness_core::pricing::ModelPricing;
+    use harness_store::{SessionMeta, UsageDetail};
+
+    const RATE: ModelPricing = ModelPricing {
+        input_cost_per_token: 0.000_002,
+        output_cost_per_token: 0.000_010,
+        cached_input_cost_per_token: None,
+    };
+
+    fn ledger() -> (HistoryStore, String) {
+        let store = HistoryStore::open_in_memory().unwrap();
+        let session = store.create_session(&SessionMeta::default()).unwrap();
+        for (model, stage, prompt, rate) in [
+            ("planner-x", "plan", 50_000, Some(RATE)),
+            ("worker-y", "implement", 400_000, Some(RATE)),
+            ("worker-y", "implement", 100_000, Some(RATE)),
+            ("mystery-z", "review", 9_000, None),
+        ] {
+            store
+                .record_model_usage_detailed(
+                    model,
+                    "oxen_cloud",
+                    prompt,
+                    1_000,
+                    &UsageDetail {
+                        session_id: &session,
+                        kind: "turn",
+                        lineup: "frugal",
+                        stage,
+                        requested_model: model,
+                        request_id: "req-test",
+                        rate,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+        }
+        (store, session)
     }
 
-    println!("  {}", ui.brown("MODEL USAGE"));
-    println!(
-        "  {}",
-        ui.dim(&format!(
-            "{:<30} {:>10} {:>10} {:>12}",
-            "model", "input", "output", "cost"
-        ))
-    );
-    let mut total = 0.0;
-    for row in &rows {
-        let cost = row.cost.map(format_usd).unwrap_or_else(|| "—".into());
-        if let Some(value) = row.cost {
-            total += value;
-        }
-        println!(
-            "  {:<30} {:>10} {:>10} {:>12}",
-            ui.cream(&row.usage.model),
-            human_tokens(row.usage.prompt_tokens.max(0) as usize),
-            human_tokens(row.usage.completion_tokens.max(0) as usize),
-            ui.green(&cost),
-        );
+    fn stage_report(store: &HistoryStore, session: &str) -> Report {
+        let slices = store
+            .usage_report(
+                &UsageFilter {
+                    tree: Some(session),
+                    ..Default::default()
+                },
+                UsageGroup::Stage,
+            )
+            .unwrap();
+        // Warm, with no current rates: only frozen costs count.
+        price_report(&slices, true, |_| None)
     }
-    println!(
-        "  {}",
-        ui.dim(&format!("estimated spend: {}", format_usd(total)))
-    );
-    if rows.iter().any(|r| r.cost.is_none()) {
-        println!(
-            "  {}",
-            ui.dim("— = model has no published rate in the endpoint catalog")
+
+    #[test]
+    fn the_stage_table_lists_each_stage_its_models_and_a_floor_total() {
+        let (store, session) = ledger();
+        let report = stage_report(&store, &session);
+        let table = render_report(&report, UsageGroup::Stage, Format::Table, &Ui::plain()).unwrap();
+        let lines: Vec<&str> = table.lines().collect();
+        assert!(lines[0].contains("USAGE BY STAGE"), "{table}");
+        // Costliest first: implement ($1.02), then plan ($0.11), then the
+        // stage nothing can price.
+        assert!(
+            lines[2].contains("implement") && lines[2].contains("worker-y"),
+            "{table}"
+        );
+        assert!(lines[2].contains("$1.02"), "{table}");
+        assert!(
+            lines[3].contains("plan") && lines[3].contains("$0.11"),
+            "{table}"
+        );
+        assert!(
+            lines[4].contains("review") && lines[4].contains("—"),
+            "{table}"
+        );
+        assert!(
+            lines[5].contains("total") && lines[5].contains("$1.13+"),
+            "{table}"
+        );
+        assert!(table.contains("no rate on record for mystery-z"), "{table}");
+    }
+
+    #[test]
+    fn json_and_csv_carry_the_same_rows_as_the_table() {
+        let (store, session) = ledger();
+        let report = stage_report(&store, &session);
+        let json: serde_json::Value = serde_json::from_str(
+            &render_report(&report, UsageGroup::Stage, Format::Json, &Ui::plain()).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(json["by"], "stage");
+        assert_eq!(json["rows"][0]["stage"], "implement");
+        assert_eq!(json["rows"][0]["calls"], 2);
+        assert_eq!(json["rows"][2]["usd"], serde_json::Value::Null);
+        assert_eq!(json["total"]["complete"], false);
+        let sum: f64 = json["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|r| r["usd"].as_f64())
+            .sum();
+        assert!((sum - json["total"]["usd"].as_f64().unwrap()).abs() < 1e-9);
+
+        let csv = render_report(&report, UsageGroup::Stage, Format::Csv, &Ui::plain()).unwrap();
+        let rows: Vec<&str> = csv.lines().collect();
+        assert_eq!(rows.len(), 4);
+        assert!(rows[0].starts_with("stage,models,calls,"));
+        assert!(rows[1].starts_with("implement,worker-y,2,500000,"), "{csv}");
+    }
+
+    #[test]
+    fn explain_lists_every_call_with_its_rates_cost_and_request_id() {
+        let (store, session) = ledger();
+        let calls = store
+            .usage_calls(&UsageFilter {
+                tree: Some(&session),
+                ..Default::default()
+            })
+            .unwrap();
+        let table = render_calls(&calls, Format::Table, &Ui::plain()).unwrap();
+        assert_eq!(table.lines().count(), 2 + 4 + 2, "{table}");
+        assert!(table.contains("2.00·10.00"), "the rates applied: {table}");
+        assert!(table.contains("req-test"), "{table}");
+        assert!(table.contains("4 calls"), "{table}");
+        assert!(
+            table.contains("1 call(s) on a model with no rate"),
+            "{table}"
+        );
+
+        let csv = render_calls(&calls, Format::Csv, &Ui::plain()).unwrap();
+        assert_eq!(csv.lines().count(), 5);
+        assert!(csv
+            .lines()
+            .nth(1)
+            .unwrap()
+            .contains(",frugal,plan,turn,planner-x,"));
+    }
+
+    #[test]
+    fn ages_parse_and_a_bad_group_names_the_choices() {
+        assert_eq!(parse_age("7d").unwrap(), 7 * 86_400);
+        assert_eq!(parse_age("12h").unwrap(), 12 * 3_600);
+        assert_eq!(parse_age("30m").unwrap(), 1_800);
+        assert!(parse_age("soon").is_err());
+        let error = parse_group("colour").unwrap_err().to_string();
+        assert!(
+            error.contains("stage") && error.contains("lineup"),
+            "{error}"
         );
     }
 }

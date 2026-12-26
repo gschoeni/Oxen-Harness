@@ -13,7 +13,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use harness_agent::Agent;
-use harness_local::source::ModelPricing;
 use harness_store::{HistoryError, HistoryStore, ModelUsage};
 
 use crate::pricing;
@@ -69,7 +68,11 @@ impl Ledger {
             tree.iter()
                 .map(|m| (m.id.as_str(), std::path::Path::new(&m.workspace))),
         );
-        let mut spend = price_rows(&rows).with_media(media.iter().map(|m| m.cost_usd).sum());
+        let mut spend = price_rows(&rows).with_extra_usd(media.iter().map(|m| m.cost_usd).sum());
+        // A row this process failed to write is spend the figure can't see.
+        if self.store.usage_write_failures() > 0 {
+            spend.price = spend.price.as_floor();
+        }
         spend.prompt_tokens += in_flight.prompt;
         spend.completion_tokens += in_flight.completion;
         Ok(spend)
@@ -124,92 +127,32 @@ impl Tokens {
             completion_tokens: self.completion as i64,
             cached_prompt_tokens: 0,
             cache_write_tokens: 0,
+            calls: 1,
+            cost_nanos: None,
         }
     }
 }
 
-/// A session tree's spend: the token totals and what they cost.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Spend {
-    pub(crate) prompt_tokens: usize,
-    pub(crate) completion_tokens: usize,
-    pub(crate) price: Price,
-    /// What the priced models' prompts cost, cache hits and writes
-    /// included, over how many prompt tokens: the session's real input rate.
-    prompt_usd: f64,
-    priced_prompt_tokens: usize,
+pub(crate) use harness_store::spend::{Price, Spend};
+
+/// The root agent's own counters priced at its model's rate: the figure to
+/// show when there is no ledger to read.
+pub(crate) fn live_spend(model: &str, tokens: Tokens) -> Spend {
+    price_rows(&[tokens.as_row(model)])
 }
 
-impl Spend {
-    pub(crate) fn total_tokens(&self) -> usize {
-        self.prompt_tokens + self.completion_tokens
-    }
-
-    /// What a prompt token has cost this session on average, cache hits and
-    /// writes included, or `None` before any priced prompt. Prompts that are
-    /// mostly re-sent history bill mostly at the cached rate, so this, not the
-    /// list input rate, is what one more (or one fewer) prompt token costs.
-    pub(crate) fn prompt_rate(&self) -> Option<f64> {
-        let priced = matches!(self.price, Price::Priced(_) | Price::Partial { .. });
-        (priced && self.priced_prompt_tokens > 0)
-            .then(|| self.prompt_usd / self.priced_prompt_tokens as f64)
-    }
-
-    /// The root agent's own counters priced at its model's rate — the figure
-    /// to show when there is no ledger to read.
-    pub(crate) fn live(model: &str, tokens: Tokens) -> Self {
-        price_rows(&[tokens.as_row(model)])
-    }
-
-    /// Add what the tree spent generating images and videos. Those prices
-    /// come with each output, so they stand even where no token rate does.
-    fn with_media(mut self, usd: f64) -> Self {
-        if usd <= 0.0 {
-            return self;
-        }
-        self.price = match self.price {
-            Price::Pending => Price::Pending,
-            Price::Priced(cost) => Price::Priced(cost + usd),
-            Price::Partial {
-                usd: cost,
-                unpriced,
-            } => Price::Partial {
-                usd: cost + usd,
-                unpriced,
-            },
-            Price::Unpriced(unpriced) => Price::Partial { usd, unpriced },
-        };
-        self
-    }
+/// How a price reads in the terminal.
+pub(crate) trait PriceLabel {
+    /// The trailer's price segment: `$1.23`, or `$1.23+` when the figure is
+    /// a floor: some calls ran on a model nothing can price (a local model,
+    /// an unlisted one), or a usage row was lost. `None` when there is
+    /// nothing to show: no catalog yet, nothing priced, or a spend that
+    /// rounds to nothing.
+    fn label(&self) -> Option<String>;
 }
 
-/// The dollar figure for a spend, or why there isn't one.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) enum Price {
-    /// No catalog has been fetched yet (the warm-up is in flight, or the
-    /// endpoint couldn't be reached): nothing to show rather than "$0.00".
-    Pending,
-    /// Every model in the tree has a published rate.
-    Priced(f64),
-    /// Some of the tree is priced; `unpriced` names the models whose tokens
-    /// are *not* in `usd`, so the figure reads as a floor, not a total.
-    Partial { usd: f64, unpriced: Vec<String> },
-    /// Tokens were spent, but no model in the tree has a published rate.
-    Unpriced(Vec<String>),
-}
-
-impl Price {
-    /// Whether every token in the spend is in the dollar figure.
-    pub(crate) fn is_complete(&self) -> bool {
-        matches!(self, Price::Priced(_))
-    }
-
-    /// The trailer's price segment: `$1.23`, or `$1.23+` when some calls ran
-    /// on a model the catalog has no rate for (a local model, an unlisted
-    /// one), so the figure reads as a floor. `None` when there is nothing to
-    /// show — no catalog yet, nothing priced (all-local is free), or a spend
-    /// that rounds to nothing.
-    pub(crate) fn label(&self) -> Option<String> {
+impl PriceLabel for Price {
+    fn label(&self) -> Option<String> {
         // A figure that formats as all zeros ("$0.0000") would read as free.
         let usd = |usd: f64| {
             Some(crate::theme::format_usd(usd))
@@ -226,68 +169,14 @@ impl Price {
 
 /// Price usage rows with the process-wide rate cache (see [`crate::pricing`]).
 pub(crate) fn price_rows(rows: &[ModelUsage]) -> Spend {
-    price_rows_with(rows, pricing::is_warm(), pricing::session_rate)
-}
-
-/// [`price_rows`] with the cache state passed in, so the pricing rules can
-/// be tested without a shared, order-dependent cache: `warm` is whether any
-/// catalog has landed, `rate` the per-model lookup.
-pub(crate) fn price_rows_with(
-    rows: &[ModelUsage],
-    warm: bool,
-    rate: impl Fn(&str) -> Option<ModelPricing>,
-) -> Spend {
-    let mut prompt_tokens = 0usize;
-    let mut completion_tokens = 0usize;
-    let mut usd = 0.0;
-    let mut prompt_usd = 0.0;
-    let mut priced_prompt_tokens = 0usize;
-    let mut priced_any = false;
-    let mut unpriced: Vec<String> = Vec::new();
-    for row in rows {
-        let (prompt, completion) = (
-            row.prompt_tokens.max(0) as usize,
-            row.completion_tokens.max(0) as usize,
-        );
-        prompt_tokens += prompt;
-        completion_tokens += completion;
-        if prompt + completion == 0 {
-            continue;
-        }
-        match rate(&row.model) {
-            Some(rate) => {
-                priced_any = true;
-                let cached = row.cached_prompt_tokens.max(0) as usize;
-                let written = row.cache_write_tokens.max(0) as usize;
-                usd += rate.cost_of_call(prompt, cached, written, completion);
-                prompt_usd += rate.cost_of_call(prompt, cached, written, 0);
-                priced_prompt_tokens += prompt;
-            }
-            None if unpriced.contains(&row.model) => {}
-            None => unpriced.push(row.model.clone()),
-        }
-    }
-    let price = if !warm {
-        Price::Pending
-    } else if unpriced.is_empty() {
-        Price::Priced(usd)
-    } else if priced_any {
-        Price::Partial { usd, unpriced }
-    } else {
-        Price::Unpriced(unpriced)
-    };
-    Spend {
-        prompt_tokens,
-        completion_tokens,
-        price,
-        prompt_usd,
-        priced_prompt_tokens,
-    }
+    harness_store::spend::price_rows(rows, pricing::is_warm(), pricing::session_rate)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use harness_local::source::ModelPricing;
+    use harness_store::spend::price_rows as price_rows_with;
     use harness_store::{SessionMeta, UsageDetail};
 
     fn row(model: &str, prompt: i64, completion: i64) -> ModelUsage {
@@ -298,6 +187,8 @@ mod tests {
             completion_tokens: completion,
             cached_prompt_tokens: 0,
             cache_write_tokens: 0,
+            calls: 1,
+            cost_nanos: None,
         }
     }
 
@@ -435,7 +326,7 @@ mod tests {
     fn media_generations_add_to_the_tree_spend() {
         let priced = price_rows_with(&[row("small", 100_000, 5_000)], true, rates);
         assert_eq!(
-            priced.clone().with_media(3.0).price.label().as_deref(),
+            priced.clone().with_extra_usd(3.0).price.label().as_deref(),
             Some("$3.11")
         );
 
@@ -443,13 +334,13 @@ mod tests {
         // shows them as its floor.
         let unpriced = price_rows_with(&[row("mystery", 1_000, 100)], true, rates);
         assert_eq!(
-            unpriced.with_media(0.5).price.label().as_deref(),
+            unpriced.with_extra_usd(0.5).price.label().as_deref(),
             Some("$0.50+")
         );
 
         let pending = price_rows_with(&[row("small", 1, 1)], false, rates);
-        assert_eq!(pending.with_media(1.0).price, Price::Pending);
-        assert_eq!(priced.clone().with_media(0.0), priced);
+        assert_eq!(pending.with_extra_usd(1.0).price, Price::Pending);
+        assert_eq!(priced.clone().with_extra_usd(0.0), priced);
     }
 
     #[test]

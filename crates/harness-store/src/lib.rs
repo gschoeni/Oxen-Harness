@@ -14,7 +14,9 @@ mod export;
 pub mod import;
 pub mod memories;
 mod netfs;
+pub mod spend;
 pub mod store;
+pub mod usage;
 
 pub use import::{ImportReport, ImportedConversation};
 pub use store::{
@@ -24,6 +26,7 @@ pub use store::{
     MODE_CLOUD, MODE_LOCAL, PREVIEW_CHARS, RULE_HISTORY_STATE, SEEN_STATE, SERVICE_TIER_STATE,
     TITLE_CHARS, TITLE_STATE,
 };
+pub use usage::{UsageCall, UsageFilter, UsageGroup, UsageSlice};
 
 use serde::Serialize;
 

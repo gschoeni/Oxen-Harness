@@ -9,6 +9,7 @@ pub mod fmt;
 pub mod git;
 pub mod json;
 pub mod message;
+pub mod pricing;
 pub mod text;
 
 pub use message::{Message, Role};

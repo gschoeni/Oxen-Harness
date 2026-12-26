@@ -1792,6 +1792,10 @@ impl SessionService {
             local_stop_reason: Some(harness_agent::LocalStopReason::new(|model| {
                 harness_local::memory::recent_stop(model).map(|n| n.message)
             })),
+            // Freeze each call's cost onto its usage row at today's rates.
+            price_book: Some(harness_agent::PriceBook::new(
+                harness_local::rates::for_ledger,
+            )),
             ..AgentConfig::default()
         })
     }

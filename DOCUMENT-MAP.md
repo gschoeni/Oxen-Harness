@@ -135,6 +135,9 @@ oxen-harness/
 - `benchmarks/explorer/src/{trace.ts,trace.test.ts}` — match ATIF recordings and group messages with tool results.
 - `benchmarks/explorer/src/{TraceDialog.tsx,TraceTools.tsx,trace.css}` — conversation, tool inspection and JSON navigation.
 - `benchmarks/explorer/smoke.mjs` — offline Chromium checks of the production build.
+- `crates/harness-core/src/pricing.rs` — per-token rates and the cost arithmetic every crate prices with.
+- `crates/harness-store/src/{usage.rs,spend.rs}` — usage-ledger reports (by stage, model, lineup, session, day, kind; call listing) and the one module that turns ledger rows into dollars.
+- `plans/lineups.md` — named sets of stage models (plan, implement, review, verify, fix): decisions, cost-tracking rules, and build order.
 - `plans/harbor-pilot-2026-12-23.md` — pilot results, discarded experiments, limitations and release checks.
 - `plans/harness2-lessons-2026-12-23.md` — Harness² findings, HTTPX and TOML evidence, and new evaluation proposals.
 

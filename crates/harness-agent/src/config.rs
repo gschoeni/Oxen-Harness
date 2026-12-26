@@ -329,6 +329,57 @@ pub struct AgentConfig {
     /// so the failure can say the memory guard stopped it instead of
     /// surfacing a bare connection error. `None` leaves the generic message.
     pub local_stop_reason: Option<LocalStopReason>,
+    /// Current per-token rates by billing key, asked once per model call so
+    /// the usage ledger freezes what the call cost. `None` records tokens
+    /// only, and readers price those rows later from whatever catalog they
+    /// have.
+    pub price_book: Option<PriceBook>,
+    /// Which lineup and stage this agent's calls are ledgered under. Empty
+    /// outside a lineup. Subagents inherit it, so a review lane's spend lands
+    /// on the review stage.
+    pub usage_tags: UsageTags,
+}
+
+/// Where in a lineup an agent's spend belongs (see `plans/lineups.md`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UsageTags {
+    /// The lineup's name, or empty for a single-model chat.
+    pub lineup: String,
+    /// The stage making the calls (`"plan"`, `"implement"`, …), or empty.
+    pub stage: String,
+}
+
+/// The lookup a [`PriceBook`] wraps: billing key (`model` or `model@tier`)
+/// → the rates in force now.
+pub type RateLookup =
+    Arc<dyn Fn(&str) -> Option<harness_core::pricing::ModelPricing> + Send + Sync>;
+
+/// Current model rates, as the host knows them (see
+/// [`AgentConfig::price_book`]). A host that knows a model is free (one
+/// running on this machine) answers with zero rates; `None` means the rate
+/// is unknown, which the ledger records as unknown rather than as free.
+///
+/// A newtype so [`AgentConfig`] keeps its `Debug` derive.
+#[derive(Clone)]
+pub struct PriceBook(RateLookup);
+
+impl std::fmt::Debug for PriceBook {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PriceBook(..)")
+    }
+}
+
+impl PriceBook {
+    pub fn new(
+        lookup: impl Fn(&str) -> Option<harness_core::pricing::ModelPricing> + Send + Sync + 'static,
+    ) -> Self {
+        Self(Arc::new(lookup))
+    }
+
+    /// The rates for `billing_key`, if known.
+    pub fn rate(&self, billing_key: &str) -> Option<harness_core::pricing::ModelPricing> {
+        (self.0)(billing_key)
+    }
 }
 
 /// The lookup a [`LocalStopReason`] wraps: model id → the guard's reason.
@@ -513,6 +564,8 @@ impl Default for AgentConfig {
             checkpoints: None,
             tool_result_cap: DEFAULT_TOOL_RESULT_CAP,
             local_stop_reason: None,
+            price_book: None,
+            usage_tags: UsageTags::default(),
         }
     }
 }

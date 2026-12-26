@@ -185,6 +185,9 @@ enum TopCommand {
         #[command(subcommand)]
         action: commands::project::ProjectAction,
     },
+    /// Report spend from the usage ledger by model, stage, lineup, session
+    /// or day, or list a session's model calls (`usage explain <id>`).
+    Usage(commands::usage::UsageArgs),
     /// Show the installed and latest versions and install a newer release
     /// from GitHub (`--check` only looks).
     Update(commands::update::UpdateArgs),
@@ -297,6 +300,9 @@ async fn main() -> Result<()> {
         Some(TopCommand::Project { action }) => return commands::project::run_project(action, &ui),
         Some(TopCommand::Config(args)) => return commands::config::run_config(args, &ui),
         Some(TopCommand::Update(args)) => return commands::update::run_cli(args, &ui).await,
+        Some(TopCommand::Usage(usage)) => {
+            return commands::usage::run_cli(&open_store()?, usage, &ui).await
+        }
         Some(TopCommand::Ui {
             path,
             gallery,

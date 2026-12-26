@@ -242,7 +242,9 @@ fn trial_usage(
     rates: &BTreeMap<String, ModelPricing>,
 ) -> Result<TrialUsage> {
     let rows = store.usage_for_tree_by_model(session)?;
-    let spend = spend::price_rows_with(&rows, !rates.is_empty(), |model| rates.get(model).copied());
+    let spend = harness_store::spend::price_rows(&rows, !rates.is_empty(), |model| {
+        rates.get(model).copied()
+    });
     Ok(TrialUsage {
         prompt_tokens: spend.prompt_tokens,
         completion_tokens: spend.completion_tokens,

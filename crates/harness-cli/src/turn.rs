@@ -16,7 +16,7 @@ use harness_agent::Agent;
 
 use crate::queue::MessageQueue;
 use crate::render::{truncate, TurnRenderer};
-use crate::spend::{Ledger, Spend, Tokens};
+use crate::spend::{live_spend, Ledger, PriceLabel, Spend, Tokens};
 use crate::theme::Ui;
 use crate::{attach, brave, commands, live, pricing};
 
@@ -488,7 +488,7 @@ impl MeterFacts {
     fn spend(&self) -> Spend {
         let live = Tokens::new(self.prompt_tokens, self.completion_tokens);
         let Some(ledger) = &self.ledger else {
-            return Spend::live(&self.model, live);
+            return live_spend(&self.model, live);
         };
         let priced = ledger
             .root_usage()
@@ -499,7 +499,7 @@ impl MeterFacts {
             // root's own figures stand in, and the cause is logged once.
             Err(e) => {
                 ledger.report_failure(&e);
-                Spend::live(&self.model, live)
+                live_spend(&self.model, live)
             }
         }
     }
@@ -779,7 +779,7 @@ mod tests {
     use super::{
         ends_mid_turn, meter_lines, read_branch, retry_notice, seed_retry, MeterFacts, Meters,
     };
-    use crate::spend::{Ledger, Spend, Tokens};
+    use crate::spend::{live_spend, Ledger, Tokens};
     use crate::theme::Ui;
     use harness_agent::AgentError;
     use harness_llm::{ChatMessage, LlmError};
@@ -855,7 +855,7 @@ mod tests {
             model,
             used,
             window: 200_000,
-            spend: Spend::live(model, Tokens::new(40_000, 10_000)),
+            spend: live_spend(model, Tokens::new(40_000, 10_000)),
             branch: Some("wagon-trail".to_string()),
             mode: Some("cautious"),
             speed: None,

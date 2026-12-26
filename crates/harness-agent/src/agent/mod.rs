@@ -243,6 +243,12 @@ pub(crate) struct CallOutcome {
     /// a server that refuses reasoning is sent none.
     pub(crate) reasoning_estimated: usize,
     pub(crate) reasoning_sent: usize,
+    /// The id this call carries in the usage ledger and the request log.
+    /// Minted when the call is ledgered; empty until then.
+    pub(crate) request_id: String,
+    /// The model the call asked for, when that can differ from the one that
+    /// answered (a turn round with fallbacks configured).
+    pub(crate) requested_model: Option<String>,
 }
 
 impl CallOutcome {
@@ -257,6 +263,18 @@ impl CallOutcome {
     fn billing_key(&self, configured: &str) -> String {
         harness_core::billing_key(self.model_or(configured), self.service_tier.as_deref())
     }
+}
+
+/// A fresh id for one model call: the same value goes on the call's usage
+/// row and its request-log line, so either can be found from the other.
+/// Unique across processes sharing a ledger (time, pid, a counter).
+pub(crate) fn new_request_id() -> String {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis());
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("req-{millis:x}-{:x}-{n:x}", std::process::id())
 }
 
 /// A speculative compaction summary in flight (see [`Agent`]'s `prefire`).
@@ -1174,7 +1192,12 @@ impl Agent {
         kind: &str,
         outcome: &CallOutcome,
     ) {
-        let _ = self.usage_store.record_model_usage_detailed(
+        let request_id = if outcome.request_id.is_empty() {
+            new_request_id()
+        } else {
+            outcome.request_id.clone()
+        };
+        let written = self.usage_store.record_model_usage_detailed(
             model,
             self.usage_source(),
             prompt_tokens,
@@ -1186,8 +1209,20 @@ impl Agent {
                 cache_write_tokens: outcome.cache_write_tokens,
                 latency_ms: outcome.latency_ms,
                 retries: outcome.retries,
+                lineup: &self.config.usage_tags.lineup,
+                stage: &self.config.usage_tags.stage,
+                requested_model: outcome
+                    .requested_model
+                    .as_deref()
+                    .unwrap_or_else(|| model.split('@').next().unwrap_or(model)),
+                request_id: &request_id,
+                turn_seq: self.current_turn_seq(),
+                rate: self.config.price_book.as_ref().and_then(|b| b.rate(model)),
             },
         );
+        if let Err(error) = written {
+            self.report_lost_usage(model, prompt_tokens, completion_tokens, kind, &error);
+        }
         let total = prompt_tokens.saturating_add(completion_tokens);
         if total > 0 {
             let _ = self
@@ -1208,6 +1243,36 @@ impl Agent {
                 tree.charge_tokens(self.session_id(), billable as u64);
             }
         }
+    }
+
+    /// A usage row that could not be written is spend the meter will never
+    /// show. Say so where every reader of the ledger sees it (their totals
+    /// become floors) and leave the lost row in the developer log, where it
+    /// can be added back by hand.
+    fn report_lost_usage(
+        &self,
+        model: &str,
+        prompt_tokens: usize,
+        completion_tokens: usize,
+        kind: &str,
+        error: &harness_store::HistoryError,
+    ) {
+        self.usage_store.note_usage_write_failure();
+        tracing::warn!("usage ledger write failed for {model}: {error}");
+        crate::errlog::record(
+            self.config.error_log.as_deref(),
+            "usage_ledger_write_failed",
+            serde_json::json!({
+                "session": self.usage_session(),
+                "model": model,
+                "kind": kind,
+                "lineup": self.config.usage_tags.lineup,
+                "stage": self.config.usage_tags.stage,
+                "prompt_tokens": prompt_tokens,
+                "completion_tokens": completion_tokens,
+                "error": error.to_string(),
+            }),
+        );
     }
 
     /// The model compaction summaries run on: the configured cheap summarizer
