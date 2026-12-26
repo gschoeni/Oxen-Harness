@@ -65,7 +65,11 @@ pub(crate) async fn run(
     args: &crate::Args,
     root: &Path,
 ) -> i32 {
-    match execute(agent, ui, prompt, args, root).await {
+    let result = execute(agent, ui, prompt, args, root).await;
+    // A lineup run ends with what each stage cost, however it ended: the
+    // spend is real either way.
+    crate::lineup::print_run_summary(agent, ui);
+    match result {
         Ok(()) => 0,
         Err(e) => {
             eprintln!("{e:#}");
@@ -107,6 +111,15 @@ async fn execute(
         agent.set_service_tier(None);
         eprintln!("Trying {draft} first");
     }
+    // On a lineup a headless run is the whole pipeline, with nobody to ask:
+    // plan when the check says so, run the plan, review what changed, fix
+    // what the review confirms.
+    let mut lineup_run = crate::lineup::chat(agent)
+        .is_some()
+        .then(|| crate::lineup::Unattended::begin(agent));
+    if lineup_run.is_some() {
+        crate::lineup::before_turn(agent, Some(&text), ui).await?;
+    }
     let mut repairing = false;
     loop {
         let mut renderer = TurnRenderer::new(ui.clone());
@@ -121,6 +134,22 @@ async fn execute(
             Some(TurnStop::ToolLoop) => bail!("Incomplete (tool loop). {reply}"),
             Some(_) => bail!("Incomplete (budget reached). {reply}"),
             None => {}
+        }
+        if let Some(run) = &mut lineup_run {
+            let next = match run.next(agent, ui).await? {
+                crate::lineup::Next::Turn(prompt) => Some(prompt),
+                crate::lineup::Next::Review => {
+                    crate::commands::review::run_uncommitted(agent, ui, root).await?;
+                    crate::lineup::fix_prompt(agent, ui)
+                }
+                crate::lineup::Next::Wait => None,
+            };
+            if let Some(prompt) = next {
+                crate::lineup::before_turn(agent, Some(&prompt), ui).await?;
+                text = prompt;
+                attachments = Vec::new();
+                continue;
+            }
         }
         let Some(command) = check else { return Ok(()) };
         let output = agent.verify_command(command).await?;

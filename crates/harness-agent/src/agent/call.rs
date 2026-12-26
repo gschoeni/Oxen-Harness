@@ -979,7 +979,7 @@ mod tests {
                 },
                 endpoints: Some(crate::Endpoints::new(move |model| {
                     (model == "reviewer").then(|| crate::ModelEndpoint {
-                        client: OxenClient::new(review_url.clone(), "key", "reviewer"),
+                        client: Some(OxenClient::new(review_url.clone(), "key", "reviewer")),
                         context_window: Some(50_000),
                         max_output_tokens: None,
                         accepts_images: Some(false),

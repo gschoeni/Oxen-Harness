@@ -181,7 +181,63 @@ pub(crate) fn live_enabled(ui: &Ui) -> bool {
 /// runs the classic prompt and drains after.
 /// Returns `Ok(true)` when the session should end (Ctrl-D). A Ctrl-C only
 /// cancels the running turn and its drain — the caller returns to the prompt.
+///
+/// A chat on a lineup has its stage settled before the turn (the plan check
+/// may send the prompt to the plan stage first). An auto lineup then keeps
+/// going by itself: an approved plan runs, the changes are reviewed, and the
+/// findings fixed, each as a turn of its own.
 pub(crate) async fn run_turn_and_drain(
+    agent: &mut Agent,
+    request: TurnRequest,
+    ui: &Ui,
+    queue: &mut MessageQueue,
+    carryover: &mut String,
+) -> Result<bool> {
+    let mut request = request;
+    let mut reviewed = false;
+    loop {
+        let started = std::time::SystemTime::now();
+        let watch = crate::lineup::watch_tree(agent, false);
+        if let TurnRequest::Prompt(prompt) = &request {
+            if let Err(e) = crate::lineup::before_turn(agent, Some(prompt), ui).await {
+                println!("  {} {}", ui.red("✗"), ui.dim(&format!("{e:#}")));
+                return Ok(false);
+            }
+        }
+        if run_one_and_drain(agent, request, ui, queue, carryover).await? {
+            return Ok(true);
+        }
+        // An interrupted or failed turn hands control back: nothing follows
+        // it automatically.
+        if ends_mid_turn(agent.messages()) {
+            return Ok(false);
+        }
+        let changed = watch.is_some() && crate::lineup::watch_tree(agent, false) != watch;
+        let next =
+            crate::lineup::after_turn(agent, started, changed, &mut reviewed, false, ui).await;
+        request = match next {
+            Ok(crate::lineup::Next::Wait) => return Ok(false),
+            Ok(crate::lineup::Next::Turn(prompt)) => TurnRequest::Prompt(prompt),
+            Ok(crate::lineup::Next::Review) => {
+                let root = crate::lineup::workspace_of(agent);
+                if crate::commands::review::run_uncommitted(agent, ui, &root).await? {
+                    return Ok(false);
+                }
+                match crate::lineup::fix_prompt(agent, ui) {
+                    Some(prompt) => TurnRequest::Prompt(prompt),
+                    None => return Ok(false),
+                }
+            }
+            Err(e) => {
+                println!("  {} {}", ui.red("✗"), ui.dim(&format!("{e:#}")));
+                return Ok(false);
+            }
+        };
+    }
+}
+
+/// One turn of [`run_turn_and_drain`], with its queued messages.
+async fn run_one_and_drain(
     agent: &mut Agent,
     request: TurnRequest,
     ui: &Ui,

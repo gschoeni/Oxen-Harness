@@ -1824,7 +1824,7 @@ impl SessionService {
                 let server = guard.as_mut()?;
                 return (server.model_id() == id && server.is_alive()).then(|| {
                     harness_agent::ModelEndpoint {
-                        client: OxenClient::new(server.base_url(), "local", &id),
+                        client: Some(OxenClient::new(server.base_url(), "local", &id)),
                         context_window: Some(server.context_size() as usize),
                         max_output_tokens: None,
                         // llama-server runs it without a vision projector.
@@ -1833,7 +1833,7 @@ impl SessionService {
                 });
             }
             Some(harness_agent::ModelEndpoint {
-                client: factory(model).ok()?,
+                client: Some(factory(model).ok()?),
                 context_window: harness_local::limits::context_window(model),
                 max_output_tokens: harness_local::limits::max_output_tokens(model),
                 accepts_images: harness_local::limits::accepts_images(model),

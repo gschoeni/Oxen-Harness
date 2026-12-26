@@ -442,6 +442,20 @@ pub(crate) fn hold(server: LocalServer) {
     }
 }
 
+/// The local model this session is serving right now: its id, base URL and
+/// context size. `None` when no server is held, or it has exited.
+pub(crate) fn serving() -> Option<(String, String, usize)> {
+    let mut slot = ACTIVE.lock().ok()?;
+    let server = slot.as_mut()?;
+    server.is_alive().then(|| {
+        (
+            server.model_id().to_string(),
+            server.base_url().to_string(),
+            server.context_size() as usize,
+        )
+    })
+}
+
 /// Stop the session's local model server, if one runs (before starting
 /// another, and at exit).
 pub(crate) fn release() {

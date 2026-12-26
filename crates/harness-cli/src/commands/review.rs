@@ -63,6 +63,16 @@ pub async fn handle_repl(
     run(target, agent, ui, workspace_root).await
 }
 
+/// Review the uncommitted changes: what an auto lineup runs after a turn
+/// that changed the tree. Returns `Ok(true)` if the user interrupted.
+pub(crate) async fn run_uncommitted(
+    agent: &mut Agent,
+    ui: &Ui,
+    workspace_root: &Path,
+) -> Result<bool> {
+    run(ReviewTarget::Uncommitted, agent, ui, workspace_root).await
+}
+
 /// Run the pipeline to completion, streaming progress. Returns `Ok(true)` if
 /// the user interrupted with Ctrl-C.
 async fn run(
@@ -111,8 +121,21 @@ async fn run(
     // cooperatively and still reports its spend, rather than dropping the
     // future mid-stream.
     let cancel = CancellationToken::new();
-    let runner =
+    let mut runner =
         ReviewRunner::new(config, target.clone(), workspace_root).with_cancel(cancel.clone());
+    // On a lineup the finders and the verifier run on its review and verify
+    // models, not the chat's.
+    if let Some(models) = crate::lineup::review_models(agent)? {
+        println!(
+            "    {} {}",
+            ui.brown("models:"),
+            ui.dim(&format!(
+                "review on {}, verify on {}",
+                models.review.model, models.verify.model
+            )),
+        );
+        runner = runner.with_models(models);
+    }
     let display = Rc::new(RefCell::new(ReviewDisplay::new(ui.clone(), cancel.clone())));
     let d = display.clone();
     let mut interrupts = crate::screen::TakesInterrupts::new();
@@ -136,6 +159,8 @@ async fn run(
             // ("fix 1 and 3") without re-running anything.
             let (user, assistant) = session_exchange(&target, &report);
             agent.inject_exchange(user, assistant)?;
+            // Findings move a lineup to its fix stage for the next turn.
+            crate::lineup::after_review(agent, report.findings.len(), ui).await?;
             if tokens_used > 0 {
                 println!(
                     "  {}",

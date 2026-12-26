@@ -64,6 +64,8 @@ pub enum Command {
     Plan(Option<String>),
     /// Show all-time input/output tokens and estimated spend by model.
     Usage(Option<String>),
+    /// `/lineup …`: pick, build or leave a named set of stage models.
+    Lineup(Option<String>),
     /// The agents hub: `/agents` lists this chat's subagent lanes, running
     /// and finished; `/agents read <n|id>` prints one's full reply;
     /// `/agents show <n|id>` prints its whole transcript.
@@ -300,6 +302,22 @@ pub(crate) const SLASH_COMMANDS: &[SlashSpec] = &[
             ("off", "leave plan mode without approving anything"),
             ("approve", "execute the newest plan (or a given path)"),
             ("show", "print the newest plan (or a given path)"),
+        ]),
+    },
+    SlashSpec {
+        name: "/lineup",
+        aliases: &["/lineups"],
+        description: "a model for each stage: plan, implement, review, verify, fix",
+        build: Command::Lineup,
+        completer: ArgCompleter::Static(&[
+            ("new", "build one: /lineup new NAME plan=MODEL implement=MODEL …"),
+            ("show", "this chat's lineup, stage by stage, with rates"),
+            ("list", "every saved lineup"),
+            ("off", "back to one model"),
+            ("stage", "move to a stage by hand: plan, implement, review, verify, fix"),
+            ("auto", "on|off: run every stage without stopping for approval"),
+            ("cap", "DOLLARS|off: stop an auto run at this spend"),
+            ("rm", "delete a saved lineup"),
         ]),
     },
     SlashSpec {

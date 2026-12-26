@@ -446,7 +446,7 @@ fn render_calls(calls: &[UsageCall], format: impl Into<Format>, ui: &Ui) -> Resu
             out.push_str(&format!(
                 "  {}\n",
                 ui.dim(&format!(
-                    "{:>5} {:<10} {:<8} {:<26} {:>8} {:>7} {:>8} {:>13} {:>10}  {}",
+                    "{:>5} {:<10} {:<10} {:<26} {:>8} {:>7} {:>8} {:>13} {:>10}  {}",
                     "#",
                     "stage",
                     "kind",
@@ -491,13 +491,13 @@ fn render_calls(calls: &[UsageCall], format: impl Into<Format>, ui: &Ui) -> Resu
                     None => "—".into(),
                 };
                 out.push_str(&format!(
-                    "  {:>5} {} {:<8} {} {:>8} {:>7} {:>8} {:>13} {}  {}\n",
+                    "  {:>5} {} {:<10} {} {:>8} {:>7} {:>8} {:>13} {}  {}\n",
                     call.id,
                     ui.cream(&format!(
                         "{:<10}",
                         clip(&key_label(UsageGroup::Stage, &call.stage), 10)
                     )),
-                    clip(&call.kind, 8),
+                    clip(&call.kind, 10),
                     format_args!("{:<26}", clip(&model, 26)),
                     human_tokens(prompt),
                     percent(share),

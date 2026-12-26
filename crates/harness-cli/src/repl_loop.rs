@@ -443,14 +443,24 @@ async fn handle_line(
         Command::Plan(rest) => {
             // An approved plan comes back as the prompt to run, so execution
             // takes exactly the path a typed message would.
-            if let Some(prompt) = commands::plan::handle_repl(rest, agent, ui, ctx.workspace_root)?
-            {
+            let approved = commands::plan::handle_repl(rest, agent, ui, ctx.workspace_root)?;
+            // A chat on a lineup moves with plan mode: onto its plan stage,
+            // or back to implementing.
+            if let Err(e) = crate::lineup::after_plan_command(agent, approved.is_some(), ui).await {
+                println!("  {} {}", ui.red("✗"), ui.dim(&format!("{e:#}")));
+            }
+            if let Some(prompt) = approved {
                 if run_turn_and_drain(agent, TurnRequest::Prompt(prompt), ui, queue, carryover)
                     .await?
                 {
                     print!("{}", theme::death_screen(ui, &ctx.session()));
                     return Ok(true);
                 }
+            }
+        }
+        Command::Lineup(rest) => {
+            if let Err(e) = crate::lineup::handle_repl(rest, agent, ui).await {
+                println!("  {} {}", ui.red("✗"), ui.dim(&format!("{e:#}")));
             }
         }
         Command::Usage(rest) => {

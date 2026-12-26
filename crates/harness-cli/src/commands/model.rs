@@ -232,17 +232,41 @@ pub(crate) async fn handle_repl(rest: Option<String>, agent: &mut Agent, ui: &Ui
     // place: stop the running local model, start this one, and point the
     // agent at its server. Sending a local model's name to the hub instead
     // only earns a 404.
+    // Picking one model is choosing to leave the lineup.
+    if crate::lineup::chat(agent).is_some() {
+        crate::lineup::forget(agent)?;
+        crate::lineup::forget_default();
+        println!("  {}", ui.dim("lineup off: this chat is on one model now"));
+    }
     if let Some(local_id) = crate::local::installed_local(id) {
         return switch_to_local(agent, &local_id, ui).await;
+    }
+    // Leaving a local model: its server's client reaches no cloud model.
+    if crate::local::is_local(agent.model()) {
+        match harness_runtime::connection::build_client(id) {
+            Ok(client) => {
+                agent.set_client(client);
+                crate::local::release();
+            }
+            Err(e) => {
+                println!("  {} {e}", ui.red("couldn't reach the cloud endpoint:"));
+                println!("  {}", ui.dim("this chat's model is unchanged"));
+                return Ok(());
+            }
+        }
     }
     agent.set_model(id);
     // The new model's catalog-reported limits, when cached; `None` falls back
     // to the name-derived window and the configured reply reserve.
     agent.set_context_window(harness_local::limits::context_window(id));
     agent.set_max_output_tokens(harness_local::limits::max_output_tokens(id));
+    // A text-only model is sent notes in place of images, never a request
+    // it would reject.
+    agent.set_accepts_images(harness_local::limits::accepts_images(id));
     // Follow the swap through to the fleet spawner so a later spawn_agents
-    // fleet runs on the new model, not the one captured at startup.
-    crate::endpoint::update_fleet_endpoint(None, Some(id));
+    // fleet runs on the new model and its limits, not the ones captured at
+    // startup.
+    crate::endpoint::follow_fleet(agent);
     // The session remembers the swap too: `--resume` picks its model from
     // the session row, and would otherwise come back on the old one.
     if let Err(e) = record_session_model(
@@ -709,6 +733,31 @@ fn assign(role: Role, chosen: Vec<String>, ui: &Ui) -> Result<()> {
 /// memory check and load progress from [`crate::local::start_for`], then
 /// the agent, the fleet spawner, and the session row all follow.
 async fn switch_to_local(agent: &mut Agent, id: &str, ui: &Ui) -> Result<()> {
+    let Some((alias, context)) = move_to_local(agent, id, ui).await? else {
+        return Ok(());
+    };
+    let _ = harness_runtime::models::set_active_local(&alias);
+    println!(
+        "  {} {}",
+        ui.brown("local oxen yoked:"),
+        ui.accent(&format!(
+            "{alias} · {}K context · runs offline",
+            context / 1024
+        ))
+    );
+    Ok(())
+}
+
+/// Move the chat onto local model `id` in place: stop the running local
+/// model, start this one, point the agent at its server, and record the move
+/// on the session row. Returns the model's alias and context size, or `None`
+/// (having said why) when it couldn't be started. Remembers nothing as a
+/// default: a `/model` pick does that, a lineup's stage change must not.
+pub(crate) async fn move_to_local(
+    agent: &mut Agent,
+    id: &str,
+    ui: &Ui,
+) -> Result<Option<(String, usize)>> {
     crate::local::release();
     let (server, alias) = match crate::local::start_for(id, ui).await {
         Ok(started) => started,
@@ -718,7 +767,7 @@ async fn switch_to_local(agent: &mut Agent, id: &str, ui: &Ui) -> Result<()> {
                 "  {}",
                 ui.dim("this chat's model is unchanged; /model to pick another")
             );
-            return Ok(());
+            return Ok(None);
         }
     };
     let client = harness_llm::OxenClient::new(server.base_url(), "local", &alias);
@@ -729,10 +778,9 @@ async fn switch_to_local(agent: &mut Agent, id: &str, ui: &Ui) -> Result<()> {
     agent.set_max_output_tokens(None);
     // llama-server runs without a vision projector.
     agent.set_accepts_images(Some(false));
-    crate::endpoint::update_fleet_endpoint(Some(&client), Some(&alias));
+    crate::endpoint::follow_fleet(agent);
     let base_url = server.base_url().to_string();
     crate::local::hold(server);
-    let _ = harness_runtime::models::set_active_local(&alias);
     let recorded = agent
         .usage_store()
         .session_meta(agent.session_id())
@@ -753,15 +801,7 @@ async fn switch_to_local(agent: &mut Agent, id: &str, ui: &Ui) -> Result<()> {
             ui.dim("couldn't record the model on this session (a resume will use the old one):")
         );
     }
-    println!(
-        "  {} {}",
-        ui.brown("local oxen yoked:"),
-        ui.accent(&format!(
-            "{alias} · {}K context · runs offline",
-            context / 1024
-        )),
-    );
-    Ok(())
+    Ok(Some((alias, context)))
 }
 
 #[cfg(test)]

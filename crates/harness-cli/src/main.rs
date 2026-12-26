@@ -24,6 +24,7 @@ mod graphics;
 mod headless;
 mod highlight;
 mod interrupt;
+mod lineup;
 mod live;
 mod local;
 mod markdown;
@@ -111,6 +112,12 @@ struct Args {
     /// A failed check gets one repair attempt, including bounded diagnostics.
     #[arg(long, requires = "coding", value_name = "COMMAND")]
     verify: Option<String>,
+
+    /// Run on a lineup: a saved one by name, or `plan=MODEL,implement=MODEL,review=MODEL`
+    /// (also `verify=`, `fix=`, `smol=`, `auto`, `max=DOLLARS`). With -p the whole
+    /// lineup runs unattended and ends with a cost table by stage.
+    #[arg(long, value_name = "NAME|SPEC", conflicts_with = "draft_model")]
+    lineup: Option<String>,
 
     /// Try this less expensive model first. Use --model for repairs if verification fails.
     #[arg(long, requires = "verify", conflicts_with = "local")]
@@ -512,6 +519,8 @@ async fn main() -> Result<()> {
             agent.set_rules(endpoint::stream_rules(&root));
             endpoint::set_fleet_session(session_id);
             endpoint::install_fork_slot(&mut agent);
+            // A chat that was on a lineup comes back at its stage.
+            lineup::restore(&mut agent);
             Ok(agent)
         }
     };
@@ -561,6 +570,13 @@ async fn main() -> Result<()> {
     // lanes start from this agent's conversation.
     endpoint::set_fleet_session(&session);
     endpoint::install_fork_slot(&mut agent);
+    // `--lineup`, a resumed chat's own lineup, or (for an interactive session
+    // that named no model) the lineup the user last picked.
+    let adopt_default = interactive
+        && args.resume.is_none()
+        && args.model.is_none()
+        && session_mode != harness_store::MODE_LOCAL;
+    lineup::startup(&mut agent, args.lineup.as_deref(), adopt_default, &ui).await?;
 
     if interactive && args.resume.is_none() {
         if let Err(error) =

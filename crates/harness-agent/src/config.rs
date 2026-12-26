@@ -349,7 +349,9 @@ pub struct AgentConfig {
 /// Where a model is served and what it can take, as far as the host knows.
 #[derive(Debug, Clone)]
 pub struct ModelEndpoint {
-    pub client: harness_llm::OxenClient,
+    /// The client that reaches the model, or `None` when the session's own
+    /// client does (the usual case: one endpoint serving many models).
+    pub client: Option<harness_llm::OxenClient>,
     /// Context window in tokens; `None` derives it from the model's name.
     pub context_window: Option<usize>,
     /// The model's maximum reply size; `None` keeps the small safe reserve.
@@ -577,7 +579,8 @@ impl AgentConfig {
         self.endpoints
             .as_ref()
             .and_then(|e| e.get(model))
-            .map_or_else(|| session.clone(), |e| e.client)
+            .and_then(|e| e.client)
+            .unwrap_or_else(|| session.clone())
     }
 
     /// [`Self::for_subagent`] for one stage of a lineup: the subagent runs on
@@ -694,7 +697,11 @@ mod tests {
     fn endpoints() -> Endpoints {
         Endpoints::new(|model| {
             (model == "small" || model == "reviewer").then(|| ModelEndpoint {
-                client: harness_llm::OxenClient::new("http://other-endpoint", "k", model),
+                client: Some(harness_llm::OxenClient::new(
+                    "http://other-endpoint",
+                    "k",
+                    model,
+                )),
                 context_window: Some(64_000),
                 max_output_tokens: Some(8_000),
                 accepts_images: Some(false),
