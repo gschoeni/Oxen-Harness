@@ -137,6 +137,10 @@ oxen-harness/
 - `benchmarks/explorer/smoke.mjs` — offline Chromium checks of the production build.
 - `crates/harness-core/src/pricing.rs` — per-token rates and the cost arithmetic every crate prices with.
 - `crates/harness-store/src/{usage.rs,spend.rs}` — usage-ledger reports (by stage, model, lineup, session, day, kind; call listing) and the one module that turns ledger rows into dollars.
+- `crates/harness-runtime/src/lineups.rs` — the lineup file format, the user-plus-project merge, stage inheritance, and which stage a turn runs in.
+- `crates/harness-agent/src/{plan_mode.rs,agent/plan_check.rs}` — plan mode shared by every front end, and the one-call check that decides whether a prompt is planned first.
+- `crates/harness-host/src/lineup.rs` and `crates/harness-cli/src/lineup.rs` — each host's side of lineups: swapping the agent between stage models, auto runs, the dollar cap, `/lineup`.
+- `app/src/features/lineups/` — the desktop's lineup builder, stage picker, plan button and plan card, and the spend-by-stage table.
 - `plans/lineups.md` — named sets of stage models (plan, implement, review, verify, fix): decisions, cost-tracking rules, and build order.
 - `plans/harbor-pilot-2026-12-23.md` — pilot results, discarded experiments, limitations and release checks.
 - `plans/harness2-lessons-2026-12-23.md` — Harness² findings, HTTPX and TOML evidence, and new evaluation proposals.

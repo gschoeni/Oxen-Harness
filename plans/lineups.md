@@ -120,26 +120,56 @@ list rows where the two disagree.
 Each phase follows the AGENTS.md loop: tests first, all checks green, a
 separate polish commit.
 
-- [ ] **1. Ledger foundation.** Migration for the new columns, frozen cost,
+- [x] **1. Ledger foundation.** Migration for the new columns, frozen cost,
       shared pricing module, surfaced write failures, request id,
       reconciliation test, `usage --by` and `usage explain`. Useful with no
       lineup at all.
-- [ ] **2. Model spec and safe stage swap.** One type for id, endpoint, tier
+- [x] **2. Model spec and safe stage swap.** One type for id, endpoint, tier
       and effort. A swap that leaves the new-chat default and the tier alone.
       Fix the stale fleet-spawner limits and the two `/model` bugs found in
       the survey (image flag, client not replaced when leaving a local model).
-- [ ] **3. Lineup config and per-chat choice.** Loader with project overlay,
+- [x] **3. Lineup config and per-chat choice.** Loader with project overlay,
       `session_state`, `/lineup`, composer picker, stage tagging on every
       call, `stage.changed`.
-- [ ] **4. Review, verify and fix on their own models.** Per-step model in
+- [x] **4. Review, verify and fix on their own models.** Per-step model in
       `harness-review`, per-lane model in the fleet with real window, output
       cap and image handling for that model.
-- [ ] **5. Plan stage.** Plan mode in the host and protocol, desktop plan
+- [x] **5. Plan stage.** Plan mode in the host and protocol, desktop plan
       approval card, the pre-turn plan check, swap on approval.
-- [ ] **6. Auto and headless.** `auto`, `max_usd`, `--lineup`, per-stage run
+- [x] **6. Auto and headless.** `auto`, `max_usd`, `--lineup`, per-stage run
       summary, eval comparison of lineups. Remove `--draft-model`.
-- [ ] **7. Settings → Lineups page** with a per-stage cost view of recent
+- [x] **7. Settings → Lineups page** with a per-stage cost view of recent
       runs, and local-model reload warnings.
+
+## What was built differently from this plan
+
+- **No single model-spec type.** A stage resolves to a `Seat` (model,
+  effort, tier) in `harness-runtime`, an agent runs it as a `StageModel`,
+  and where a model is served comes from `AgentConfig::endpoints`. Three
+  small types at the layers that own them did the job one large one would
+  have had to span crates to do.
+- **`--draft-model` stays.** The eval suite uses it; removing it is its own
+  change.
+- **`cost_nanos`, not `cost_micros`**, so sums of tiny calls are exact.
+- **No hub reconciliation.** Whether the hub returns a billed cost per
+  response was not checked, so there is no `usage reconcile`.
+- **A headless run's cost table is text on stderr.** The JSON form is
+  `usage --session <id> --by stage --json`.
+- **The CLI meter line does not show the stage.** `/lineup show` and the
+  line printed at each stage change do.
+- **Fix is one turn.** The turn after a review that found problems runs on
+  the fix model; the chat then returns to implement.
+
+## Still open
+
+- Measure the plan check against always-plan and never-plan on reserved
+  eval tasks (pass rate, cost, latency) before treating default-on as
+  settled. Nothing here was run against a real model.
+- Look at the desktop UI in a running app.
+- Per-stage reasoning effort and tier can be set in the file but not in the
+  builder dialog.
+- A local model as a review stage in the terminal when the chat is on a
+  different model.
 
 ## Known costs of the design
 

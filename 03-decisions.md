@@ -2404,3 +2404,58 @@ catalog, which used to replace the hub's.
 
 **Limit:** the hub sets the tools flag by hand and leaves older models out,
 including `DEFAULT_MODEL` (`claude-opus-4-8`). Those can still be added by id.
+
+## Lineups: a named model for each stage, and a ledger that explains itself (2026-12-26)
+
+**Decision:** a chat can run on a lineup, a named set of stage models (plan,
+implement, review, verify, fix, plus the utility roles). Plan and implement
+share the conversation, with one model swap when a plan is approved. Review
+and verify run in fresh contexts through the existing review pipeline, and
+their findings return to the chat for the fix model. Stages are gated (plan
+approval, choosing findings) unless the lineup is `auto` or the run is
+headless, in which case the whole pipeline runs once under an optional dollar
+cap. The name is "lineup" because "workflow" is the media node graph.
+
+**Why this shape:** the survey of other harnesses (Plandex packs, Kilo and
+Zed modes, Amp's oracle, Claude Code's opusplan) put the costs in two places:
+every same-conversation switch re-reads the transcript uncached, and
+reasoning does not cross providers. So the conversation switches models once,
+at the point where a plan file already carries everything forward, and the
+stages that benefit from independence get a fresh context anyway.
+
+**The stage's model is the chat's model.** A stage change goes through the
+same session-row swap as a model pick, so cold resume, dormant local models
+and the unreachable-model notice all keep working. What differs from a pick:
+it never becomes the default for new chats (the lineup's name is remembered
+instead), and the chat's own model is kept in the lineup state to return to.
+
+**The plan check** (Greg delegated this one): before a new prompt, one small
+call on the utility model answers PLAN or DIRECT. Letting the implementing
+model escalate relies on a cheap model knowing its limits, and the
+`--draft-model` escalation run did not recover its one persistent failure.
+A planner-as-consultant tool has no approval gate. The check fails open.
+**Unmeasured:** it has not been compared with always-plan and never-plan on
+held-out tasks, so its default-on status rests on reasoning, not evidence.
+
+**The ledger came first.** A lineup spreads one task over models whose
+prices differ by an order of magnitude, so each usage row now carries its
+lineup, stage, requested model, turn, a request id shared with
+`requests.jsonl`, and its cost frozen at the rates in force when the call was
+made. This reverses part of M5's "price at read time" rule: a row with a
+known rate freezes it, a row without one stays unknown and is priced when
+read, and unknown is never recorded as zero. A usage row that cannot be
+written is reported and turns every total into a floor. One pricing module
+(`harness_store::spend`) replaced the CLI's and the desktop's.
+
+**Also fixed on the way:** a subagent on another model used to inherit no
+limits and the parent's client, so a role model on a different endpoint went
+to the wrong server. `AgentConfig::endpoints` gives each model its own
+endpoint and limits. `/model` in the CLI now sets the image flag and swaps
+the client when leaving a local model.
+
+**Limits:** `--draft-model` is still there (the plan said it would be
+replaced; eval depends on it). The desktop UI is covered by component tests
+only. A lineup alternating two local models reloads at every move, and the
+terminal cannot review on a local model the chat is not already running.
+A headless run prints its per-stage cost table to stderr as text; there is
+no JSON form of it yet (`usage --session <id> --by stage --json` has one).

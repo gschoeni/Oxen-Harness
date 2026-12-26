@@ -14,6 +14,37 @@ edit handling, build diagnostics through pipes, guest Git defaults and
 pausing new work during infrastructure failures. Model quality, latency and
 cost changes on independent workloads remain unmeasured.
 
+## Lineups and the usage ledger — 2026-12-26
+
+A chat can run on a **lineup**: a named model for each stage (plan,
+implement, review, verify, fix). Built on branch `lineups`, in four commits:
+the ledger, the engine and host, the CLI, the desktop and HTTP surfaces.
+
+- **Ledger.** Usage rows carry lineup, stage, requested model, turn, a
+  request id shared with `requests.jsonl`, and a frozen cost. `oxen-harness
+  usage --by stage|model|lineup|session|day|kind` (table, JSON, CSV) and
+  `usage explain <session>`. Lost rows are reported. One pricing module.
+- **Engine.** Stage inheritance and the per-turn stage rule in
+  `harness-runtime::lineups`; per-model endpoints and limits, stage side
+  agents, shared plan mode and the plan check in `harness-agent`; per-stage
+  review models in `harness-review`; lineup, stage, plan mode, auto runs and
+  the dollar cap in `harness-host`.
+- **Surfaces.** `/lineup` and `--lineup` in the CLI; lineups in the desktop
+  model picker with a builder, a stage picker, plan mode with an approval
+  card, a spend breakdown behind the chat's price, Settings → Lineups; HTTP
+  routes and three new events.
+
+Verified: 2,071 Rust tests, 994 frontend tests, both Clippy runs, formatting,
+TypeScript and the production build. Offline against a mock endpoint: a
+headless run through all five stages with a per-stage cost table, and the
+TUI through `/lineup new`, `/lineup show`, a turn, `/usage here` and
+`/usage explain`.
+
+Not verified: the desktop UI in a running app; any run against a real
+model; whether the plan check improves cost or quality over always or never
+planning (see `plans/lineups.md`). See the decision "Lineups" in
+`03-decisions.md`.
+
 ## Harness Leaderboard preparation — 2026-12-25
 
 The [optimization rules](AGENTS.md#learning-from-benchmarks-and-traces)

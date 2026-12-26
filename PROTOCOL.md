@@ -56,6 +56,9 @@ The catalog (see `harness-protocol/src/event.rs` for the exact fields):
 |---|---|
 | `turn.started` / `turn.completed` / `turn.failed` | turn lifecycle (completed carries the final `text`) |
 | `turn.interjected` | a message sent with `…/interject` just reached the model (`text`); until then it is only queued |
+| `session.stage` | a chat on a lineup moved to another stage: `{lineup, stage, model, reason}`. Sent for a pick, for plan mode turning on or a plan being approved, and when the harness advances a stage by itself |
+| `session.plan_mode` | plan mode turned on or off for a chat (`on`): while on, the working tree is read-only |
+| `plan.ready` | a plan-mode turn left a plan on disk (`path`, relative to the workspace, and its `text`), waiting for `POST …/plan/approve` |
 | `turn.delivery_ready` | background work (a `wait: false` generation or fleet, a background shell task) finished; a running turn delivers it itself, an idle chat needs `POST …/turns/deliver` |
 | `agent.token` | streamed assistant text (batched ~512 bytes) |
 | `agent.tool` | tool call start (`detail` = args) / end (`detail` = result) |
@@ -202,9 +205,30 @@ Models and connection:
 GET  /v1/models        cloud-model catalog: [{id, name, selected, hosted, custom, released_at}] — the tool-capable chat models the endpoint hosts, newest first, then the user's additions
 POST /v1/model         {model, session?} → SessionInfo — swaps that chat (default: the current one) in place; each chat keeps its own model, the new-chat default is untouched, and a chat mid-turn refuses (400)
 POST /v1/service_tier  {session, tier?} → SessionInfo — runs that chat's model on a catalog-listed service tier (e.g. `ultrafast`; null = default). `SessionInfo.service_tiers` lists what the model offers; a model switch resets the tier
+GET  /v1/usage?by=     spend from the usage ledger grouped by `model` (default), `stage`, `lineup`, `session`, `day` or `kind` → `{by, rows:[{key, models, calls, prompt_tokens, cached_prompt_tokens, completion_tokens, usd, complete, unpriced_models}], total}`. `usd` is null when nothing in a row is priced; `complete: false` means it is a floor
 GET  /v1/connection    host + key presence (never the secrets)
 PUT  /v1/connection    {host, api_key, brave_api_key} → 204 (then refresh-client per live session)
 ```
+
+Lineups (a model for each stage: `plan`, `implement`, `review`, `verify`, `fix`):
+
+```
+GET    /v1/sessions/{id}/lineups           the lineups this chat can pick: the user's, then its project's, each with `scope`
+PUT    /v1/sessions/{id}/lineups           {lineup, scope?: "user"|"project"} → the refreshed list (400 names what is wrong)
+DELETE /v1/sessions/{id}/lineups/{name}    ?scope=user|project → the refreshed list
+POST   /v1/sessions/{id}/lineup            {name} a saved lineup, {lineup} an unsaved one, or {} to go back to one model → SessionInfo
+POST   /v1/sessions/{id}/stage             {stage} → SessionInfo — move by hand
+POST   /v1/sessions/{id}/plan-mode         {on} → SessionInfo
+POST   /v1/sessions/{id}/plan/approve      {path?} → {path, prompt} — send `prompt` as the chat's next turn
+GET    /v1/sessions/{id}/usage?by=         this chat's spend, subagents included, by `stage` (default) or any `/v1/usage` grouping
+```
+
+`SessionInfo.lineup` is `{name, stage, auto, seats:[{stage, model, effort?, tier?, own}]}`
+for a chat on a lineup and absent otherwise; `SessionInfo.plan_mode` says
+whether the tree is read-only. A stage's model is the chat's `model` while
+the chat is in that stage. `POST /v1/model` takes a chat off its lineup.
+With `auto` on a lineup, one `…/turns` call may run several turns (plan,
+implement, a review, a fix); each announces itself with `turn.started`.
 
 Attachments (for non-local clients that can't pass file paths):
 
