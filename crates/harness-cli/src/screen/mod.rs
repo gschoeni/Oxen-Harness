@@ -1337,32 +1337,23 @@ impl Screen {
                 selection.scroll_by(selection.pull(height), height);
             }
             MouseEventKind::Up(MouseButton::Left) => {
-                let Some(selection) = self.selection.as_mut() else {
+                let Some(selection) = self.selection.as_mut().filter(|s| s.pressed) else {
                     return Outcome::Ignored;
                 };
-                if !selection.pressed {
-                    return Outcome::Ignored;
-                }
                 selection.pressed = false;
                 if selection.covers {
                     let text = selected(selection);
                     if !text.trim().is_empty() {
                         return Outcome::Copied(text);
                     }
-                } else if selection.pointer == at {
-                    self.unselect();
-                    if let Some(url) = self
-                        .shown
-                        .get(at.0)
-                        .and_then(|row| doc::web_link(&row.text, at.1))
-                    {
-                        return Outcome::OpenUrl(url);
-                    }
-                    // Opening a step scrolls to it, and letting go of the window
-                    // afterwards would move it away again.
-                    self.click(at.0);
                 } else {
+                    let clicked = selection.pointer == at;
+                    // Let go before opening a step, or restoring the held
+                    // window would undo the scroll to that step.
                     self.unselect();
+                    if clicked {
+                        return self.click(at);
+                    }
                 }
             }
             _ => return Outcome::Ignored,
@@ -1436,16 +1427,20 @@ impl Screen {
         }
     }
 
-    fn click(&mut self, row: usize) {
-        if let Some(asked) = self.shown.get(row).and_then(|r| r.asked) {
-            self.doc().go_to(asked);
-            return;
-        }
-        let Some(id) = self.shown.get(row).and_then(|r| r.item) else {
-            return;
+    fn click(&mut self, (row, column): (usize, usize)) -> Outcome {
+        let Some(line) = self.shown.get(row) else {
+            return Outcome::Ignored;
         };
-        self.doc().point_at(id);
-        self.open(false);
+        if let Some(url) = doc::web_link(&line.text, column) {
+            return Outcome::OpenUrl(url);
+        }
+        if let Some(asked) = line.asked {
+            self.doc().go_to(asked);
+        } else if let Some(id) = line.item {
+            self.doc().point_at(id);
+            self.open(false);
+        }
+        Outcome::Handled
     }
 }
 

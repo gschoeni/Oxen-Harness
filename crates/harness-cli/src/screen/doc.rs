@@ -5,6 +5,7 @@
 //! stored. What the model is sent can be shorter, once older turns have been
 //! summarized or old results cut. Nothing in this file touches the terminal.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::PathBuf;
@@ -1785,18 +1786,25 @@ fn mark_matches(ui: &Ui, row: &str, query: &str) -> String {
     out
 }
 
-/// Attach the destination before a hard wrap. The wrapper carries OSC 8
-/// across breaks, so even the last few characters open the full address.
-fn tag_links(line: &str) -> String {
-    let mut out = String::new();
+fn url_finder() -> linkify::LinkFinder {
     let mut finder = linkify::LinkFinder::new();
     finder.kinds(&[linkify::LinkKind::Url]);
+    finder
+}
+
+/// Attach the destination before a hard wrap. The wrapper carries OSC 8
+/// across breaks, so even the last few characters open the full address.
+fn tag_links(line: &str) -> Cow<'_, str> {
+    if !line.contains("://") {
+        return Cow::Borrowed(line);
+    }
+    let mut out = String::new();
     for part in line.split_inclusive("\x1b]8;;\x1b\\") {
         let unlinked = part
             .split_once("\x1b]8;;")
             .map_or(part, |(before, _)| before);
         let mut start = 0;
-        for link in finder.links(unlinked) {
+        for link in url_finder().links(unlinked) {
             if let Some(url) = web_url(link.as_str()) {
                 out.push_str(&part[start..link.start()]);
                 out.push_str(&crate::graphics::hyperlink(link.as_str(), &url));
@@ -1805,7 +1813,7 @@ fn tag_links(line: &str) -> String {
         }
         out.push_str(&part[start..]);
     }
-    out
+    Cow::Owned(out)
 }
 
 /// Only web addresses may cross from model output into the OS opener.
@@ -1832,9 +1840,7 @@ pub(super) fn web_link(row: &str, column: usize) -> Option<String> {
         offset = end;
     }
     let text = plain(row);
-    let mut finder = linkify::LinkFinder::new();
-    finder.kinds(&[linkify::LinkKind::Url]);
-    let link = finder.links(&text).find(|link| {
+    let link = url_finder().links(&text).find(|link| {
         let start = str_width(&text[..link.start()]);
         (start..start + str_width(link.as_str())).contains(&column)
     })?;
