@@ -336,9 +336,20 @@ def run_one(args, attempt, task, port, token):
             ).returncode
         ):
             print(f"Image cleanup failed for {name}. See {log.name}", file=sys.stderr)
-        if result.returncode or not (args.jobs / name / "result.json").is_file():
+        job = args.jobs / name
+        if result.returncode or not (job / "result.json").is_file():
             print(
                 f"Harbor exited {result.returncode} for {name}. See {log.name}",
+                file=sys.stderr,
+            )
+            return False
+        # Harbor can exit zero and write a job summary even if the sandbox
+        # never started. Stop dispatch before consuming more attempt slots.
+        trials = list(job.glob("*/result.json"))
+        trial = json.loads(trials[0].read_text()) if len(trials) == 1 else {}
+        if not trial.get("agent_execution") and not trial.get("verifier_result"):
+            print(
+                f"No agent execution or verifier result for {name}. See {log.name}",
                 file=sys.stderr,
             )
             return False
@@ -410,7 +421,12 @@ def execute(args):
             pending = {}
             failed = False
             while pending or queue:
-                while queue and len(pending) < args.workers and not ledger.stop_reason:
+                while (
+                    queue
+                    and len(pending) < args.workers
+                    and not failed
+                    and not ledger.dispatch_blocker()
+                ):
                     if shutil.disk_usage(jobs).free < 16 * 1024**3:
                         raise RuntimeError(
                             "Less than 16 GiB free. Resume after making space."
@@ -437,10 +453,9 @@ def execute(args):
                             ledger.summary(),
                             flush=True,
                         )
-            if ledger.stop_reason:
-                raise RuntimeError(
-                    f"{ledger.stop_reason} Existing jobs and grades were retained."
-                )
+            reason = ledger.dispatch_blocker() if queue else ledger.stop_reason
+            if reason:
+                raise RuntimeError(f"{reason} Existing jobs and grades were retained.")
             if failed:
                 raise RuntimeError(
                     "At least one job failed to run. Inspect the logs in the jobs folder."

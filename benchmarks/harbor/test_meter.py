@@ -82,6 +82,19 @@ class MeterTests(unittest.TestCase):
                 self.assertFalse(ledger.reserve("b"))
                 self.assertEqual(ledger.spent, 0)
 
+    def test_failed_gateway_window_pauses_dispatch_but_allows_active_recovery(self):
+        with TemporaryDirectory() as tmp:
+            ledger = Ledger(Path(tmp) / "ledger", 20)
+            for status in [502, 503, 504, 200, 503, 502, 504, 502]:
+                self.assertIsNone(ledger.dispatch_blocker())
+                self.assertTrue(ledger.reserve("active"))
+                ledger.finish("active", status, 0.1 if status == 200 else 1)
+            self.assertIn("gateway", ledger.dispatch_blocker())
+            self.assertTrue(ledger.reserve("active"))
+            ledger.finish("active", 200, 0.2)
+            self.assertIsNone(ledger.dispatch_blocker())
+            self.assertAlmostEqual(ledger.spent, 7.3)
+
     def test_parallel_streams_share_a_limit_before_reserving_money(self):
         ready = threading.Barrier(3, timeout=5)
         release = threading.Event()

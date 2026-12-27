@@ -148,8 +148,7 @@ class SuiteTests(unittest.TestCase):
                 '[environment]\ndocker_image="test"\n[agent]\ntimeout_sec=900.0'
             )
             name = suite.job_name(args.batch, 1, slug)
-            (self.jobs / name).mkdir()
-            (self.jobs / name / "result.json").write_text("{}")
+            self.finish(slug)
             with patch(
                 "suite.subprocess.run", return_value=SimpleNamespace(returncode=0)
             ) as launch:
@@ -242,6 +241,111 @@ class SuiteTests(unittest.TestCase):
         self.assertEqual(record["rows"][0][2:], [0, None, None, None])
         self.assertTrue(record["traces"][trial["trial_name"]]["interrupted"])
         self.assertNotIn("private", json.dumps(record))
+
+    def test_setup_failure_with_exit_zero_stops_new_jobs_but_preserves_grades(self):
+        tasks = dict.fromkeys(
+            [
+                "abs-stepped-slices",
+                "abs-module-cache-flags",
+                "fastapi-implicit-head-options",
+            ],
+            "deep-swe",
+        )
+        args = SimpleNamespace(
+            jobs=self.jobs,
+            tasks=self.jobs,
+            batch="sample",
+            attempts=1,
+            workers=1,
+            model_concurrency=1,
+            budget_usd=5,
+            clean_images=False,
+        )
+        for task in tasks:
+            (self.jobs / task).mkdir()
+            (self.jobs / task / "task.toml").write_text(
+                '[environment]\ndocker_image="test"'
+            )
+        binary = self.jobs / "binary"
+        binary.touch()
+
+        def launch(command, **_):
+            task = Path(command[command.index("-p") + 1]).name
+            self.finish(task, reward=0)
+            if task == "abs-module-cache-flags":
+                path = next((self.jobs / f"samplea1_{task}").glob("*/result.json"))
+                path.write_text(
+                    json.dumps(
+                        {
+                            "finished_at": "2026-12-24T12:00:00Z",
+                            "agent_execution": None,
+                            "verifier_result": None,
+                            "exception_info": {
+                                "exception_type": "RuntimeError",
+                                "exception_message": "private",
+                            },
+                        }
+                    )
+                )
+            return SimpleNamespace(returncode=0)
+
+        with (
+            patch.dict(
+                os.environ, {"OXEN_API_KEY": "fake", "OXEN_HARBOR_BINARY": str(binary)}
+            ),
+            patch("suite.eligible", return_value=tasks),
+            patch(
+                "suite.shutil.disk_usage",
+                return_value=SimpleNamespace(free=64 * 1024**3),
+            ),
+            patch("meter.serve", return_value=nullcontext((1234, "temporary"))),
+            patch("suite.subprocess.run", side_effect=launch) as run,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "failed to run"):
+                suite.execute(args)
+            self.assertEqual(run.call_count, 2)
+            self.assertEqual(
+                suite.planned(self.jobs, "sample", 1),
+                [(1, "fastapi-implicit-head-options")],
+            )
+            self.assertEqual(
+                json.loads(next(self.reports.glob("*.json")).read_text())["summary"],
+                {"scored": 1, "passes": 0, "ungraded": 1},
+            )
+
+    def test_capped_batch_stops_before_starting_a_container(self):
+        task = "abs-stepped-slices"
+        (self.jobs / task).mkdir()
+        (self.jobs / task / "task.toml").touch()
+        (self.jobs / "sample.jsonl").write_text(
+            '{"job":"older","status":502,"charge":1}\n'
+        )
+        binary = self.jobs / "binary"
+        binary.touch()
+        args = SimpleNamespace(
+            jobs=self.jobs,
+            tasks=self.jobs,
+            batch="sample",
+            attempts=1,
+            workers=1,
+            model_concurrency=1,
+            budget_usd=1.25,
+        )
+        with (
+            patch.dict(
+                os.environ, {"OXEN_API_KEY": "fake", "OXEN_HARBOR_BINARY": str(binary)}
+            ),
+            patch("suite.eligible", return_value={task: "deep-swe"}),
+            patch(
+                "suite.shutil.disk_usage",
+                return_value=SimpleNamespace(free=64 * 1024**3),
+            ),
+            patch("meter.serve", return_value=nullcontext((1234, "temporary"))),
+            patch("suite.run_one") as run,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "spending limit"):
+                suite.execute(args)
+            run.assert_not_called()
 
     def test_workers_overlap_even_when_only_one_model_stream_is_allowed(self):
         tasks = {"alpha": "deep-swe", "beta": "terminal-bench-2.1"}

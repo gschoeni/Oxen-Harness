@@ -20,6 +20,9 @@ MAX_BYTES = 5_000_000
 # One request at the configured 1M context / 262k output caps costs under $1
 # even with zero cache hits at the December 2026 reference Oxen.ai rates.
 RESERVE = 1.0
+# One full client retry window. Pause the queue without cutting off a
+# different trial that already has a working environment and can recover.
+GATEWAY_WINDOW = 4
 
 
 def valid_request(body):
@@ -124,7 +127,7 @@ class Cooldown:
                 self.gateways = 0
             elif status in (502, 503, 504):
                 # Share the client's short backoff when a gateway gives no hint.
-                self.gateways = min(self.gateways + 1, 4)
+                self.gateways = min(self.gateways + 1, GATEWAY_WINDOW)
                 if delay is None:
                     delay = 2 ** (self.gateways - 1)
             if delay is not None:
@@ -143,6 +146,21 @@ class Ledger:
         self.lock = threading.Lock()
         self.budget = Budget.load(path) if path.exists() else Budget()
         self.stop_reason = None
+        self.gateway_failures = 0
+
+    def dispatch_blocker(self):
+        """Recheck before each container launch, including on resume."""
+        with self.lock:
+            if self.stop_reason:
+                return self.stop_reason
+            if self.spent + RESERVE > self.limit:
+                return "Stopped at the spending limit."
+            if self.gateway_failures >= GATEWAY_WINDOW:
+                return (
+                    f"Paused after {self.gateway_failures} consecutive gateway failures. "
+                    "Check connectivity and provider health before resuming."
+                )
+            return None
 
     @property
     def spent(self):
@@ -172,6 +190,10 @@ class Ledger:
         with self.lock:
             self._record(label, status, amount - RESERVE)
             self.budget.unsettled -= RESERVE
+            if status in (502, 503, 504):
+                self.gateway_failures += 1
+            else:
+                self.gateway_failures = 0
             if amount == RESERVE:
                 self.budget.unpriced += amount
             # The client refuses longer delays. Do not start a whole queue
