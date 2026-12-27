@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use harness_theme::spinner::{Rhythm, FRAME_MS};
 
 use crate::almanac::seed;
+use crate::width::{fit, str_width};
 
 use super::{paint, Rgb, Ui};
 
@@ -51,6 +52,12 @@ impl SpinnerStyle {
         let mut glyphs = ui.theme().voice.spinner_glyphs.clone();
         if glyphs.is_empty() {
             glyphs.push("✶".to_string());
+        }
+        // A theme can mix one- and two-cell frames. Reserve the same
+        // icon column throughout so the phrase stays still.
+        let widest = glyphs.iter().map(|g| str_width(g)).max().unwrap_or(0);
+        for glyph in &mut glyphs {
+            glyph.push_str(&" ".repeat(widest - str_width(glyph)));
         }
         Some(SpinnerStyle {
             glyphs,
@@ -114,19 +121,27 @@ fn spinner_frame(
         _ => format!("{verb}…"),
     };
     let time = format!("({})", elapsed(start));
-    let verb = match max_cols {
-        Some(max) => {
-            let fixed = crate::width::str_width(glyph) + 4 + crate::width::str_width(&time);
-            crate::width::fit(&verb, max.saturating_sub(fixed).max(4))
-        }
-        None => verb,
-    };
-    format!(
-        "{}  {}  {}",
-        paint(glyph, style.glyph_rgb),
-        paint(&verb, style.text_rgb),
-        paint(&time, style.dim_rgb),
-    )
+    let max = max_cols.unwrap_or(usize::MAX);
+    let margin = "  ";
+    let icon = margin.len() + str_width(glyph);
+    if max < icon {
+        return String::new();
+    }
+    let mut line = format!("{margin}{}", paint(glyph, style.glyph_rgb));
+    let room = max.saturating_sub(icon + 1);
+    if room == 0 {
+        return line;
+    }
+    let timer = 2 + str_width(&time);
+    let show_time = room >= timer + 4;
+    let width = if show_time { room - timer } else { room };
+    line.push(' ');
+    line.push_str(&paint(&fit(&verb, width), style.text_rgb));
+    if show_time {
+        line.push_str("  ");
+        line.push_str(&paint(&time, style.dim_rgb));
+    }
+    line
 }
 
 fn run_spinner(stop: &AtomicBool, verbs: &[String], target: Option<&str>, style: &SpinnerStyle) {
@@ -219,6 +234,31 @@ fn elapsed(start: Instant) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_frames_share_the_prompt_margin_and_never_wrap() {
+        use crate::screen::doc::plain;
+        use crate::width::str_width;
+
+        let mut theme = harness_theme::Theme::default();
+        for glyphs in [vec!["✶", "✦"], vec!["·", "🌙"]] {
+            theme.voice.spinner_glyphs = glyphs.iter().map(|s| s.to_string()).collect();
+            let ui = Ui::with(true, Arc::new(theme.clone()));
+            let mut spinner = LiveSpinner::new(&ui, vec!["Reading".into()]).unwrap();
+            let text_col = 3 + glyphs.iter().map(|g| str_width(g)).max().unwrap();
+            for glyph in glyphs {
+                let line = plain(&spinner.line_fitted(40));
+                assert!(line.starts_with(&format!("  {glyph}")), "{line:?}");
+                assert_eq!(str_width(line.split_once("Reading").unwrap().0), text_col);
+                assert!(line.ends_with("s)"));
+                for cols in 0..20 {
+                    let line = plain(&spinner.line_fitted(cols));
+                    assert!(str_width(&line) <= cols, "{cols}: {line:?}");
+                }
+                spinner.tick();
+            }
+        }
+    }
 
     #[test]
     fn elapsed_formats_minutes() {
