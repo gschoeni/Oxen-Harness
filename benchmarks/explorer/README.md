@@ -78,8 +78,10 @@ Start the development server or run `npm run build` and `npm run preview -- --po
 Run [the suite](../README.md#run-the-benchmark) on the same machine. Open
 **Live** or choose **Watch live** in Results. Each running task has a
 conversation. Choose one in the sidebar or the task picker on mobile.
-Scroll up to pause following, then choose **Jump to latest** to catch up.
-Expand a tool to inspect its arguments and output. Output arrives with
+Use **View task** to revisit the prompt or scroll up to pause following.
+Choose **Jump to latest** to catch up. Each reply shows the three latest
+calls with an option to reveal earlier ones. Expand a tool to inspect
+its arguments and output. Output arrives with
 the next model request. After grading, open the trace for the recording,
 verifier and JSON. Watching is read-only and uses no extra model calls.
 

@@ -421,6 +421,9 @@ test('explore the built app without a network connection', async (t) => {
   assert.equal(await run.inputValue(), newer.id)
   await navigate('Overview')
   await page.getByText('Waiting for the first grade.').waitFor()
+  await navigate('Traces')
+  await page.locator('.badge').filter({ hasText: /^0$/ }).waitFor()
+  await page.setViewportSize({ width: 1280, height: 800 })
   const liveUrl = url + '__oxen/live/' + newer.id + '/abs-stepped-slices'
   const liveHeaders = { ...headers, 'X-Oxen-Bench': 'live' }
   const file = join(jobs, '.' + newer.id + '.abs-stepped-slices.live')
@@ -451,6 +454,7 @@ test('explore the built app without a network connection', async (t) => {
     ),
   )
   await page.getByText('I am reading the recipe.').waitFor()
+  await page.getByText('1 step · 1 tool call').waitFor()
   await page.locator('.live-chat summary').filter({ hasText: 'recipe.txt' }).click()
   await appendFile(
     file,
@@ -462,19 +466,71 @@ test('explore the built app without a network connection', async (t) => {
   )
   await page.getByText('Private ingredient').waitFor()
   await page.getByText('Almost done.').waitFor()
+  for (let i = 1; i <= 6; i++) {
+    await appendFile(
+      file,
+      lines(
+        {
+          type: 'call',
+          id: String(i),
+          name: 'read_file',
+          args: JSON.stringify({ path: 'notes-' + i }),
+        },
+        { type: 'end', status: 200 },
+        { type: 'result', id: String(i), text: 'ok' },
+        { type: 'turn' },
+      ),
+    )
+  }
+  await button('Show 3 earlier calls').click()
+  await page.getByText('notes-1', { exact: true }).waitFor()
+  await button('Show latest 3 calls').click()
+  assert.equal(await page.getByText('notes-1', { exact: true }).count(), 0)
+  const history = page.getByRole('region', { name: 'Chat history' })
+  await appendFile(file, lines({ type: 'text', text: '\n\nMore detail.'.repeat(55) }))
+  await page.getByText('More detail.').last().waitFor()
+  await button('Jump to latest').click()
+  const atBottom = () =>
+    history.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop < 2)
+  assert(await atBottom())
+  await button('View task').click()
+  await appendFile(file, lines({ type: 'text', text: '\n\nAfter scrolling.' }))
+  await page.getByText('After scrolling.').waitFor()
+  assert.equal(await history.evaluate((el) => el.scrollTop), 0)
+  await button('Jump to latest').click()
+  assert(await atBottom())
+  const second = join(jobs, '.' + newer.id + '.abs-module-cache-flags.live')
+  await writeFile(
+    second,
+    lines({ type: 'task', text: 'Second worker', attempt: 1, started: Date.now() }),
+  )
+  newer.batch.pending.push('abs-module-cache-flags')
+  await publish()
+  await page.locator('.live-list a').filter({ hasText: 'module cache' }).click()
+  await page.getByText('Second worker').waitFor()
+  assert.equal(await page.getByText('Private synthetic brief').count(), 0)
+  await page.setViewportSize({ width: 390, height: 800 })
+  await choose('Running task', '#live/' + newer.id + '/abs-stepped-slices')
+  await page.getByText('Private synthetic brief').waitFor()
+  assert(await page.evaluate(() => document.body.scrollWidth <= innerWidth))
+  await rm(second)
   assert.equal(
     (await (await fetch(url + 'oxen-runs.json')).text()).includes('Private ingredient'),
     false,
   )
   await rm(file)
-  await navigate('Traces')
-  await page.locator('.badge').filter({ hasText: /^0$/ }).waitFor()
+  await page.getByText('Waiting for the grade…').waitFor()
   const key2 = 'abs-stepped-slices__fresh'
   newer.rows.push([key2, 'deep-swe/abs-stepped-slices', 1, 60, 10, 7])
   newer.traces[key2] = { ...batch.traces[dotted], interrupted: false }
   newer.summary = { scored: 1, passes: 1, ungraded: 0 }
   newer.batch.pending = []
   await publish()
+  await page.getByText('Trial passed').waitFor()
+  await button('Open full trace').click()
+  await dialog.getByText('Summary only', { exact: true }).waitFor()
+  await close()
+  await navigate('Traces')
   await page.locator('.run-list button').first().waitFor()
   assert.equal(await page.locator('.run-list button').count(), 1)
   await choose('Build', batch.id)

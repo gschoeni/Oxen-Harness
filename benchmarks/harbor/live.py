@@ -19,8 +19,18 @@ def clipped(text):
 class LiveTrial:
     """One writer per active job. Neither filenames nor instructions come from the guest."""
 
-    def __init__(self, jobs: Path, report: str, task: str, attempt: int, folder: Path):
+    def __init__(
+        self,
+        jobs: Path,
+        report: str,
+        task: str,
+        attempt: int,
+        folder: Path,
+        *,
+        token: str = "",
+    ):
         self.path = jobs / f".{report}.{task}.live"
+        self.token = token
         self.stream = None
         self.calls = {}
         self.awaiting = set()
@@ -59,20 +69,23 @@ class LiveTrial:
         self.close()
 
     def _write(self, kind, **fields):
-        if not self.stream or self.stream.closed:
+        stream = self.stream
+        if not stream or stream.closed:
             return
         try:
             data = (
                 json.dumps({"type": kind, **fields}, ensure_ascii=False) + "\n"
             ).encode("utf8", "replace")
-            if self.stream.tell() + len(data) > MAX_BYTES:
-                self.stream.write(b'{"type":"limit"}\n')
-                self.stream.flush()
-                self.stream.close()
+            if self.token:
+                data = data.replace(self.token.encode(), b"[redacted]")
+            limit = b'{"type":"limit"}\n'
+            if stream.tell() + len(data) + len(limit) > MAX_BYTES:
+                stream.write(limit)
+                stream.close()
                 return
-            self.stream.write(data)
-            self.stream.flush()
-        except OSError as error:
+            stream.write(data)
+            stream.flush()
+        except (OSError, ValueError) as error:
             self._disable(error)
 
     def begin(self, body):
@@ -103,10 +116,22 @@ class LiveTrial:
         self.last_flush = None
         self._write("turn")
 
-    def _flush(self):
+    def _flush(self, *, final=False):
         if self.buffer:
-            self._write("text", text="".join(self.buffer))
+            text = "".join(self.buffer)
             self.buffer.clear()
+            if self.token:
+                text = text.replace(self.token, "[redacted]")
+                # A shell command can echo the temporary guest credential.
+                # Keep a possible split token out of already published text.
+                if not final:
+                    for n in range(min(len(text), len(self.token) - 1), 0, -1):
+                        if text.endswith(self.token[:n]):
+                            self.buffer.append(text[-n:])
+                            text = text[:-n]
+                            break
+            if text:
+                self._write("text", text=text)
             self.last_flush = monotonic()
 
     def delta(self, delta):
@@ -142,7 +167,7 @@ class LiveTrial:
     def end(self, status=200):
         if not self.stream or self.stream.closed:
             return
-        self._flush()
+        self._flush(final=True)
         if status == 200:
             for index in sorted(self.calls):
                 call = self.calls[index]

@@ -88,6 +88,41 @@ class LiveTests(unittest.TestCase):
         self.trial.end()
         self.trial.close()
 
+    def test_guest_token_echoed_across_chunks_or_by_a_tool_stays_private(self):
+        self.trial.close()
+        token = "ab11cd22" * 8
+        self.trial = LiveTrial(
+            self.root,
+            "harbor-1234567890abcdef1234",
+            "pie.v2",
+            2,
+            self.root,
+            token=token,
+        )
+        self.trial.begin({})
+        self.trial.delta({"content": "Key " + token[:21]})
+        self.trial.delta({"content": token[21:] + "!"})
+        self.trial.delta(
+            {
+                "tool_calls": [
+                    {"id": "a", "function": {"name": "run_shell", "arguments": token}}
+                ]
+            }
+        )
+        self.trial.end()
+        self.trial.begin(
+            {
+                "messages": [
+                    {"role": "tool", "tool_call_id": "a", "content": "KEY=" + token}
+                ]
+            }
+        )
+        events = self.events()
+        text = "".join(e["text"] for e in events if e["type"] == "text")
+        self.assertEqual(text, "Key [redacted]!")
+        self.assertNotIn(token, str(events))
+        self.assertEqual(events[-2]["text"], "KEY=[redacted]")
+
     def test_size_cap_and_malformed_deltas_never_break_forwarding(self):
         self.trial.begin({})
         for value in [None, {}, {"tool_calls": [None, {"index": []}]}, {"content": 13}]:

@@ -8,22 +8,45 @@ import {
   Clock3,
   FilePenLine,
   FileSearch,
+  FileText,
   LockKeyhole,
   Radio,
   Terminal,
 } from 'lucide-react'
-import { appendEvents, emptyChat, readEvents, type LiveCall, type Turn } from './liveStream'
+import {
+  appendEvents,
+  emptyChat,
+  groupReplies,
+  readEvents,
+  type LiveCall,
+  type ReplyGroup,
+  type Turn,
+} from './liveStream'
 import { suites, title, type Run, type SuiteTask, type SuiteView } from './stats'
 import { toolNames } from './trace'
 import { MessageText } from './TraceDialog'
 import { Payload } from './TraceTools'
 import './live.css'
 
+type Connection = 'opening' | 'live' | 'offline' | 'retry' | 'ended' | 'static'
+
+function phaseLabel(connection: Connection, limited: boolean, last?: Turn) {
+  if (limited) return 'Preview limit reached · full trace available after grading'
+  if (connection === 'static')
+    return 'Open Oxen Bench on the machine running the suite to see live messages.'
+  if (connection === 'offline') return 'Waiting for a preview from the local runner…'
+  if (connection === 'retry') return 'Reconnecting…'
+  if (connection === 'ended') return 'Waiting for the grade…'
+  if (connection === 'opening') return 'Connecting…'
+  if (!last) return 'Preparing workspace…'
+  if (!last.status) return last.text ? 'Writing…' : 'Thinking…'
+  if (last.status !== 200) return 'Waiting for the runner…'
+  return last.calls.length ? 'Running tools…' : 'Waiting for verification…'
+}
+
 function usePreview(url: string, active: boolean) {
   const [chat, setChat] = useState(emptyChat)
-  const [connection, setConnection] = useState<'opening' | 'live' | 'offline' | 'retry' | 'ended'>(
-    'opening',
-  )
+  const [connection, setConnection] = useState<Connection>('opening')
   useEffect(() => {
     if (!active) return
     const controller = new AbortController()
@@ -39,10 +62,12 @@ function usePreview(url: string, active: boolean) {
         })
         if (signal.aborted) return
         if (
-          response.status === 204 ||
           response.status === 404 ||
           response.headers.get('content-type')?.includes('text/html')
         ) {
+          setConnection('static')
+          return
+        } else if (response.status === 204) {
           setConnection((old) => (old === 'ended' ? old : 'offline'))
         } else {
           if (!response.ok || !response.body) throw new Error('No stream')
@@ -135,26 +160,43 @@ const Invocation = memo(function Invocation({ call }: { call: LiveCall }) {
   )
 })
 
-const Reply = memo(function Reply({ turn, index }: { turn: Turn; index: number }) {
+function Reply({ step, text, calls, error }: ReplyGroup) {
+  // Pin the visible range while someone is inspecting a result. A new
+  // command must not collapse the command they just opened.
+  const [pinned, pin] = useState<number>()
+  const hidden = Math.min(pinned ?? Infinity, Math.max(0, calls.length - 3))
   return (
-    <article className="live-reply">
-      {(turn.text || !index) && (
-        <div className="turn-label">
-          <img src="./oxen.svg" alt="" />
-          <strong>Oxen</strong>
-          <span>Step {index + 1}</span>
-        </div>
+    <article
+      className="live-reply"
+      onClick={(e) => {
+        if ((e.target as Element).closest('summary')) pin(hidden)
+      }}
+    >
+      <div className="turn-label">
+        <img src="./oxen.svg" alt="" />
+        <strong>Oxen</strong>
+        <span>Step {step}</span>
+      </div>
+      {text && <MessageText text={text} />}
+      {calls.length > 3 && (
+        <button
+          className="earlier-calls"
+          aria-expanded={!hidden}
+          onClick={() => pin(hidden ? 0 : undefined)}
+        >
+          <ChevronRight size={14} />
+          {hidden
+            ? 'Show ' + hidden + (hidden === 1 ? ' earlier call' : ' earlier calls')
+            : 'Show latest 3 calls'}
+        </button>
       )}
-      {turn.text && <MessageText text={turn.text} />}
-      {turn.calls.map((call, i) => (
-        <Invocation call={call} key={i} />
+      {calls.slice(hidden).map((call, i) => (
+        <Invocation call={call} key={hidden + i} />
       ))}
-      {turn.status && turn.status !== 200 && (
-        <small className="negative">Request interrupted · HTTP {turn.status}</small>
-      )}
+      {error && <small className="negative">Request interrupted · HTTP {error}</small>}
     </article>
   )
-})
+}
 
 function Thread({
   report,
@@ -170,6 +212,7 @@ function Thread({
   const box = useRef<HTMLDivElement>(null)
   const [follow, setFollow] = useState(true)
   const last = chat.turns.at(-1)
+  const calls = chat.turns.reduce((n, t) => n + t.calls.length, 0)
   const result = task.trials.at(-1)
   const scrollToEnd = () => {
     const el = box.current
@@ -178,27 +221,13 @@ function Thread({
   useLayoutEffect(() => {
     if (follow) scrollToEnd()
   }, [chat, follow, active])
-  const phase = chat.limited
-    ? 'Preview limit reached · full trace available after grading'
-    : connection === 'offline'
-      ? 'No live preview on this machine. Waiting for the local runner…'
-      : connection === 'retry'
-        ? 'Reconnecting…'
-        : connection === 'ended'
-          ? 'Waiting for the grade…'
-          : !chat.started
-            ? 'Connecting…'
-            : !last
-              ? 'Preparing workspace…'
-              : !last.status
-                ? last.text
-                  ? 'Writing…'
-                  : 'Thinking…'
-                : last.status !== 200
-                  ? 'Waiting for the runner…'
-                  : last.calls.length
-                    ? 'Running tools…'
-                    : 'Waiting for verification…'
+  useLayoutEffect(() => {
+    const el = box.current
+    if (!follow || !el) return
+    const observer = new ResizeObserver(scrollToEnd)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [follow])
   return (
     <section className="live-chat" aria-label="Live conversation">
       <div className="live-heading">
@@ -209,7 +238,26 @@ function Thread({
             {chat.attempt > 0 && ' · Attempt ' + chat.attempt} · DeepSeek V4.1 Flash
           </small>
         </div>
-        {active && !!chat.started && <Clock start={chat.started} />}
+        <div className="live-controls">
+          {active && !!chat.started && <Clock start={chat.started} />}
+          {chat.task && (
+            <button
+              className="link"
+              title="View task"
+              aria-label="View task"
+              onClick={() => {
+                const el = box.current
+                if (el && el.scrollHeight > el.clientHeight) {
+                  setFollow(false)
+                  el.scrollTop = 0
+                }
+              }}
+            >
+              <FileText size={15} />
+              <span>View task</span>
+            </button>
+          )}
+        </div>
       </div>
       <div
         ref={box}
@@ -222,7 +270,8 @@ function Thread({
           setFollow(el.scrollHeight - el.clientHeight - el.scrollTop < 32)
         }}
         onClick={(e) => {
-          if ((e.target as Element).closest('summary,.task-bubble button')) setFollow(false)
+          if ((e.target as Element).closest('summary,.task-bubble button,.earlier-calls'))
+            setFollow(false)
         }}
       >
         <div className="live-paper">
@@ -232,8 +281,8 @@ function Thread({
               <MessageText text={chat.task} task />
             </div>
           )}
-          {chat.turns.map((turn, i) => (
-            <Reply turn={turn} index={i} key={i} />
+          {groupReplies(chat.turns).map((reply) => (
+            <Reply key={reply.step} {...reply} />
           ))}
           {active ? (
             <div className="live-phase" role="status">
@@ -244,7 +293,7 @@ function Thread({
                   <i />
                 </span>
               )}
-              {phase}
+              {phaseLabel(connection, chat.limited, last)}
             </div>
           ) : (
             <div className="live-finished" role="status">
@@ -282,8 +331,8 @@ function Thread({
           Local preview
         </span>
         <span>
-          {chat.turns.length.toLocaleString()} steps ·{' '}
-          {chat.turns.reduce((n, t) => n + t.calls.length, 0)} tool calls
+          {chat.turns.length.toLocaleString()} {chat.turns.length === 1 ? 'step' : 'steps'} ·{' '}
+          {calls.toLocaleString()} {calls === 1 ? 'tool call' : 'tool calls'}
         </span>
       </div>
     </section>
@@ -302,11 +351,14 @@ export default function Live({
   inspect: (r: Run) => void
 }) {
   const running = view.tasks.filter((t) => t.status === 'In progress')
-  const [first, setFirst] = useState(running[0]?.task)
+  const first = running[0]?.task
+  // Bind an automatic selection to the URL so a new worker cannot replace
+  // the conversation while the reader is waiting for its grade.
   useEffect(() => {
-    if (!first && running.length) setFirst(running[0].task)
-  }, [first, running])
-  const selectedTask = view.tasks.find((t) => t.task === (selected || first))
+    if (!selected && first && report)
+      history.replaceState(null, '', '#live/' + report + '/' + first)
+  }, [first, report, selected])
+  const selectedTask = view.tasks.find((t) => t.task === selected)
   const current =
     selectedTask &&
     (selectedTask.status === 'In progress' ||

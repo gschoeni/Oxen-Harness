@@ -286,6 +286,7 @@ function App({ reports, error }: { reports: Report[]; error: boolean }) {
   const [suite, setSuite] = useState<Suite>('all')
   const isResults = page.key === 'results'
   const isLive = page.key === 'live'
+  const exportTasks = isResults || isLive
   const [, liveId, liveTask] = location.hash.split('/')
   const batches = reports.filter((r): r is HarborReport => r.kind === 'harbor' && !!r.batch)
   const watching = batches.find((r) => r.batch?.pending.length) ?? batches[0]
@@ -293,7 +294,7 @@ function App({ reports, error }: { reports: Report[]; error: boolean }) {
     ? (batches.find((r) => r.id === liveId) ?? watching)
     : (batches.find((r) => r.id === chosen) ?? batches[0])
   const pilot = chosen && buildLabels[chosen] ? chosen : undefined
-  const isBatch = !!batch && (!pilot || isResults)
+  const isBatch = !!batch && (!pilot || exportTasks)
   const build = isBatch ? batch.id : (pilot ?? latestBuild)
   const setBuild = (id: Build) => choose(id === (batches[0]?.id ?? latestBuild) ? undefined : id)
   const batchLabels = Object.fromEntries(
@@ -341,8 +342,8 @@ function App({ reports, error }: { reports: Report[]; error: boolean }) {
   const pilotRows = useMemo(() => (view ? [] : rank(suite, build)), [suite, build, view, reports])
   const matched = view?.table ?? pilotRows
   const results = useMemo(() => standings(matched, official), [matched, official])
-  const exportName = isResults
-    ? 'results-' + suite
+  const exportName = exportTasks
+    ? 'results-' + (isLive ? 'all' : suite)
     : official
       ? 'public'
       : (build === latestBuild ? 'latest' : build === previous[latestBuild] ? 'previous' : build) +
@@ -350,7 +351,7 @@ function App({ reports, error }: { reports: Report[]; error: boolean }) {
         suite
   const data = view?.items ?? local.filter((r) => r.id === build && inSuite(suite, r))
   const task = sheet?.kind === 'Task details' && view?.scored.find((t) => t.task === sheet.id)
-  const csv = isResults
+  const csv = exportTasks
     ? resultCsv(progress)
     : [
         'rank,harness,pass_rate,cost_per_trial,graded_trials',
@@ -385,27 +386,20 @@ function App({ reports, error }: { reports: Report[]; error: boolean }) {
               <BookOpen />
               <span>Methodology</span>
             </button>
-            {isLive ? (
-              <a className="export" href="#results">
-                <ChartNoAxesColumn />
-                <span>Results</span>
-              </a>
-            ) : (
-              <a
-                className="export"
-                aria-label={isResults ? 'Export results CSV' : 'Export leaderboard CSV'}
-                title={
-                  isResults
-                    ? 'Download task results'
-                    : 'Download ' + (official ? 'public' : 'matched') + ' leaderboard CSV'
-                }
-                href={'data:text/csv;charset=utf-8,' + encodeURIComponent(csv)}
-                download={'oxen-bench-' + exportName + '.csv'}
-              >
-                <Download />
-                <span>Export</span>
-              </a>
-            )}
+            <a
+              className="export"
+              aria-label={exportTasks ? 'Export results CSV' : 'Export leaderboard CSV'}
+              title={
+                exportTasks
+                  ? 'Download task results'
+                  : 'Download ' + (official ? 'public' : 'matched') + ' leaderboard CSV'
+              }
+              href={'data:text/csv;charset=utf-8,' + encodeURIComponent(csv)}
+              download={'oxen-bench-' + exportName + '.csv'}
+            >
+              <Download />
+              <span>Export</span>
+            </a>
           </div>
         </div>
       </header>
@@ -593,7 +587,7 @@ function App({ reports, error }: { reports: Report[]; error: boolean }) {
               <button onClick={() => show({ kind: 'Methodology' })}>
                 Data & methodology <ArrowUpRight size={14} />
               </button>
-            </footer>{' '}
+            </footer>
           </>
         )}
       </main>

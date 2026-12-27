@@ -424,7 +424,12 @@ def execute(args):
         def run_trial(attempt, task, port, token):
             label = job_name(args.batch, attempt, task)
             trial = LiveTrial(
-                jobs, report_id(args.batch), task, attempt, args.tasks / task
+                jobs,
+                report_id(args.batch),
+                task,
+                attempt,
+                args.tasks / task,
+                token=token,
             )
             live[label] = trial
             try:

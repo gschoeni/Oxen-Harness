@@ -1,7 +1,20 @@
 import { describe, expect, it } from 'vitest'
-import { appendEvents, emptyChat, readEvents } from './liveStream'
+import { appendEvents, emptyChat, groupReplies, readEvents } from './liveStream'
 
 describe('live conversations', () => {
+  it('groups tool-only steps under their message and keeps interruptions in order', () => {
+    const call = { id: 'a', name: 'read_file', args: '{}' }
+    const first = { text: 'Checking.', calls: [call], status: 200 }
+    const next = { text: '', calls: [call], status: 200 }
+    const groups = groupReplies([first, next, { text: '', calls: [], status: 502 }, next, first])
+    expect(groups.map((g) => [g.step, g.text, g.calls.length, g.error])).toEqual([
+      [1, 'Checking.', 2, undefined],
+      [3, '', 0, 502],
+      [4, '', 1, undefined],
+      [5, 'Checking.', 1, undefined],
+    ])
+    expect(first.calls).toHaveLength(1)
+  })
   it('joins split UTF-8, partial lines and multiple records without mixing turns', async () => {
     const events = [
       { type: 'task', text: 'Question', attempt: 1, started: 12 },

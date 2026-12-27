@@ -51,6 +51,7 @@
 .live-side-title,
 .live-progress span,
 .live-heading,
+.live-controls,
 .live-clock,
 .live-foot,
 .live-foot span,
@@ -169,6 +170,14 @@
 .live-heading > div {
   min-width: 0;
 }
+.live-controls {
+  gap: 18px;
+  flex: none;
+}
+.live-controls .link {
+  font-size: 13px;
+  padding: 8px 0;
+}
 .live-heading h2 {
   display: block;
   overflow-wrap: anywhere;
@@ -201,6 +210,21 @@
 }
 .live-reply .assistant-message {
   margin: 4px 0 12px;
+}
+.earlier-calls {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--sub);
+  font-size: 12px;
+  font-weight: 550;
+  padding: 8px 10px;
+}
+.earlier-calls:hover {
+  color: var(--accent);
+}
+.earlier-calls[aria-expanded='true'] svg {
+  transform: rotate(90deg);
 }
 .live-call {
   font-size: 13px;
@@ -384,8 +408,12 @@
   }
 }
 @media (max-width: 550px) {
-  .live-clock {
+  .live-clock,
+  .live-controls .link span {
     display: none;
+  }
+  .live-controls .link {
+    padding: 8px;
   }
   .live-heading small {
     white-space: nowrap;

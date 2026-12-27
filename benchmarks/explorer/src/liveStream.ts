@@ -11,6 +11,27 @@ export interface Turn {
   status?: number
 }
 
+export interface ReplyGroup {
+  step: number
+  text: string
+  calls: LiveCall[]
+  error?: number
+}
+
+// Preserve the raw step numbers for the trace, but keep long tool sequences
+// with the assistant message that introduced them.
+export function groupReplies(turns: Turn[]) {
+  const groups: ReplyGroup[] = []
+  turns.forEach(({ text, calls, status }, index) => {
+    const error = status !== 200 ? status : undefined
+    const last = groups.at(-1)
+    if (!last || text || error || last.error)
+      groups.push({ step: index + 1, text, calls: [...calls], error })
+    else last.calls.push(...calls)
+  })
+  return groups
+}
+
 interface Chat {
   task: string
   attempt: number

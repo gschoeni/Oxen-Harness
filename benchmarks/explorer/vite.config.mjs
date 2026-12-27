@@ -131,10 +131,13 @@ async function recording(roots, key) {
 // silently replace the conversation a user is reading.
 async function* follow(file, res) {
   try {
+    let buffer = Buffer.alloc(65536)
     while (!res.destroyed) {
-      const { bytesRead, buffer } = await file.read({ length: 65536, buffer: Buffer.alloc(65536) })
-      if (bytesRead) yield buffer.subarray(0, bytesRead)
-      else if (!(await file.stat()).nlink) break
+      const { bytesRead } = await file.read(buffer)
+      if (bytesRead) {
+        yield buffer.subarray(0, bytesRead)
+        buffer = Buffer.alloc(65536)
+      } else if (!(await file.stat()).nlink) break
       else await delay(160)
     }
   } finally {
