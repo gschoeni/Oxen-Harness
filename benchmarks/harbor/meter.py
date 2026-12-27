@@ -23,6 +23,7 @@ RESERVE = 1.0
 # One full client retry window. Pause the queue without cutting off a
 # different trial that already has a working environment and can recover.
 GATEWAY_WINDOW = 4
+GATEWAY_ERRORS = (502, 503, 504)
 
 
 def valid_request(body):
@@ -125,7 +126,7 @@ class Cooldown:
         with self.lock:
             if status == 200:
                 self.gateways = 0
-            elif status in (502, 503, 504):
+            elif status in GATEWAY_ERRORS:
                 # Share the client's short backoff when a gateway gives no hint.
                 self.gateways = min(self.gateways + 1, GATEWAY_WINDOW)
                 if delay is None:
@@ -170,9 +171,14 @@ class Ledger:
         with self.lock:
             return self.budget.summary()
 
-    def _record(self, label, code, amount):
+    def _record(self, label, code, amount, *, transport_error=False):
+        row = {"job": label, "status": code, "charge": amount}
+        # A local connection failure is also presented to the client as a 502.
+        # Exception text can include private URLs. Persist only the distinction.
+        if code in GATEWAY_ERRORS:
+            row["origin"] = "transport" if transport_error else "upstream"
         with self.path.open("a") as f:
-            print(json.dumps({"job": label, "status": code, "charge": amount}), file=f)
+            print(json.dumps(row), file=f)
         self.budget.total += amount
 
     def reserve(self, label):
@@ -186,11 +192,13 @@ class Ledger:
             self.budget.unsettled += RESERVE
             return True
 
-    def finish(self, label, status, amount, delay=None):
+    def finish(self, label, status, amount, delay=None, *, transport_error=False):
         with self.lock:
-            self._record(label, status, amount - RESERVE)
+            self._record(
+                label, status, amount - RESERVE, transport_error=transport_error
+            )
             self.budget.unsettled -= RESERVE
-            if status in (502, 503, 504):
+            if status in GATEWAY_ERRORS:
                 self.gateway_failures += 1
             else:
                 self.gateway_failures = 0
@@ -268,7 +276,7 @@ def serve(ledger: Ledger, *, model_concurrency: int = 3, queue_timeout: float = 
         def forward(self, label, data) -> tuple[int | None, int | None]:
             if not ledger.reserve(label):
                 return 402, None
-            status = 502
+            status = None
             usage = None
             delay = None
             sent = False
@@ -303,7 +311,14 @@ def serve(ledger: Ledger, *, model_concurrency: int = 3, queue_timeout: float = 
                     delay = cooldown.observe(502, None)
                     return 502, delay
             finally:
-                ledger.finish(label, status, charge(status, usage), delay)
+                code = 502 if status is None else status
+                ledger.finish(
+                    label,
+                    code,
+                    charge(code, usage),
+                    delay,
+                    transport_error=status is None,
+                )
             return None, None
 
     with (

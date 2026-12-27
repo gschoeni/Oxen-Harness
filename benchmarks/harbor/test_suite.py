@@ -242,6 +242,40 @@ class SuiteTests(unittest.TestCase):
         self.assertTrue(record["traces"][trial["trial_name"]]["interrupted"])
         self.assertNotIn("private", json.dumps(record))
 
+    def simulated_batch(self, tasks, *, budget=5, workers=1):
+        binary = self.jobs / "binary"
+        binary.touch()
+        for task in tasks:
+            (self.jobs / task).mkdir()
+            (self.jobs / task / "task.toml").write_text(
+                '[environment]\ndocker_image="test"'
+            )
+        self.enterContext(
+            patch.dict(
+                os.environ, {"OXEN_API_KEY": "fake", "OXEN_HARBOR_BINARY": str(binary)}
+            )
+        )
+        self.enterContext(patch("suite.eligible", return_value=tasks))
+        self.enterContext(
+            patch(
+                "suite.shutil.disk_usage",
+                return_value=SimpleNamespace(free=64 * 1024**3),
+            )
+        )
+        self.serve = self.enterContext(
+            patch("meter.serve", return_value=nullcontext((1234, "temporary")))
+        )
+        return SimpleNamespace(
+            jobs=self.jobs,
+            tasks=self.jobs,
+            batch="sample",
+            attempts=1,
+            workers=workers,
+            model_concurrency=1,
+            budget_usd=budget,
+            clean_images=False,
+        )
+
     def test_setup_failure_with_exit_zero_stops_new_jobs_but_preserves_grades(self):
         tasks = dict.fromkeys(
             [
@@ -251,23 +285,7 @@ class SuiteTests(unittest.TestCase):
             ],
             "deep-swe",
         )
-        args = SimpleNamespace(
-            jobs=self.jobs,
-            tasks=self.jobs,
-            batch="sample",
-            attempts=1,
-            workers=1,
-            model_concurrency=1,
-            budget_usd=5,
-            clean_images=False,
-        )
-        for task in tasks:
-            (self.jobs / task).mkdir()
-            (self.jobs / task / "task.toml").write_text(
-                '[environment]\ndocker_image="test"'
-            )
-        binary = self.jobs / "binary"
-        binary.touch()
+        args = self.simulated_batch(tasks)
 
         def launch(command, **_):
             task = Path(command[command.index("-p") + 1]).name
@@ -289,18 +307,7 @@ class SuiteTests(unittest.TestCase):
                 )
             return SimpleNamespace(returncode=0)
 
-        with (
-            patch.dict(
-                os.environ, {"OXEN_API_KEY": "fake", "OXEN_HARBOR_BINARY": str(binary)}
-            ),
-            patch("suite.eligible", return_value=tasks),
-            patch(
-                "suite.shutil.disk_usage",
-                return_value=SimpleNamespace(free=64 * 1024**3),
-            ),
-            patch("meter.serve", return_value=nullcontext((1234, "temporary"))),
-            patch("suite.subprocess.run", side_effect=launch) as run,
-        ):
+        with patch("suite.subprocess.run", side_effect=launch) as run:
             with self.assertRaisesRegex(RuntimeError, "failed to run"):
                 suite.execute(args)
             self.assertEqual(run.call_count, 2)
@@ -314,77 +321,27 @@ class SuiteTests(unittest.TestCase):
             )
 
     def test_capped_batch_stops_before_starting_a_container(self):
-        task = "abs-stepped-slices"
-        (self.jobs / task).mkdir()
-        (self.jobs / task / "task.toml").touch()
+        args = self.simulated_batch({"abs-stepped-slices": "deep-swe"}, budget=1.25)
         (self.jobs / "sample.jsonl").write_text(
             '{"job":"older","status":502,"charge":1}\n'
         )
-        binary = self.jobs / "binary"
-        binary.touch()
-        args = SimpleNamespace(
-            jobs=self.jobs,
-            tasks=self.jobs,
-            batch="sample",
-            attempts=1,
-            workers=1,
-            model_concurrency=1,
-            budget_usd=1.25,
-        )
-        with (
-            patch.dict(
-                os.environ, {"OXEN_API_KEY": "fake", "OXEN_HARBOR_BINARY": str(binary)}
-            ),
-            patch("suite.eligible", return_value={task: "deep-swe"}),
-            patch(
-                "suite.shutil.disk_usage",
-                return_value=SimpleNamespace(free=64 * 1024**3),
-            ),
-            patch("meter.serve", return_value=nullcontext((1234, "temporary"))),
-            patch("suite.run_one") as run,
-        ):
+        with patch("suite.run_one") as run:
             with self.assertRaisesRegex(RuntimeError, "spending limit"):
                 suite.execute(args)
             run.assert_not_called()
 
     def test_workers_overlap_even_when_only_one_model_stream_is_allowed(self):
         tasks = {"alpha": "deep-swe", "beta": "terminal-bench-2.1"}
-        for task in tasks:
-            (self.jobs / task).mkdir()
-            (self.jobs / task / "task.toml").touch()
-        binary = self.jobs / "binary"
-        binary.touch()
-        args = SimpleNamespace(
-            jobs=self.jobs,
-            tasks=self.jobs,
-            batch="sample",
-            attempts=1,
-            workers=2,
-            model_concurrency=1,
-            budget_usd=2,
-        )
+        args = self.simulated_batch(tasks, workers=2)
         overlap = threading.Barrier(2, timeout=5)
 
         def run_one(*_):
             overlap.wait()
             return True
 
-        with (
-            patch.dict(
-                os.environ, {"OXEN_API_KEY": "fake", "OXEN_HARBOR_BINARY": str(binary)}
-            ),
-            patch("suite.eligible", return_value=tasks),
-            patch(
-                "suite.shutil.disk_usage",
-                return_value=SimpleNamespace(free=64 * 1024**3),
-            ),
-            patch(
-                "meter.serve", return_value=nullcontext((1234, "temporary"))
-            ) as serve,
-            patch("suite.run_one", side_effect=run_one) as run,
-        ):
+        with patch("suite.run_one", side_effect=run_one) as run:
             suite.execute(args)
-        self.assertEqual(serve.call_args.kwargs["model_concurrency"], 1)
+        self.assertEqual(self.serve.call_args.kwargs["model_concurrency"], 1)
         self.assertCountEqual([c.args[2] for c in run.call_args_list], list(tasks))
 
     def test_resume_keeps_two_attempts_of_one_image_from_overlapping(self):

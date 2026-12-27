@@ -1,3 +1,4 @@
+import json
 import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -178,6 +179,13 @@ class MeterTests(unittest.TestCase):
                 httpx.Response(429),
             ]
         )
+
+        def respond(request):
+            reply = next(replies, None)
+            if reply is None:
+                raise httpx.ConnectError("private network detail", request=request)
+            return reply
+
         now = 100
         with (
             TemporaryDirectory() as tmp,
@@ -185,9 +193,7 @@ class MeterTests(unittest.TestCase):
             patch.dict("os.environ", {"OXEN_API_KEY": "fake"}),
             patch(
                 "meter.httpx.Client",
-                return_value=httpx.Client(
-                    transport=httpx.MockTransport(lambda _: next(replies))
-                ),
+                return_value=httpx.Client(transport=httpx.MockTransport(respond)),
             ),
             patch("meter.monotonic", side_effect=lambda: now),
         ):
@@ -219,6 +225,13 @@ class MeterTests(unittest.TestCase):
                 self.assertEqual(request("c").status_code, 429)
                 self.assertEqual(len(ledger.path.read_text().splitlines()), 4)
                 self.assertEqual(ledger.spent, 1)
+                self.assertEqual(request("d").status_code, 502)
+                log = ledger.path.read_text()
+                self.assertNotIn("private", log)
+                rows = list(map(json.loads, log.splitlines()))
+                self.assertEqual(rows[1]["origin"], "upstream")
+                self.assertEqual(rows[-1]["origin"], "transport")
+                self.assertEqual(ledger.spent, 2)
 
     def test_long_provider_delays_stop_new_jobs_instead_of_burning_the_queue(self):
         with TemporaryDirectory() as tmp:
