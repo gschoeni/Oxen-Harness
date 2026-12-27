@@ -190,7 +190,7 @@ fn dragging_highlights_and_ctrl_c_copies_exactly_what_it_covers() {
     screen.mouse(at(MouseEventKind::Down(button), row, left));
     screen.mouse(at(MouseEventKind::Drag(button), row, left + 4));
     let released = screen.mouse(at(MouseEventKind::Up(button), row, left + 4));
-    assert_eq!(released, Outcome::Handled);
+    assert_eq!(released, Outcome::Copied("world".into()));
     let drawn = screen.frame(60, 12, Vec::new());
     assert!(
         drawn.iter().any(|r| r.contains("\x1b[7mworld")),
@@ -695,4 +695,45 @@ fn an_agents_unreadable_history_is_said_in_its_own_conversation() {
     assert!(shows(&mut screen, "can't be read"));
     screen.leave_agent();
     assert!(!shows(&mut screen, "can't be read"));
+}
+
+#[test]
+fn clicking_web_links_uses_the_display_column_and_dragging_only_copies() {
+    for native in [true, false] {
+        let (store, session) = store();
+        say(
+            &store,
+            &session,
+            "assistant",
+            "界 [guide](https://example.org/a) and https://example.org/b.",
+        );
+        let mut screen = Screen::new(Ui::plain().with_hyperlinks(native), store, &session, "");
+        let drawn = screen.frame(80, 12, vec![]);
+        let (row, line) = drawn
+            .iter()
+            .enumerate()
+            .find(|(_, l)| l.contains("guide"))
+            .unwrap();
+        let line = doc::plain(line);
+        let row = row as u16;
+        let left = MouseButton::Left;
+        for (word, url) in [
+            ("guide", "https://example.org/a"),
+            ("example.org/b", "https://example.org/b"),
+        ] {
+            let col = crate::width::str_width(line.split_once(word).unwrap().0) as u16;
+            screen.mouse(at(MouseEventKind::Down(left), row, col));
+            assert_eq!(
+                screen.mouse(at(MouseEventKind::Up(left), row, col)),
+                Outcome::OpenUrl(url.into())
+            );
+        }
+        let col = crate::width::str_width(line.split_once("guide").unwrap().0) as u16;
+        screen.mouse(at(MouseEventKind::Down(left), row, col));
+        screen.mouse(at(MouseEventKind::Drag(left), row, col + 4));
+        assert_eq!(
+            screen.mouse(at(MouseEventKind::Up(left), row, col + 4)),
+            Outcome::Copied("guide".into())
+        );
+    }
 }

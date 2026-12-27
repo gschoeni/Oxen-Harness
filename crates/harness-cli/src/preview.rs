@@ -45,8 +45,8 @@ pub(crate) async fn shutdown() {
     }
 }
 
-/// Open a URL in the user's default browser (best-effort, non-blocking).
-pub(crate) fn open_in_browser(url: &str) {
+/// Open a URL in the user's default browser (non-blocking).
+pub(crate) fn open_in_browser(url: &str) -> std::io::Result<()> {
     let opener = if cfg!(target_os = "macos") {
         "open"
     } else if cfg!(target_os = "windows") {
@@ -54,5 +54,16 @@ pub(crate) fn open_in_browser(url: &str) {
     } else {
         "xdg-open"
     };
-    let _ = std::process::Command::new(opener).arg(url).spawn();
+    let mut child = std::process::Command::new(opener)
+        .arg(url)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()?;
+    std::thread::Builder::new().spawn(move || match child.wait() {
+        Ok(status) if status.success() => {}
+        Ok(status) => tracing::warn!("{opener} exited with {status}"),
+        Err(e) => tracing::warn!("waiting for {opener}: {e}"),
+    })?;
+    Ok(())
 }

@@ -34,12 +34,10 @@ const GETTING_AROUND: Keys = &[
         "Ctrl+O",
         "show more or less: the conversation, its steps, everything",
     ),
-    ("click", "open or fold a step; on an agent, go into it"),
-    (
-        "drag",
-        "select, then Ctrl+C copies it; at an edge it scrolls on",
-    ),
-    ("double, triple click", "select a word, or a line"),
+    ("click a web link", "open it in your browser"),
+    ("click a step", "open or fold it; on an agent, go into it"),
+    ("drag", "copy on release; hold at an edge to keep scrolling"),
+    ("double, triple click", "copy a word, or a line"),
     (
         "Ctrl+T",
         "show it in the terminal itself, to select, copy, and find there",

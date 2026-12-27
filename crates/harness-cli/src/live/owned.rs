@@ -293,6 +293,12 @@ impl Live {
         match outcome {
             Outcome::Ignored => return None,
             Outcome::Handled => self.notice = None,
+            Outcome::OpenUrl(url) => {
+                self.notice = match crate::preview::open_in_browser(&url) {
+                    Ok(()) => None,
+                    Err(e) => Some(self.ui.red(&format!("  Could not open browser: {e}"))),
+                };
+            }
             Outcome::Copied(text) => {
                 if let Some(screen) = &self.screen {
                     screen.borrow_mut().copy(&text);

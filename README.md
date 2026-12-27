@@ -650,9 +650,11 @@ folded steps, without leaving your draft.
 **Tab** on an empty composer moves the keys into the conversation. From there
 **↑**/**↓** walk it, **Enter** opens or folds the item you are on (an agent
 opens as a whole conversation of its own), **r** shows the stored JSON, **y**
-copies, and **Esc** goes back to writing. Clicking folds too, dragging
-selects, and **Ctrl+C** copies the selection. When you leave, the conversation is printed into your terminal at the
-level it was showing.
+copies, and **Esc** goes back to writing. Click a web link to open it in your
+browser or click a step to fold it. Drag across the conversation to copy text
+to the clipboard on release. **Ctrl+C** copies the highlighted text again and
+clears the selection. **Ctrl+V** pastes into the composer. When you leave, the
+conversation is printed into your terminal at the level it was showing.
 
 A drag held at the window's edge keeps scrolling, so a selection can be longer
 than the window. A double click takes a word and a triple click a line. For the

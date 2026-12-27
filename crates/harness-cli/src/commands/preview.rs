@@ -21,7 +21,9 @@ pub(crate) fn handle_repl(ui: &Ui) {
                 ui.accent(&format!("{} server running at {url}", status.name)),
                 ui.dim("— opening your browser…"),
             );
-            open_in_browser(&url);
+            if let Err(e) = open_in_browser(&url) {
+                println!("  {}", ui.red(&format!("Could not open browser: {e}")));
+            }
         }
         (phase, _) => {
             let detail = status.message.unwrap_or_default();

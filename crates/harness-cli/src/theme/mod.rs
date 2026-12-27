@@ -55,6 +55,7 @@ pub struct Ui {
     /// Whether links are emitted as OSC 8 hyperlinks (clickable) rather than
     /// `text (url)`.
     hyperlinks: bool,
+    screen_links: bool,
     theme: Arc<Theme>,
     /// `false` when the theme paints its own background (the desktop app), so
     /// palette colors render as authored. `true` when the terminal's own
@@ -138,6 +139,7 @@ impl Ui {
         Ui {
             color,
             hyperlinks: false,
+            screen_links: false,
             theme,
             cli_background: true,
         }
@@ -150,6 +152,7 @@ impl Ui {
         let color = io::stdout().is_terminal() && !no_color && !dumb;
         Ui {
             color,
+            screen_links: false,
             hyperlinks: color && crate::graphics::hyperlinks_supported(),
             theme,
             cli_background: true,
@@ -162,8 +165,18 @@ impl Ui {
         Ui {
             color: false,
             hyperlinks: false,
+            screen_links: false,
             theme: Arc::new(Theme::default()),
             cli_background: true,
+        }
+    }
+
+    /// The screen reads OSC 8 targets itself, even when the terminal needs
+    /// the visible address alongside the label.
+    pub(crate) fn for_screen(&self) -> Self {
+        Self {
+            screen_links: true,
+            ..self.clone()
         }
     }
 
@@ -181,7 +194,12 @@ impl Ui {
         if self.hyperlinks {
             crate::graphics::hyperlink(&self.link(text), url)
         } else {
-            format!("{} {}", self.link(text), self.dim(&format!("({url})")))
+            let visible = format!("{} {}", self.link(text), self.dim(&format!("({url})")));
+            if self.screen_links {
+                crate::graphics::hyperlink(&visible, url)
+            } else {
+                visible
+            }
         }
     }
 
@@ -195,6 +213,7 @@ impl Ui {
         Ui {
             color: self.color,
             hyperlinks: self.hyperlinks,
+            screen_links: self.screen_links,
             theme,
             cli_background: self.cli_background,
         }

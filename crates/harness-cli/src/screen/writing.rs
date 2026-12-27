@@ -104,7 +104,7 @@ impl Reply {
         Self {
             raw: String::new(),
             width,
-            markdown: MarkdownStream::new(ui.clone(), out.clone()).with_width(width),
+            markdown: MarkdownStream::new(ui.for_screen(), out.clone()).with_width(width),
             out,
             rows: Vec::new(),
             in_code: false,

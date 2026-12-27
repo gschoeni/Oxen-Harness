@@ -1627,7 +1627,7 @@ pub(super) fn wrap_plain(text: &str, width: usize) -> Vec<String> {
         }
         let words = line.trim_start();
         let indent = " ".repeat((line.len() - words.len()).min(width / 2));
-        let rows = wrap_styled(words, width - indent.len());
+        let rows = wrap_styled(&tag_links(words), width - indent.len());
         rows.into_iter().map(|r| format!("{indent}{r}")).collect()
     };
     at_least_one(text.lines().flat_map(wrap).collect())
@@ -1659,7 +1659,7 @@ pub(super) fn wrap_drawn(line: &str, width: usize) -> Vec<String> {
     if str_width(&plain(line)) <= width {
         return vec![line.to_string()];
     }
-    wrap_styled(line, width)
+    wrap_styled(&tag_links(line), width)
 }
 
 /// Break a line that carries its own colors anywhere, which keeps every space
@@ -1670,7 +1670,7 @@ pub(super) fn wrap_drawn_exact(line: &str, width: usize) -> Vec<String> {
     if str_width(&plain(line)) <= width {
         return vec![line.to_string()];
     }
-    let rows = wrap_styled(&line.replace(' ', SPACE), width);
+    let rows = wrap_styled(&tag_links(line).replace(' ', SPACE), width);
     rows.into_iter().map(|r| r.replace(SPACE, " ")).collect()
 }
 
@@ -1709,7 +1709,7 @@ fn prefixed(
 pub(crate) fn markdown_rows(ui: &Ui, text: &str, width: usize) -> Vec<String> {
     let mut out = Vec::new();
     {
-        let mut md = MarkdownStream::new(ui.clone(), &mut out).with_width(width);
+        let mut md = MarkdownStream::new(ui.for_screen(), &mut out).with_width(width);
         md.push(&clean_lines(text));
         md.finish();
     }
@@ -1783,6 +1783,62 @@ fn mark_matches(ui: &Ui, row: &str, query: &str) -> String {
     }
     out.push_str(&ui.cream(&text[from..]));
     out
+}
+
+/// Attach the destination before a hard wrap. The wrapper carries OSC 8
+/// across breaks, so even the last few characters open the full address.
+fn tag_links(line: &str) -> String {
+    let mut out = String::new();
+    let mut finder = linkify::LinkFinder::new();
+    finder.kinds(&[linkify::LinkKind::Url]);
+    for part in line.split_inclusive("\x1b]8;;\x1b\\") {
+        let unlinked = part
+            .split_once("\x1b]8;;")
+            .map_or(part, |(before, _)| before);
+        let mut start = 0;
+        for link in finder.links(unlinked) {
+            if let Some(url) = web_url(link.as_str()) {
+                out.push_str(&part[start..link.start()]);
+                out.push_str(&crate::graphics::hyperlink(link.as_str(), &url));
+                start = link.end();
+            }
+        }
+        out.push_str(&part[start..]);
+    }
+    out
+}
+
+/// Only web addresses may cross from model output into the OS opener.
+fn web_url(s: &str) -> Option<String> {
+    if s.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return None;
+    }
+    let url = url::Url::parse(s).ok()?;
+    (matches!(url.scheme(), "http" | "https") && url.has_host()).then(|| url.into())
+}
+
+pub(super) fn web_link(row: &str, column: usize) -> Option<String> {
+    let mut rest = row;
+    let mut offset = 0;
+    while let Some((before, link)) = rest.split_once("\x1b]8;;") {
+        let (url, label) = link.split_once("\x1b\\")?;
+        let (label, after) = label.split_once("\x1b]8;;\x1b\\")?;
+        offset += str_width(&plain(before));
+        let end = offset + str_width(&plain(label));
+        if (offset..end).contains(&column) {
+            return web_url(url);
+        }
+        rest = after;
+        offset = end;
+    }
+    let text = plain(row);
+    let mut finder = linkify::LinkFinder::new();
+    finder.kinds(&[linkify::LinkKind::Url]);
+    let link = finder.links(&text).find(|link| {
+        let start = str_width(&text[..link.start()]);
+        (start..start + str_width(link.as_str())).contains(&column)
+    })?;
+    web_url(link.as_str())
 }
 
 #[cfg(test)]

@@ -1273,6 +1273,24 @@ mod tests {
     }
 
     #[test]
+    fn a_streaming_reply_can_be_dragged_and_pasted_without_a_copy_key() {
+        let mut l = drafting("");
+        l.screen
+            .as_ref()
+            .unwrap()
+            .borrow_mut()
+            .writing
+            .say(&l.ui, "Try **hello world** now");
+        l.paint_screen(&l.pinned_plan(), true);
+        let from = cell(&l, "hello");
+        drag(&mut l, from, (from.0, from.1 + 10));
+        let copied = crate::screen::copied().unwrap();
+        assert_eq!(copied, "hello world");
+        l.insert_paste(&copied);
+        assert_eq!(l.composer.text(), "hello world");
+    }
+
+    #[test]
     fn a_drag_across_the_draft_copies_what_was_typed() {
         let mut l = drafting("the quick brown fox jumps over the lazy dog, then naps");
         let from = cell(&l, "brown");

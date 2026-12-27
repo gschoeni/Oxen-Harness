@@ -520,3 +520,30 @@ fn a_note_printed_before_stays_that_way_in_another_session() {
     assert!(has(&mut other, "restored 4"));
     assert!(other.unprinted_rows().is_empty());
 }
+
+#[test]
+fn wrapped_links_keep_the_full_target_on_every_row() {
+    let url = "https://example.org/path/0123456789?q=hello&lang=en";
+    for text in [url.to_string(), format!("[read this guide]({url})")] {
+        let rows = markdown_rows(&Ui::plain(), &text, 18);
+        assert!(rows.len() > 1);
+        for row in rows {
+            assert_eq!(web_link(&row, 0).as_deref(), Some(url), "{row:?}");
+        }
+    }
+}
+
+#[test]
+fn non_web_links_and_trailing_punctuation_do_not_open() {
+    for url in [
+        "file:///tmp/test",
+        "javascript:alert(1)",
+        "data:text/plain,x",
+        "--help",
+    ] {
+        assert_eq!(web_link(&crate::graphics::hyperlink("label", url), 1), None);
+    }
+    let line = "(https://example.org/).";
+    assert_eq!(web_link(line, 0), None);
+    assert_eq!(web_link(line, 21), None);
+}

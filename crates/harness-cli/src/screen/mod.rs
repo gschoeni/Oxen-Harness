@@ -507,6 +507,7 @@ pub(crate) enum Outcome {
     Ignored,
     Handled,
     Copied(String),
+    OpenUrl(String),
 }
 
 /// Where the attachments of a session are, which its messages name by relative
@@ -1339,12 +1340,29 @@ impl Screen {
                 let Some(selection) = self.selection.as_mut() else {
                     return Outcome::Ignored;
                 };
+                if !selection.pressed {
+                    return Outcome::Ignored;
+                }
                 selection.pressed = false;
-                if !selection.covers {
+                if selection.covers {
+                    let text = selected(selection);
+                    if !text.trim().is_empty() {
+                        return Outcome::Copied(text);
+                    }
+                } else if selection.pointer == at {
+                    self.unselect();
+                    if let Some(url) = self
+                        .shown
+                        .get(at.0)
+                        .and_then(|row| doc::web_link(&row.text, at.1))
+                    {
+                        return Outcome::OpenUrl(url);
+                    }
                     // Opening a step scrolls to it, and letting go of the window
                     // afterwards would move it away again.
-                    self.unselect();
                     self.click(at.0);
+                } else {
+                    self.unselect();
                 }
             }
             _ => return Outcome::Ignored,
