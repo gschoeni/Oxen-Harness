@@ -36,7 +36,7 @@ struct Inner {
 /// self-contained (doesn't borrow the `Ui`).
 struct SpinnerStyle {
     glyphs: Vec<String>,
-    glyph_rgb: Rgb,
+    icon_width: usize,
     text_rgb: Rgb,
     dim_rgb: Rgb,
 }
@@ -55,13 +55,15 @@ impl SpinnerStyle {
         }
         // A theme can mix one- and two-cell frames. Reserve the same
         // icon column throughout so the phrase stays still.
+        let margin = "  ";
         let widest = glyphs.iter().map(|g| str_width(g)).max().unwrap_or(0);
         for glyph in &mut glyphs {
-            glyph.push_str(&" ".repeat(widest - str_width(glyph)));
+            let pad = " ".repeat(widest - str_width(glyph));
+            *glyph = format!("{margin}{}{pad}", paint(glyph, pal.title.rgb()));
         }
         Some(SpinnerStyle {
             glyphs,
-            glyph_rgb: pal.title.rgb(),
+            icon_width: margin.len() + widest,
             text_rgb: pal.text.rgb(),
             dim_rgb: pal.muted.rgb(),
         })
@@ -99,13 +101,8 @@ impl Spinner {
     }
 }
 
-/// Build one rendered spinner frame: `glyph  verb… target  (elapsed)`, fully
-/// painted. The `target` (a file/command/query) is shown dimmed after the verb
-/// when present, so a running tool says *what* it's acting on.
-/// One frame of the status line. With `max_cols` the verb (and target) is
-/// ellipsized so the whole line fits — a line that soft-wraps would take two
-/// rows where the live layout has budgeted one and corrupt every erase that
-/// follows.
+/// Keep the status on one row. On narrow screens the timer gives way
+/// first so there is still room to identify the running action.
 fn spinner_frame(
     style: &SpinnerStyle,
     verbs: &[String],
@@ -122,13 +119,11 @@ fn spinner_frame(
     };
     let time = format!("({})", elapsed(start));
     let max = max_cols.unwrap_or(usize::MAX);
-    let margin = "  ";
-    let icon = margin.len() + str_width(glyph);
-    if max < icon {
+    if max < style.icon_width {
         return String::new();
     }
-    let mut line = format!("{margin}{}", paint(glyph, style.glyph_rgb));
-    let room = max.saturating_sub(icon + 1);
+    let mut line = glyph.clone();
+    let room = max.saturating_sub(style.icon_width + 1);
     if room == 0 {
         return line;
     }
@@ -238,7 +233,6 @@ mod tests {
     #[test]
     fn live_frames_share_the_prompt_margin_and_never_wrap() {
         use crate::screen::doc::plain;
-        use crate::width::str_width;
 
         let mut theme = harness_theme::Theme::default();
         for glyphs in [vec!["✶", "✦"], vec!["·", "🌙"]] {
