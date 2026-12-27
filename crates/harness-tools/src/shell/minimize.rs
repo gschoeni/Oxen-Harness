@@ -82,7 +82,12 @@ fn family_of(command: &str) -> Option<Family> {
     if !before.iter().all(|part| part.starts_with("cd ")) {
         return None;
     }
-    let mut words = last.split_whitespace().skip_while(|w| {
+    let (program, args) = invocation(last)?;
+    family(program, &args)
+}
+
+fn invocation(command: &str) -> Option<(&str, Vec<&str>)> {
+    let mut words = command.split_whitespace().skip_while(|w| {
         is_env_assignment(w) || matches!(w, &"env" | &"time" | &"command" | &"exec")
     });
     let mut program = basename(words.next()?);
@@ -107,6 +112,10 @@ fn family_of(command: &str) -> Option<Family> {
             _ => break,
         }
     }
+    Some((program, rest))
+}
+
+fn family(program: &str, rest: &[&str]) -> Option<Family> {
     let sub = rest
         .iter()
         .copied()
@@ -164,19 +173,89 @@ pub fn test_outcome(command: &str, result: &str) -> Option<bool> {
     }
 }
 
-/// A filter can exit successfully even when the test process failed.
-/// Keep the real status and point out only explicit test failure markers.
-pub(super) fn piped_test_failure(command: &str, stdout: &str, stderr: &str) -> bool {
-    // Setup or a heredoc can precede the actual test invocation.
-    let last_line = command.trim_end().rsplit('\n').next().unwrap_or(command);
-    let Some((producer, rest)) = last_line.split_once('|') else {
-        return false;
-    };
-    if rest.starts_with('|') {
+// Only a real pipeline should trigger the warning. Quoted regexes, scripts
+// printed as data and heredocs can all contain convincing lookalikes.
+fn has_piped_check(command: &str) -> bool {
+    let mut parser = tree_sitter::Parser::new();
+    if parser
+        .set_language(&tree_sitter_bash::LANGUAGE.into())
+        .is_err()
+    {
         return false;
     }
-    let runner = producer.rsplit("&&").next().unwrap_or(producer).trim();
-    if !test_runner(runner) {
+    let Some(tree) = parser.parse(command, None) else {
+        return false;
+    };
+    let mut cursor = tree.walk();
+    loop {
+        let node = cursor.node();
+        if node.kind() == "pipeline"
+            && node.named_child(0).is_some_and(|producer| {
+                // Bash can attach a redirection to an entire list, as in
+                // `cd src && pytest 2>&1 | tail`. Only the last command feeds the pipe.
+                let mut cmd = producer;
+                loop {
+                    let child = match cmd.kind() {
+                        "redirected_statement" => cmd.child_by_field_name("body"),
+                        "list" => cmd.named_child(cmd.named_child_count().saturating_sub(1)),
+                        "command" => {
+                            return command.get(cmd.byte_range()).is_some_and(check_producer)
+                        }
+                        _ => return false,
+                    };
+                    let Some(next) = child else { return false };
+                    cmd = next;
+                }
+            })
+        {
+            return true;
+        }
+        if !cursor.goto_first_child() {
+            while !cursor.goto_next_sibling() {
+                if !cursor.goto_parent() {
+                    return false;
+                }
+            }
+        }
+    }
+}
+
+fn check_producer(command: &str) -> bool {
+    let Some((mut program, mut args)) = invocation(command) else {
+        return false;
+    };
+    if program == "timeout" && args.len() >= 2 {
+        program = basename(args[1]);
+        args.drain(..2);
+        if matches!(program, "python" | "python3") && args.starts_with(&["-m", "pytest"]) {
+            return true;
+        }
+    }
+    matches!(
+        (program, args.as_slice()),
+        ("go" | "deno", ["test", ..])
+            | ("go", ["build", ..])
+            | ("tsc", _)
+            | (
+                "npm" | "pnpm" | "yarn" | "bun",
+                ["build", ..] | ["run", "build", ..]
+            )
+    ) || matches!(
+        family(program, &args),
+        Some(
+            Family::CargoTest
+                | Family::Nextest
+                | Family::Pytest
+                | Family::JsTest
+                | Family::Make
+                | Family::CargoBuild
+        )
+    )
+}
+
+/// A filter can exit successfully even when the producer failed.
+pub(super) fn piped_test_failure(command: &str, stdout: &str, stderr: &str) -> bool {
+    if !has_pipe(command) {
         return false;
     }
     stdout.lines().chain(stderr.lines()).any(|raw| {
@@ -187,13 +266,19 @@ pub(super) fn piped_test_failure(command: &str, stdout: &str, stderr: &str) -> b
             || line.starts_with("FAILED ")
             || line.starts_with("--- FAIL:")
             || line.starts_with("test result: FAILED")
+            || line.starts_with("error: could not compile ")
+            || line.starts_with("error[E") && line.contains("]:")
+            || line.split_once("error TS").is_some_and(|(_, tail)| {
+                tail.split_once(':')
+                    .is_some_and(|(n, _)| n.parse::<u32>().is_ok())
+            })
             || line.split_once(" failed").is_some_and(|(before, _)| {
                 before
                     .split_whitespace()
                     .next_back()
                     .is_some_and(|count| count.parse::<u64>().is_ok_and(|n| n > 0))
             })
-    })
+    }) && has_piped_check(command)
 }
 
 /// Whether `command` pipes one command into another (`||` is not a pipe).

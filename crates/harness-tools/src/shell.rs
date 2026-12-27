@@ -494,7 +494,7 @@ fn finished_output(
     let Some(condensed) = minimize::condense(command, stdout, stderr) else {
         let mut out = format_streams(code, stdout, stderr);
         if code == Some(0) && minimize::piped_test_failure(command, stdout, stderr) {
-            out.push_str("\n[Test output indicates failures. The pipeline may report only the last command’s status. Check the test runner’s exit code directly.]");
+            out.push_str("\n[Build or test output indicates failure. A pipeline may report only the last command’s status. Check the producer’s exit code directly.]");
         }
         return out;
     };
@@ -734,12 +734,39 @@ mod tests {
             ),
             ("go test ./... | tail", "", "--- FAIL: TestScope (0.1s)"),
             ("go test | tail", "FAIL\texample", ""),
+            ("cd repo && CI=1 pytest 2>&1 | tail -10", "2 failed", ""),
+            (
+                "cd repo && export CI=1 && go test ./... 2>&1 | head | tail",
+                "--- FAIL: TestFlags",
+                "",
+            ),
             (
                 "cd src && echo ready\npython -m pytest | tail",
                 "FAILED tests/test_cli.py",
                 "",
             ),
             ("cd src && npm test | tee log", "FAIL test/foo.ts", ""),
+            (
+                "env CI=1 go test -run 'a|b' | tail",
+                "--- FAIL: TestRoundTrip",
+                "",
+            ),
+            (
+                "cd src && timeout 60 python -m pytest -q | tee results",
+                "1 failed",
+                "",
+            ),
+            (
+                "echo start; cargo check 2>&1 | tail -4; echo done",
+                "error[E0425]: unknown",
+                "",
+            ),
+            (
+                "npx tsc --noEmit 2>&1 | head",
+                "src/lib.ts(1,4): error TS2345: incompatible",
+                "",
+            ),
+            ("npm run build | head", "error TS2322: incompatible", ""),
         ] {
             let result = finished_output(cmd, Some(0), out, err, None);
             assert!(result.starts_with(&format_streams(Some(0), out, err)));
@@ -753,8 +780,19 @@ mod tests {
             ),
             ("pytest || true", 0, "1 failed"),
             ("pytest | tail", 1, "1 failed"),
+            ("pytest && cat old.log 2>&1 | tail", 0, "1 failed"),
             ("echo FAILED | cat", 0, "FAILED"),
             ("cat output | grep FAIL", 0, "FAIL test/foo.ts"),
+            ("go test -run 'a|b'", 0, "FAIL test/foo.ts"),
+            ("printf 'cargo test | tail'", 0, "test result: FAILED"),
+            (
+                "echo 'pytest | tail'; cat log | tail",
+                0,
+                "FAILED example.py",
+            ),
+            ("cat <<'END'\npytest | tail\nEND", 0, "FAILED example.py"),
+            ("npx tsc | tail", 0, "Found 0 errors."),
+            ("go test ./... | tail", 0, "ok\tpkg\t0.1s"),
         ] {
             assert_eq!(
                 finished_output(cmd, Some(code), out, "", None),
