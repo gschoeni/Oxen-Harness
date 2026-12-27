@@ -5,6 +5,15 @@
 
 ---
 
+## Watch running evaluations locally — 2026-12-27
+
+The host meter already sees the model stream. Mirror visible replies and
+tool calls there so opening [Live](benchmarks/explorer/README.md#watch-a-running-trial)
+requires no extra inference or changes to the agent binary. Pair results by
+call ID on the next request. Keep live previews bounded and separate from
+portable reports. Only the loopback server can stream a selected pending
+task to the app. The verifier and completed recording remain authoritative.
+
 ## Distinguish execution evidence from a grade — 2026-12-27
 
 A successful filter can hide a failing producer. Preserve the shell status

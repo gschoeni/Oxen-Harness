@@ -168,7 +168,7 @@ function RunInfo({
 
 // Treat all messages as untrusted text. Even Markdown images must never
 // contact a remote host while the user is reviewing a private trace.
-const MessageText = memo(function MessageText({
+export const MessageText = memo(function MessageText({
   text,
   task = false,
 }: {

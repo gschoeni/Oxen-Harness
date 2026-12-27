@@ -26,6 +26,8 @@ network connection. The app has no credentials, telemetry or submission path.
 - **Tasks** shows the eligible tasks and their latest grades. Open a graded
   task for its attempts and traces. The 137-task community light set and
   195-task catalog link to original specifications at pinned GitHub revisions.
+- **[Live](http://127.0.0.1:5178/#live)** lets you [watch a running trial](#watch-a-running-trial)
+  from the local suite. Choose a task to follow its conversation.
 - **Traces** opens on the selected evaluation. Pick **All builds** to search
   across the original 66 Oxen trials and new suite or pilot runs. The timeline
   follows tool calls in order. Orange marks nonzero exits, errors or missing
@@ -69,6 +71,25 @@ and the Oxen adapter's DeepSeek V4.1 Flash / low metadata. A partial
 batch with matching settings adds trace summaries. Other reports,
 including older jobs without effort metadata, show aggregate counts in
 history. Repeated trial IDs never count twice.
+
+## Watch a running trial
+
+Start the development server or run `npm run build` and `npm run preview -- --port 5178`.
+Run [the suite](../README.md#run-the-benchmark) on the same machine. Open
+**Live** or choose **Watch live** in Results. Each running task has a
+conversation. Choose one in the sidebar or the task picker on mobile.
+Scroll up to pause following, then choose **Jump to latest** to catch up.
+Expand a tool to inspect its arguments and output. Output arrives with
+the next model request. After grading, open the trace for the recording,
+verifier and JSON. Watching is read-only and uses no extra model calls.
+
+Previews can include private code, commands and output. Keep the server on
+loopback. The suite writes a private temporary file under the jobs folder
+for each running trial and removes it when the worker exits normally.
+It includes up to 65,536 characters of the task and 8,192 per tool input or
+result, with an 8 MiB preview limit. Copied reports, static sites and jobs
+started with older runners have no live chat. For a custom jobs directory,
+use the same `OXEN_BENCH_JOBS` setting as for local recordings below.
 
 ## Read a local trial
 

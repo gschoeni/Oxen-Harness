@@ -15,6 +15,7 @@ import {
   History,
   Layers3,
   LayoutGrid,
+  Radio,
   ListChecks,
   Target,
   Trophy,
@@ -54,12 +55,14 @@ import {
 import './brand.css'
 import './style.css'
 
+const Live = lazy(() => import('./Live'))
 const TraceDialog = lazy(() => import('./TraceDialog'))
 
 const pages = [
   { key: 'overview', label: 'Overview', title: 'Benchmark overview', icon: LayoutGrid },
   { key: 'results', label: 'Results', title: 'Suite results', icon: ChartNoAxesColumn },
   { key: 'tasks', label: 'Tasks', title: 'Task library', icon: ListChecks },
+  { key: 'live', label: 'Live', title: 'Live conversations', icon: Radio },
   { key: 'traces', label: 'Traces', title: 'Trace explorer', icon: Activity },
   { key: 'leaderboard', label: 'Leaderboard', title: 'Leaderboard', icon: Trophy },
 ]
@@ -282,8 +285,13 @@ function App({ reports, error }: { reports: Report[]; error: boolean }) {
   const [chosen, choose] = useState<Build>()
   const [suite, setSuite] = useState<Suite>('all')
   const isResults = page.key === 'results'
+  const isLive = page.key === 'live'
+  const [, liveId, liveTask] = location.hash.split('/')
   const batches = reports.filter((r): r is HarborReport => r.kind === 'harbor' && !!r.batch)
-  const batch = batches.find((r) => r.id === chosen) ?? batches[0]
+  const watching = batches.find((r) => r.batch?.pending.length) ?? batches[0]
+  const batch = isLive
+    ? (batches.find((r) => r.id === liveId) ?? watching)
+    : (batches.find((r) => r.id === chosen) ?? batches[0])
   const pilot = chosen && buildLabels[chosen] ? chosen : undefined
   const isBatch = !!batch && (!pilot || isResults)
   const build = isBatch ? batch.id : (pilot ?? latestBuild)
@@ -299,7 +307,10 @@ function App({ reports, error }: { reports: Report[]; error: boolean }) {
         ),
       }
     : buildLabels
-  const progress = useMemo(() => suiteResults(batch, suite), [batch, suite])
+  const progress = useMemo(
+    () => suiteResults(batch, isLive ? 'all' : suite),
+    [batch, suite, isLive],
+  )
   const view = isBatch ? progress : undefined
   const date = reports.find((r) => r.id === build)?.at ?? snapshot.date + 'T00:00:00'
   const [publicBoard, setPublic] = useState(false)
@@ -357,6 +368,11 @@ function App({ reports, error }: { reports: Report[]; error: boolean }) {
               <a key={key} href={'#' + key} aria-current={page.key === key ? 'page' : undefined}>
                 <Icon />
                 {label}
+                {key === 'live' && !!watching?.batch?.pending.length && (
+                  <span className="live-count" aria-hidden="true">
+                    {watching.batch.pending.length}
+                  </span>
+                )}
               </a>
             ))}
           </nav>
@@ -369,20 +385,27 @@ function App({ reports, error }: { reports: Report[]; error: boolean }) {
               <BookOpen />
               <span>Methodology</span>
             </button>
-            <a
-              className="export"
-              aria-label={isResults ? 'Export results CSV' : 'Export leaderboard CSV'}
-              title={
-                isResults
-                  ? 'Download task results'
-                  : 'Download ' + (official ? 'public' : 'matched') + ' leaderboard CSV'
-              }
-              href={'data:text/csv;charset=utf-8,' + encodeURIComponent(csv)}
-              download={'oxen-bench-' + exportName + '.csv'}
-            >
-              <Download />
-              <span>Export</span>
-            </a>
+            {isLive ? (
+              <a className="export" href="#results">
+                <ChartNoAxesColumn />
+                <span>Results</span>
+              </a>
+            ) : (
+              <a
+                className="export"
+                aria-label={isResults ? 'Export results CSV' : 'Export leaderboard CSV'}
+                title={
+                  isResults
+                    ? 'Download task results'
+                    : 'Download ' + (official ? 'public' : 'matched') + ' leaderboard CSV'
+                }
+                href={'data:text/csv;charset=utf-8,' + encodeURIComponent(csv)}
+                download={'oxen-bench-' + exportName + '.csv'}
+              >
+                <Download />
+                <span>Export</span>
+              </a>
+            )}
           </div>
         </div>
       </header>
@@ -392,171 +415,187 @@ function App({ reports, error }: { reports: Report[]; error: boolean }) {
             Oxen Bench couldn’t refresh reports. Showing the last available results.
           </p>
         )}
-        <div className="hero">
-          <Terrain />
-          <div className="title">
-            <h1>{page.title}</h1>
-            <span className="pilot">
-              <i />
-              {official
-                ? 'Public board'
-                : isResults || isBatch
-                  ? 'Local evaluation'
-                  : page.key === 'traces'
-                    ? 'All runs'
-                    : 'Six-task pilot'}
-            </span>
-          </div>
-          <div className="context">
-            {isResults && batches.length > 1 && batch && (
-              <Pick
-                label="Evaluation batch"
-                value={batch.id}
-                onChange={setBuild}
-                options={batchLabels}
-              />
-            )}
-            {!official && !isResults && page.key !== 'traces' && (
-              <Pick
-                icon={<GitBranch size={16} />}
-                label="Oxen run"
-                value={build}
-                onChange={setBuild}
-                options={options}
-              />
-            )}
-            {!official && (
-              <Pick
-                icon={<Layers3 size={16} />}
-                label="Benchmark suite"
-                value={suite}
-                onChange={setSuite}
-                options={suites}
-              />
-            )}
-            {!official && (
-              <button
-                className="pick"
-                aria-label="Run history"
-                onClick={() => show({ kind: 'Run history' })}
-              >
-                <History size={16} /> Run history
-              </button>
-            )}
-            <span>
-              <Cpu />
-              DeepSeek V4.1 Flash <b>·</b> Low effort
-            </span>
-            <span>
-              <CalendarDays />
-              {isBatch && !official
-                ? 'Updated ' + runDate(batch.at)
-                : new Date(official ? snapshot.date + 'T00:00:00' : date).toLocaleDateString(
-                    'en-US',
-                    {
-                      month: 'short',
-                      day: 'numeric',
-                      year: 'numeric',
-                    },
-                  )}
-            </span>
-          </div>
-        </div>
-        {isResults ? (
-          <Results
-            report={batch}
-            view={progress}
-            inspect={(items) =>
-              items.length === 1 ? inspectRun(items[0]) : show({ kind: 'Selected trials', items })
-            }
-          />
-        ) : page.key === 'overview' ? (
-          <>
-            {view ? (
-              <>
-                <SuiteMetrics view={view} />
-                <a className="coverage-link" href="#results">
-                  <span>
-                    {view.graded} of {view.eligible.length} tasks · {view.count} of {view.planned}{' '}
-                    trials graded
-                  </span>
-                  <span>
-                    View results <ArrowUpRight size={15} />
-                  </span>
-                </a>
-              </>
-            ) : (
-              <Metrics
-                build={build}
-                compare={() => show({ kind: 'Compare runs' })}
-                data={data}
-                suite={suite}
-                inspect={inspectRun}
-              />
-            )}
-            {view && !view.graded ? (
-              <section className="card pad">
-                <h2>Waiting for the first grade.</h2>
-                <p>Charts will appear as soon as a task is graded.</p>
-              </section>
-            ) : (
-              <div className="dashboard">
-                <Pareto
-                  rows={view?.plot ?? pilotRows}
-                  inspect={(id) => show({ kind: 'Harness results', id, frontier: true })}
-                  coverage={view?.chartTasks.length}
-                />
-                <Leaders
-                  rows={matched}
-                  inspect={inspect}
-                  all={() => (location.hash = 'leaderboard')}
-                />
-                <Breakdown
-                  key={view ? 'suite' : 'pilot'}
-                  view={view}
-                  build={build}
-                  suite={suite}
-                  openTask={(id, peer) => show({ kind: 'Task details', id, peer })}
-                />
-                <Distribution
-                  data={data}
-                  drill={(items) => show({ kind: 'Selected trials', items })}
-                />
-              </div>
-            )}
-          </>
-        ) : page.key === 'leaderboard' ? (
-          <Board
-            graded={view?.graded}
-            source={results}
-            inspect={inspect}
-            official={official}
-            setOfficial={setPublic}
-          />
-        ) : page.key === 'tasks' ? (
-          <Tasks
-            view={view}
-            build={build}
-            key={suite + (view ? 'suite' : 'pilot')}
-            suite={suite}
-            inspectTask={inspectTask}
-          />
+        {isLive ? (
+          <Suspense fallback={<p className="empty">Opening live activity…</p>}>
+            <Live
+              key={batch?.id}
+              view={progress}
+              report={batch?.id}
+              selected={liveTask}
+              inspect={inspectRun}
+            />
+          </Suspense>
         ) : (
-          <Traces
-            selection={batches.length ? { build, options, setBuild } : undefined}
-            key={suite}
-            suite={suite}
-            inspectRun={inspectRun}
-          />
+          <>
+            <div className="hero">
+              <Terrain />
+              <div className="title">
+                <h1>{page.title}</h1>
+                <span className="pilot">
+                  <i />
+                  {official
+                    ? 'Public board'
+                    : isResults || isBatch
+                      ? 'Local evaluation'
+                      : page.key === 'traces'
+                        ? 'All runs'
+                        : 'Six-task pilot'}
+                </span>
+              </div>
+              <div className="context">
+                {isResults && batches.length > 1 && batch && (
+                  <Pick
+                    label="Evaluation batch"
+                    value={batch.id}
+                    onChange={setBuild}
+                    options={batchLabels}
+                  />
+                )}
+                {!official && !isResults && page.key !== 'traces' && (
+                  <Pick
+                    icon={<GitBranch size={16} />}
+                    label="Oxen run"
+                    value={build}
+                    onChange={setBuild}
+                    options={options}
+                  />
+                )}
+                {!official && (
+                  <Pick
+                    icon={<Layers3 size={16} />}
+                    label="Benchmark suite"
+                    value={suite}
+                    onChange={setSuite}
+                    options={suites}
+                  />
+                )}
+                {!official && (
+                  <button
+                    className="pick"
+                    aria-label="Run history"
+                    onClick={() => show({ kind: 'Run history' })}
+                  >
+                    <History size={16} /> Run history
+                  </button>
+                )}
+                <span>
+                  <Cpu />
+                  DeepSeek V4.1 Flash <b>·</b> Low effort
+                </span>
+                <span>
+                  <CalendarDays />
+                  {isBatch && !official
+                    ? 'Updated ' + runDate(batch.at)
+                    : new Date(official ? snapshot.date + 'T00:00:00' : date).toLocaleDateString(
+                        'en-US',
+                        {
+                          month: 'short',
+                          day: 'numeric',
+                          year: 'numeric',
+                        },
+                      )}
+                </span>
+              </div>
+            </div>
+            {isResults ? (
+              <Results
+                report={batch}
+                view={progress}
+                inspect={(items) =>
+                  items.length === 1
+                    ? inspectRun(items[0])
+                    : show({ kind: 'Selected trials', items })
+                }
+              />
+            ) : page.key === 'overview' ? (
+              <>
+                {view ? (
+                  <>
+                    <SuiteMetrics view={view} />
+                    <a className="coverage-link" href="#results">
+                      <span>
+                        {view.graded} of {view.eligible.length} tasks · {view.count} of{' '}
+                        {view.planned} trials graded
+                      </span>
+                      <span>
+                        View results <ArrowUpRight size={15} />
+                      </span>
+                    </a>
+                  </>
+                ) : (
+                  <Metrics
+                    build={build}
+                    compare={() => show({ kind: 'Compare runs' })}
+                    data={data}
+                    suite={suite}
+                    inspect={inspectRun}
+                  />
+                )}
+                {view && !view.graded ? (
+                  <section className="card pad">
+                    <h2>Waiting for the first grade.</h2>
+                    <p>Charts will appear as soon as a task is graded.</p>
+                  </section>
+                ) : (
+                  <div className="dashboard">
+                    <Pareto
+                      rows={view?.plot ?? pilotRows}
+                      inspect={(id) => show({ kind: 'Harness results', id, frontier: true })}
+                      coverage={view?.chartTasks.length}
+                    />
+                    <Leaders
+                      rows={matched}
+                      inspect={inspect}
+                      all={() => (location.hash = 'leaderboard')}
+                    />
+                    <Breakdown
+                      key={view ? 'suite' : 'pilot'}
+                      view={view}
+                      build={build}
+                      suite={suite}
+                      openTask={(id, peer) => show({ kind: 'Task details', id, peer })}
+                    />
+                    <Distribution
+                      data={data}
+                      drill={(items) => show({ kind: 'Selected trials', items })}
+                    />
+                  </div>
+                )}
+              </>
+            ) : page.key === 'leaderboard' ? (
+              <Board
+                graded={view?.graded}
+                source={results}
+                inspect={inspect}
+                official={official}
+                setOfficial={setPublic}
+              />
+            ) : page.key === 'tasks' ? (
+              <Tasks
+                view={view}
+                build={build}
+                key={suite + (view ? 'suite' : 'pilot')}
+                suite={suite}
+                inspectTask={inspectTask}
+              />
+            ) : (
+              <Traces
+                selection={batches.length ? { build, options, setBuild } : undefined}
+                key={suite}
+                suite={suite}
+                inspectRun={inspectRun}
+              />
+            )}
+            <footer>
+              <span>
+                {official ? 'Public leaderboard snapshot' : 'Oxen Bench · Unofficial results'}
+              </span>
+              <button onClick={() => show({ kind: 'Methodology' })}>
+                Data & methodology <ArrowUpRight size={14} />
+              </button>
+            </footer>{' '}
+          </>
         )}
-        <footer>
-          <span>
-            {official ? 'Public leaderboard snapshot' : 'Oxen Bench · Unofficial results'}
-          </span>
-          <button onClick={() => show({ kind: 'Methodology' })}>
-            Data & methodology <ArrowUpRight size={14} />
-          </button>
-        </footer>
       </main>
       {sheet?.kind === 'Trial trace' ? (
         <Suspense fallback={<Dialog title="Loading trace…" close={closeTrace} />}>

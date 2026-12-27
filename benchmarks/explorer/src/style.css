@@ -1966,3 +1966,39 @@ a.suite-item:hover {
     font-size: 11px;
   }
 }
+
+.live-count {
+  background: var(--color-surface-success-light);
+  color: var(--color-text-success);
+  border-radius: 99px;
+  padding: 1px 7px;
+  font-size: 12px;
+  font-weight: 600;
+}
+@media (max-width: 1100px) {
+  nav {
+    gap: 16px;
+  }
+  .topbar {
+    gap: 20px;
+  }
+  .actions {
+    gap: 12px;
+  }
+}
+@media (max-width: 790px) {
+  .topbar {
+    gap: 0;
+  }
+  nav {
+    gap: 0;
+  }
+}
+@media (max-width: 590px) {
+  nav a {
+    font-size: clamp(10px, 2.85vw, 12.5px);
+  }
+  .live-count {
+    display: none;
+  }
+}

@@ -1,7 +1,16 @@
 import { strict as assert } from 'node:assert'
 import { execFileSync } from 'node:child_process'
 import test from 'node:test'
-import { mkdtemp, mkdir, writeFile, readFile, readdir, rm } from 'node:fs/promises'
+import {
+  appendFile,
+  symlink,
+  mkdtemp,
+  mkdir,
+  writeFile,
+  readFile,
+  readdir,
+  rm,
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { chromium } from 'playwright'
@@ -412,6 +421,52 @@ test('explore the built app without a network connection', async (t) => {
   assert.equal(await run.inputValue(), newer.id)
   await navigate('Overview')
   await page.getByText('Waiting for the first grade.').waitFor()
+  const liveUrl = url + '__oxen/live/' + newer.id + '/abs-stepped-slices'
+  const liveHeaders = { ...headers, 'X-Oxen-Bench': 'live' }
+  const file = join(jobs, '.' + newer.id + '.abs-stepped-slices.live')
+  assert.equal((await fetch(liveUrl)).status, 403)
+  assert.equal((await fetch(liveUrl + '/more', { headers: liveHeaders })).status, 404)
+  assert.equal((await fetch(liveUrl, { headers: liveHeaders })).status, 204)
+  await symlink(join(process.env.OXEN_BENCH_DIR, newer.id + '.json'), file)
+  assert.equal((await fetch(liveUrl, { headers: liveHeaders })).status, 403)
+  await rm(file)
+  const lines = (...events) => events.map((e) => JSON.stringify(e) + '\n').join('')
+  await writeFile(
+    file,
+    lines(
+      { type: 'task', attempt: 1, started: Date.now(), text: 'Private synthetic brief' },
+      { type: 'turn' },
+      { type: 'text', text: 'I am reading' },
+    ),
+  )
+  await navigate('Live')
+  await page.getByText('Private synthetic brief').waitFor()
+  await page.getByText('I am reading', { exact: true }).waitFor()
+  await appendFile(
+    file,
+    lines(
+      { type: 'text', text: ' the recipe.' },
+      { type: 'call', id: 'cook', name: 'read_file', args: '{"path":"recipe.txt"}' },
+      { type: 'end', status: 200 },
+    ),
+  )
+  await page.getByText('I am reading the recipe.').waitFor()
+  await page.locator('.live-chat summary').filter({ hasText: 'recipe.txt' }).click()
+  await appendFile(
+    file,
+    lines(
+      { type: 'result', id: 'cook', text: 'Private ingredient' },
+      { type: 'turn' },
+      { type: 'text', text: 'Almost done.' },
+    ),
+  )
+  await page.getByText('Private ingredient').waitFor()
+  await page.getByText('Almost done.').waitFor()
+  assert.equal(
+    (await (await fetch(url + 'oxen-runs.json')).text()).includes('Private ingredient'),
+    false,
+  )
+  await rm(file)
   await navigate('Traces')
   await page.locator('.badge').filter({ hasText: /^0$/ }).waitFor()
   const key2 = 'abs-stepped-slices__fresh'

@@ -222,7 +222,13 @@ export function Results({
                   )}
                 </>
               )
-              return t.trials.length ? (
+              return t.status === 'In progress' ? (
+                <a className="suite-item" key={t.task} href={'#live/' + report.id + '/' + t.task}>
+                  {body}
+                  <span className="link">Watch live</span>
+                  <ChevronRight size={15} />
+                </a>
+              ) : t.trials.length ? (
                 <button className="suite-item" key={t.task} onClick={() => inspect(t.trials)}>
                   {body}
                   <ChevronRight size={15} />

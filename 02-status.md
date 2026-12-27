@@ -33,8 +33,10 @@ remains unmeasured.
 The [Oxen Bench runbook](benchmarks/README.md) covers the local CLI,
 pinned inputs, metered runner and static results build. A three-attempt
 evaluation covers 77 Terminal-Bench and 108 DeepSWE tasks
-(555 planned trials). All five [dashboard pages](benchmarks/explorer/README.md)
-follow the latest batch as grades arrive. Matched rankings compare the
+(555 planned trials). The [dashboard](benchmarks/explorer/README.md)
+follows the latest batch as grades arrive. The local **Live** page streams
+assistant messages and tool activity for a selected running task.
+Matched rankings compare the
 same tasks against 25 public peers. The pilot and public board remain
 available separately. Ten exclusions remain visible in Results. These
 local rankings are provisional.

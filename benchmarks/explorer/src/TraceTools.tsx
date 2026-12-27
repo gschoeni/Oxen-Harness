@@ -50,7 +50,7 @@ export function CopyButton({ value, label }: { value: string; label: string }) {
     </button>
   )
 }
-function Payload({ label, value }: { label: string; value: string }) {
+export function Payload({ label, value }: { label: string; value: string }) {
   return (
     <section className="payload">
       <div>

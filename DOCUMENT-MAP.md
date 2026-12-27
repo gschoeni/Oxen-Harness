@@ -108,6 +108,7 @@ oxen-harness/
 - `benchmarks/README.md` — end-to-end local harness, suite, results and static site runbook.
 - `benchmarks/harbor/{suite.py,test_suite.py}` — pinned downloads, scoped scheduling, resumption and live reports.
 - `benchmarks/harbor/{meter.py,test_meter.py}` — host-only Oxen.ai forwarding and a persistent shared budget.
+- `benchmarks/harbor/{live.py,test_live.py}` — per-trial previews of public replies and tool activity in private jobs storage.
 - `benchmarks/harbor/{relay.py,test_relay.py}` — model stream over Docker stdio for offline task environments.
 - `benchmarks/harbor/failure-review.md` — first full run, per-trial evidence, independent checks and limits.
 - `benchmarks/harbor/README.md` — local runner, meter requirements and release staging.
@@ -128,6 +129,7 @@ oxen-harness/
 - `benchmarks/explorer/src/{Charts.tsx,Explore.tsx}` — interactive comparisons, tasks, leaderboard and trace inspection.
 - `benchmarks/explorer/vite.config.mjs` — portable report builds and loopback access to eval summaries and known recordings.
 - `benchmarks/explorer/src/Results.tsx` — suite coverage, per-task grades, export and matched comparison.
+- `benchmarks/explorer/src/{Live.tsx,live.css,liveStream.ts,liveStream.test.ts}` — running task picker, streaming conversation and tool details.
 - `benchmarks/explorer/src/Reports.tsx` — automatic updates and run history.
 - `benchmarks/explorer/src/toolNames.json` — shared list of tool names allowed in portable summaries and their display labels.
 - `benchmarks/explorer/src/{trace.ts,trace.test.ts}` — match ATIF recordings and group messages with tool results.

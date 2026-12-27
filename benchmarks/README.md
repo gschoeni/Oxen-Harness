@@ -30,6 +30,8 @@ reviewed `benchmarks/harbor/runs/harbor-*.json` into the same directory.
 The server checks for changes every 15 seconds while the page is visible
 and no dialog is open.
 
+- **[Live](http://127.0.0.1:5178/#live)** streams the [local suite's conversations](explorer/README.md#watch-a-running-trial).
+  Pick a running task to follow its replies and expand tool calls.
 - **Task results** shows the grade and attempt count. Filter by status or
   suite. Open a graded task to inspect the conversation, tool calls, verifier
   and JSON. Full messages require the local recording. **Export** downloads

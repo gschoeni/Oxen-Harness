@@ -1,5 +1,8 @@
 import { createHash } from 'node:crypto'
-import { readFile, readdir, realpath } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { pipeline } from 'node:stream/promises'
+import { setTimeout as delay } from 'node:timers/promises'
+import { open, readFile, readdir, realpath } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -124,6 +127,60 @@ async function recording(roots, key) {
   return found ? readFile(found) : 204
 }
 
+// Read an open attempt by inode. A new attempt of the same task cannot
+// silently replace the conversation a user is reading.
+async function* follow(file, res) {
+  try {
+    while (!res.destroyed) {
+      const { bytesRead, buffer } = await file.read({ length: 65536, buffer: Buffer.alloc(65536) })
+      if (bytesRead) yield buffer.subarray(0, bytesRead)
+      else if (!(await file.stat()).nlink) break
+      else await delay(160)
+    }
+  } finally {
+    await file.close()
+  }
+}
+
+async function streamLive(req, res, jobs, portable, catalog) {
+  const finish = (code) => {
+    res.writeHead(code, { 'Cache-Control': 'no-store' })
+    res.end()
+  }
+  if (!localRequest(req, 'live')) return finish(403)
+  const match = /^\/(harbor-[a-f0-9]{20})\/([\w.-]+)$/.exec(req.url)
+  if (!match || !catalog.has(match[2])) return finish(404)
+  const [, id, task] = match
+  const report = (await portable()).find((r) => r.id === id)
+  if (!report?.batch?.pending.includes(task)) return finish(204)
+  for (const root of jobs) {
+    let file
+    try {
+      file = await open(
+        join(root, '.' + id + '.' + task + '.live'),
+        constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+      )
+    } catch (error) {
+      if (error.code === 'ENOENT') continue
+      if (error.code === 'ELOOP') return finish(403)
+      throw error
+    }
+    if (!(await file.stat()).isFile()) {
+      await file.close()
+      return finish(403)
+    }
+    res.writeHead(200, {
+      'Content-Type': 'application/x-ndjson',
+      'Cache-Control': 'private, no-store, no-transform',
+      'X-Content-Type-Options': 'nosniff',
+    })
+    res.flushHeaders()
+    await pipeline(follow(file, res), res)
+    return
+  }
+  finish(204)
+}
+
 export default defineConfig(async ({ mode }) => {
   const snapshot = JSON.parse(
     await readFile(new URL('./src/snapshot.json', import.meta.url), 'utf8'),
@@ -157,6 +214,17 @@ export default defineConfig(async ({ mode }) => {
         console.error('Cannot read Oxen Bench reports', error.code ?? error.name)
         res.writeHead(500).end()
       }
+    })
+    middlewares.use('/__oxen/live', (req, res) => {
+      streamLive(req, res, jobs, portable, catalog).catch((error) => {
+        if (res.destroyed) return
+        console.error('Cannot stream local trial', error.code ?? error.name)
+        if (res.headersSent) res.destroy()
+        else {
+          res.writeHead(500)
+          res.end()
+        }
+      })
     })
     middlewares.use('/__oxen/trace', async (req, res) => {
       const reply = (status, data = '') => {
