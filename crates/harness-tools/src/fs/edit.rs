@@ -68,6 +68,10 @@ pub struct Replacement {
 
 impl Replacement {
     /// Whether this hunk is addressed by line number rather than text.
+    fn unchanged_text(&self) -> bool {
+        !self.by_line() && !self.old_string.is_empty() && self.old_string == self.new_string
+    }
+
     fn by_line(&self) -> bool {
         self.line_start.is_some() || self.insert_after_line.is_some()
     }
@@ -618,6 +622,12 @@ fn stitch(
 fn apply_edits(original: &str, edits: &[Replacement]) -> Result<EditOutcome, ToolError> {
     let many = edits.len() > 1;
     let mut spans: Vec<Span<'_>> = Vec::new();
+    let unchanged = edits.iter().filter(|e| e.unchanged_text()).count();
+    if unchanged == edits.len() {
+        return Err(ToolError::InvalidArguments(
+            "old_string and new_string are identical; the edit would do nothing".into(),
+        ));
+    }
     let mut replaced_lines = 0usize;
     let mut inserted_lines = 0usize;
 
@@ -640,11 +650,6 @@ fn apply_edits(original: &str, edits: &[Replacement]) -> Result<EditOutcome, Too
             inserted_lines += hunk.new_lines;
             line_hunks.push((hunk, i));
             continue;
-        }
-        if edit.old_string == edit.new_string {
-            return Err(label(
-                "`old_string` and `new_string` are identical; the edit would do nothing".into(),
-            ));
         }
         if edit.old_string.is_empty() {
             return Err(label("`old_string` is empty; nothing to match".into()));
@@ -699,8 +704,10 @@ fn apply_edits(original: &str, edits: &[Replacement]) -> Result<EditOutcome, Too
                 first: first_line,
                 last: last_line,
             });
-            replaced_lines += edit.old_string.lines().count();
-            inserted_lines += edit.new_string.lines().count();
+            if !edit.unchanged_text() {
+                replaced_lines += edit.old_string.lines().count();
+                inserted_lines += edit.new_string.lines().count();
+            }
         }
     }
 
@@ -741,8 +748,15 @@ fn apply_edits(original: &str, edits: &[Replacement]) -> Result<EditOutcome, Too
 
     // One guard lookup per contiguous region, even for a dense replace_all.
     let touched_lines = state::coalesce(spans.iter().filter_map(Span::touched).collect());
+    // Literal context still has to match, be disjoint and have been read.
+    // Only the actual changes belong in the preview and line remapping.
+    if unchanged > 0 {
+        spans.retain(|span| !edits[span.idx].unchanged_text());
+    }
     let (text, applied) = stitch(original, &offsets, &spans, &mut preview);
-    let summary = if many {
+    let summary = if unchanged > 0 {
+        format!("{} changed, {unchanged} unchanged", edits.len() - unchanged)
+    } else if many {
         format!(
             "{} edits, {replaced_lines} lines replaced by {inserted_lines}",
             edits.len()
@@ -1434,6 +1448,47 @@ mod tests {
             "let a = 10;\nlet b = 2;\nlet c = 30;\n"
         );
         assert!(out.contains("2 edits"), "got: {out}");
+    }
+
+    #[tokio::test]
+    async fn unchanged_batch_anchors_are_validated_but_never_counted_as_changes() {
+        let (_dir, ws) = workspace();
+        let before = "port=3\nmode=test\nmode=test\n";
+        write(&ws, "config", before).await;
+        let (read, _, edit, _) = gated_tools(&ws);
+        let change = serde_json::json!({"old_string":"port=3", "new_string":"port=4"});
+        let batch = |anchor: &str, all: bool| {
+            serde_json::json!({
+                "path":"config", "edits":[change,{"old_string":anchor,"new_string":anchor,"replace_all":all}]
+            })
+        };
+        read.invoke(serde_json::json!({"path":"config","limit":1}))
+            .await
+            .unwrap();
+        let err = edit.invoke(batch("mode=test", true)).await.unwrap_err();
+        assert!(err.to_string().contains("elided"), "{err}");
+        read.invoke(serde_json::json!({"path":"config"}))
+            .await
+            .unwrap();
+        for invalid in ["missing", "mode=test", "port", ""] {
+            edit.invoke(batch(invalid, false)).await.unwrap_err();
+            assert_eq!(read_raw(&ws, "config").await, before);
+        }
+        edit.invoke(serde_json::json!({"path":"config","edits":[
+            {"old_string":"port","new_string":"port"},
+            {"old_string":"3","new_string":"3"}
+        ]}))
+        .await
+        .unwrap_err();
+        let out = edit.invoke(batch("mode=test", true)).await.unwrap();
+        assert!(
+            out.contains("1 unchanged") && !out.contains("mode=test"),
+            "{out}"
+        );
+        assert_eq!(
+            read_raw(&ws, "config").await,
+            "port=4\nmode=test\nmode=test\n"
+        );
     }
 
     #[tokio::test]
