@@ -3427,30 +3427,49 @@ mod tests {
 
     #[test]
     fn v15_usage_survives_upgrade_and_reopening_a_lineup_history() {
-        let mut conn = Connection::open_in_memory().unwrap();
-        migrations().to_version(&mut conn, 15).unwrap();
-        conn.execute_batch(
-            "INSERT INTO usage_events (model, source, prompt_tokens, completion_tokens, created_at)
-                            VALUES ('model', 'cli', 7, 3, 1);",
-        )
-        .unwrap();
-        let store = HistoryStore::from_connection(conn).unwrap();
-        let conn = store.conn.into_inner().unwrap();
-        conn.execute_batch("UPDATE usage_events SET stage='plan', cost_nanos=123 WHERE id=1;")
-            .unwrap();
-        let store = HistoryStore::from_connection(conn).unwrap();
-        store.record_model_usage("model", "cli", 2, 1).unwrap();
-        let conn = store.lock().unwrap();
-        let rows: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM usage_events WHERE
-             (prompt_tokens=7 AND stage='plan' AND cost_nanos=123) OR
-             (prompt_tokens=2 AND stage='' AND cost_nanos IS NULL)",
-                [],
-                |r| r.get(0),
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.sqlite");
+        {
+            let mut conn = Connection::open(&path).unwrap();
+            migrations().to_version(&mut conn, 15).unwrap();
+            conn.execute_batch(
+                "INSERT INTO usage_events (model, source, prompt_tokens, completion_tokens, created_at)
+                 VALUES ('model', 'cli', 7, 3, 1);",
             )
             .unwrap();
-        assert_eq!(rows, 2);
+        }
+        {
+            let store = HistoryStore::open(&path).unwrap();
+            store.lock().unwrap().execute_batch(
+                "INSERT INTO usage_events (model, source, prompt_tokens, completion_tokens, created_at, stage, cost_nanos)
+                 VALUES ('model', 'cli', 5, 4, 2, 'plan', 123);",
+            ).unwrap();
+        }
+        let store = HistoryStore::open(&path).unwrap();
+        store.record_model_usage("model", "cli", 2, 1).unwrap();
+        let conn = store.lock().unwrap();
+        let mut query = conn
+            .prepare("SELECT prompt_tokens, stage, cost_nanos FROM usage_events ORDER BY id")
+            .unwrap();
+        let rows = query
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<i64>>(2)?,
+                ))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(
+            rows,
+            [
+                (7, String::new(), None),
+                (5, "plan".into(), Some(123)),
+                (2, String::new(), None)
+            ]
+        );
     }
 
     #[test]
