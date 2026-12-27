@@ -104,7 +104,7 @@ impl Verification {
                 Some(false) => *self = Self::Failed,
                 Some(true) => *self = Self::Checked,
                 // An arbitrary probe may be a valid check, including a negative
-                // one. It cannot by itself clear a known failed test run.
+                // one. It cannot by itself clear a known failed check.
                 None if *self == Self::Unchecked && result.starts_with("exit_code: ") => {
                     *self = Self::Checked;
                 }
@@ -1037,7 +1037,7 @@ impl Agent {
         if !waiting_on_background && !turn.budget_warned && turn.time_notice < 2 {
             let reason = match turn.verification {
                 Verification::Unchecked => "No shell check ran after the last edit.",
-                Verification::Failed => "The latest recognized test run showed a failure.",
+                Verification::Failed => "A build or test reported a failure.",
                 _ => return false,
             };
             turn.verification = Verification::Reminded;
@@ -1305,6 +1305,13 @@ mod tests {
         assert_eq!(state, Failed);
         state.observe("write_file", "{}", "wrote 3 bytes to src/api.ts");
         assert_eq!(state, Unchecked);
+        state.observe(
+            "run_shell",
+            r#"{"command":"npx tsc --noEmit 2>&1 | tail"}"#,
+            "exit_code: 0\napi.ts(1,1): error TS2322: incompatible types",
+        );
+        assert_eq!(state, Failed);
+        state.observe("write_file", "{}", "wrote 4 bytes to src/api.ts");
         state.observe(
             "run_shell",
             r#"{"command":"python smoke.py"}"#,
