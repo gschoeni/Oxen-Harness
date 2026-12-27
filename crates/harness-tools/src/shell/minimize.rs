@@ -105,6 +105,13 @@ fn invocation(command: &str) -> Option<(&str, Vec<&str>)> {
                 program = basename(rest[1]);
                 rest.drain(..2);
             }
+            ("timeout", Some(duration))
+                if rest.len() > 1
+                    && duration.as_bytes().first().is_some_and(u8::is_ascii_digit) =>
+            {
+                program = basename(rest[1]);
+                rest.drain(..2);
+            }
             ("python" | "python3", Some("-m")) if rest.len() > 1 => {
                 program = rest[1];
                 rest.drain(..2);
@@ -190,23 +197,11 @@ fn has_piped_check(command: &str) -> bool {
     loop {
         let node = cursor.node();
         if node.kind() == "pipeline"
-            && node.named_child(0).is_some_and(|producer| {
-                // Bash can attach a redirection to an entire list, as in
-                // `cd src && pytest 2>&1 | tail`. Only the last command feeds the pipe.
-                let mut cmd = producer;
-                loop {
-                    let child = match cmd.kind() {
-                        "redirected_statement" => cmd.child_by_field_name("body"),
-                        "list" => cmd.named_child(cmd.named_child_count().saturating_sub(1)),
-                        "command" => {
-                            return command.get(cmd.byte_range()).is_some_and(check_producer)
-                        }
-                        _ => return false,
-                    };
-                    let Some(next) = child else { return false };
-                    cmd = next;
-                }
-            })
+            && node
+                .named_child(0)
+                .and_then(pipeline_source)
+                .and_then(|source| command.get(source.byte_range()))
+                .is_some_and(check_producer)
         {
             return true;
         }
@@ -220,21 +215,28 @@ fn has_piped_check(command: &str) -> bool {
     }
 }
 
+// Bash may attach a redirect to an entire list (`cd src && pytest 2>&1 | tail`).
+// Only the last command in that list feeds the pipe.
+fn pipeline_source(mut node: tree_sitter::Node<'_>) -> Option<tree_sitter::Node<'_>> {
+    loop {
+        node = match node.kind() {
+            "redirected_statement" => node.child_by_field_name("body")?,
+            "list" => node.named_child(node.named_child_count().checked_sub(1)?)?,
+            "command" => return Some(node),
+            _ => return None,
+        };
+    }
+}
+
 fn check_producer(command: &str) -> bool {
-    let Some((mut program, mut args)) = invocation(command) else {
+    let Some((program, args)) = invocation(command) else {
         return false;
     };
-    if program == "timeout" && args.len() >= 2 {
-        program = basename(args[1]);
-        args.drain(..2);
-        if matches!(program, "python" | "python3") && args.starts_with(&["-m", "pytest"]) {
-            return true;
-        }
-    }
     matches!(
         (program, args.as_slice()),
         ("go" | "deno", ["test", ..])
             | ("go", ["build", ..])
+            | ("cargo", ["build" | "b" | "check" | "c" | "clippy", ..])
             | ("tsc", _)
             | (
                 "npm" | "pnpm" | "yarn" | "bun",
@@ -242,14 +244,7 @@ fn check_producer(command: &str) -> bool {
             )
     ) || matches!(
         family(program, &args),
-        Some(
-            Family::CargoTest
-                | Family::Nextest
-                | Family::Pytest
-                | Family::JsTest
-                | Family::Make
-                | Family::CargoBuild
-        )
+        Some(Family::CargoTest | Family::Nextest | Family::Pytest | Family::JsTest | Family::Make)
     )
 }
 
@@ -267,7 +262,10 @@ pub(super) fn piped_test_failure(command: &str, stdout: &str, stderr: &str) -> b
             || line.starts_with("--- FAIL:")
             || line.starts_with("test result: FAILED")
             || line.starts_with("error: could not compile ")
-            || line.starts_with("error[E") && line.contains("]:")
+            || line.strip_prefix("error[E").is_some_and(|tail| {
+                tail.split_once("]:")
+                    .is_some_and(|(n, _)| n.parse::<u32>().is_ok())
+            })
             || line.split_once("error TS").is_some_and(|(_, tail)| {
                 tail.split_once(':')
                     .is_some_and(|(n, _)| n.parse::<u32>().is_ok())

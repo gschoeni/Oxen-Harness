@@ -1905,6 +1905,7 @@ dependencies = [
  "thiserror 2.0.18",
  "tokio",
  "tree-sitter",
+ "tree-sitter-bash",
  "tree-sitter-go",
  "tree-sitter-javascript",
  "tree-sitter-python",

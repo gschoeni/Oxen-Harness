@@ -23,12 +23,12 @@ TRACE = "/tmp/oxen-trajectory.json"
 GIT_DEFAULTS = """
 if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     if ! git config --get user.name >/dev/null; then
-        export GIT_AUTHOR_NAME="${GIT_AUTHOR_NAME-Oxen Harness}"
-        export GIT_COMMITTER_NAME="${GIT_COMMITTER_NAME-Oxen Harness}"
+        git config --get author.name >/dev/null || export GIT_AUTHOR_NAME="${GIT_AUTHOR_NAME-Oxen Harness}"
+        git config --get committer.name >/dev/null || export GIT_COMMITTER_NAME="${GIT_COMMITTER_NAME-Oxen Harness}"
     fi
     if ! git config --get user.email >/dev/null; then
-        export GIT_AUTHOR_EMAIL="${GIT_AUTHOR_EMAIL-agent@oxen.invalid}"
-        export GIT_COMMITTER_EMAIL="${GIT_COMMITTER_EMAIL-agent@oxen.invalid}"
+        git config --get author.email >/dev/null || export GIT_AUTHOR_EMAIL="${GIT_AUTHOR_EMAIL-agent@oxen.invalid}"
+        git config --get committer.email >/dev/null || export GIT_COMMITTER_EMAIL="${GIT_COMMITTER_EMAIL-agent@oxen.invalid}"
     fi
 fi
 """

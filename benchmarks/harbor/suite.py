@@ -357,6 +357,7 @@ def check_batch(jobs, batch, binary, attempts):
         "tasks": sorted(eligible()),
     }
     path = jobs / (batch + ".config.json")
+    has_ledger = (jobs / (batch + ".jsonl")).is_file()
     if path.exists():
         recorded = json.loads(path.read_text())
         # Existing batches predate process-local Git defaults. Keep them unchanged.
@@ -366,10 +367,8 @@ def check_batch(jobs, batch, binary, attempts):
                 "A different build or task plan is recorded for this batch. Use the original configuration to resume."
             )
     else:
-        use_identity = True
-    if not (jobs / (batch + ".jsonl")).is_file() and any(
-        d.is_dir() for d in jobs.glob(batch + "a[123]_*")
-    ):
+        use_identity = not has_ledger
+    if not has_ledger and any(d.is_dir() for d in jobs.glob(batch + "a[123]_*")):
         raise ValueError(
             "Missing budget ledger for existing jobs. Restore the original .jsonl before resuming."
         )

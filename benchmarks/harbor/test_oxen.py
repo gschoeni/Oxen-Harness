@@ -9,15 +9,13 @@ from unittest.mock import AsyncMock, patch
 from harbor.models.agent.context import AgentContext
 from harbor.models.trajectories.trajectory import Trajectory
 
-from oxen import Oxen
+from oxen import GIT_DEFAULTS, Oxen
 
 
 class AgentTests(unittest.IsolatedAsyncioTestCase):
     def test_sandbox_commits_work_without_global_git_config_or_overriding_identity(
         self,
     ):
-        from oxen import GIT_DEFAULTS
-
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
             env = {"HOME": tmp, "PATH": os.environ["PATH"], "GIT_CONFIG_NOSYSTEM": "1"}
@@ -36,6 +34,15 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual((root / ".git/config").read_bytes(), config)
             self.assertFalse((root / ".gitconfig").exists())
+            run("git", "config", "author.email", "writer@example.org")
+            run("git", "config", "committer.name", "Maintainer")
+            run("sh", "-ec", GIT_DEFAULTS + "git commit -q --allow-empty -m roles")
+            self.assertEqual(
+                run("git", "log", "-1", "--format=%an %ae %cn %ce"),
+                "Oxen Harness writer@example.org Maintainer agent@oxen.invalid",
+            )
+            run("git", "config", "--unset", "author.email")
+            run("git", "config", "--unset", "committer.name")
             run("git", "config", "user.name", "Existing Name")
             run("git", "config", "user.email", "chosen@example.org")
             env["GIT_AUTHOR_NAME"] = "Override"
@@ -56,6 +63,7 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
                     "OXEN_HARBOR_BINARY": str(Path(tmp) / "binary"),
                     "OXEN_HARBOR_REASONING_EFFORT": "low",
                     "OXEN_HARBOR_TIME_BUDGET_SECS": "900",
+                    "OXEN_HARBOR_GIT_DEFAULTS": "0",
                 },
             ),
         ):
@@ -96,6 +104,7 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
             await agent.run(prompt, env, context)
             self.assertEqual(context.metadata["reasoning_effort"], "low")
             command = env.exec.call_args.args[0]
+            self.assertNotIn(GIT_DEFAULTS, command)
             self.assertNotIn(prompt, command)
             self.assertNotIn("dummy-key", command)
             self.assertIn("--coding", command)
@@ -106,7 +115,9 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
             await agent.setup(env)
             self.assertIn("--help", env.exec.call_args.args[0])
             self.assertEqual(agent.version(), "0.0.16")
+            os.environ["OXEN_HARBOR_GIT_DEFAULTS"] = "1"
             await agent.run(prompt, env, context)
+            self.assertTrue(env.exec.call_args.args[0].startswith(GIT_DEFAULTS))
             self.assertIn("--time-budget-secs 900", env.exec.call_args.args[0])
             self.assertEqual(
                 (

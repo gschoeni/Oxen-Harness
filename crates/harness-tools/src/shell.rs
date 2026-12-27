@@ -767,6 +767,7 @@ mod tests {
                 "",
             ),
             ("npm run build | head", "error TS2322: incompatible", ""),
+            ("timeout 1m uv run python -m pytest | head", "1 failed", ""),
         ] {
             let result = finished_output(cmd, Some(0), out, err, None);
             assert!(result.starts_with(&format_streams(Some(0), out, err)));
@@ -792,6 +793,8 @@ mod tests {
             ),
             ("cat <<'END'\npytest | tail\nEND", 0, "FAILED example.py"),
             ("npx tsc | tail", 0, "Found 0 errors."),
+            ("cargo run -- print-log | tail", 0, "FAIL old"),
+            ("cargo check | head", 0, "error[Example]: fixture"),
             ("go test ./... | tail", 0, "ok\tpkg\t0.1s"),
         ] {
             assert_eq!(

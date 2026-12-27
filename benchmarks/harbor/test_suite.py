@@ -194,6 +194,8 @@ class SuiteTests(unittest.TestCase):
         path.write_text(json.dumps(legacy))
         self.assertFalse(suite.check_batch(self.jobs, "new", exe, 3))
         self.assertEqual(json.loads(path.read_text()), legacy)
+        (self.jobs / "older.jsonl").touch()
+        self.assertFalse(suite.check_batch(self.jobs, "older", exe, 3))
 
     def test_resume_rejects_reset_ledger_or_different_binary(self):
         exe = self.jobs / "oxen-harness"

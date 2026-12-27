@@ -68,10 +68,6 @@ pub struct Replacement {
 
 impl Replacement {
     /// Whether this hunk is addressed by line number rather than text.
-    fn unchanged_text(&self) -> bool {
-        !self.by_line() && !self.old_string.is_empty() && self.old_string == self.new_string
-    }
-
     fn by_line(&self) -> bool {
         self.line_start.is_some() || self.insert_after_line.is_some()
     }
@@ -525,6 +521,8 @@ struct Span<'a> {
     start: usize,
     end: usize,
     text: &'a str,
+    /// Context anchors participate in validation but never in the patch.
+    context_only: bool,
     /// Index into the caller's `edits`, for error messages.
     idx: usize,
     /// Inclusive original lines. An insertion after N covers N+1 through N.
@@ -622,12 +620,7 @@ fn stitch(
 fn apply_edits(original: &str, edits: &[Replacement]) -> Result<EditOutcome, ToolError> {
     let many = edits.len() > 1;
     let mut spans: Vec<Span<'_>> = Vec::new();
-    let unchanged = edits.iter().filter(|e| e.unchanged_text()).count();
-    if unchanged == edits.len() {
-        return Err(ToolError::InvalidArguments(
-            "old_string and new_string are identical; the edit would do nothing".into(),
-        ));
-    }
+    let mut unchanged = 0;
     let mut replaced_lines = 0usize;
     let mut inserted_lines = 0usize;
 
@@ -653,6 +646,15 @@ fn apply_edits(original: &str, edits: &[Replacement]) -> Result<EditOutcome, Too
         }
         if edit.old_string.is_empty() {
             return Err(label("`old_string` is empty; nothing to match".into()));
+        }
+        let context_only = edit.old_string == edit.new_string;
+        if context_only {
+            unchanged += 1;
+            if unchanged == edits.len() {
+                return Err(ToolError::InvalidArguments(
+                    "`old_string` and `new_string` are identical; the edit would do nothing".into(),
+                ));
+            }
         }
         let hits: Vec<usize> = original
             .match_indices(&edit.old_string)
@@ -693,6 +695,10 @@ fn apply_edits(original: &str, edits: &[Replacement]) -> Result<EditOutcome, Too
                 )));
             }
         }
+        if !context_only {
+            replaced_lines += hits.len() * edit.old_string.lines().count();
+            inserted_lines += hits.len() * edit.new_string.lines().count();
+        }
         for at in hits {
             let end = at + edit.old_string.len();
             let (first_line, last_line) = line_span(&offsets, at, end);
@@ -700,14 +706,11 @@ fn apply_edits(original: &str, edits: &[Replacement]) -> Result<EditOutcome, Too
                 start: at,
                 end,
                 text: &edit.new_string,
+                context_only,
                 idx: i,
                 first: first_line,
                 last: last_line,
             });
-            if !edit.unchanged_text() {
-                replaced_lines += edit.old_string.lines().count();
-                inserted_lines += edit.new_string.lines().count();
-            }
         }
     }
 
@@ -721,6 +724,7 @@ fn apply_edits(original: &str, edits: &[Replacement]) -> Result<EditOutcome, Too
             start: hunk.start,
             end: hunk.end,
             text: &hunk.text,
+            context_only: false,
             idx: *i,
             first,
             last,
@@ -751,7 +755,7 @@ fn apply_edits(original: &str, edits: &[Replacement]) -> Result<EditOutcome, Too
     // Literal context still has to match, be disjoint and have been read.
     // Only the actual changes belong in the preview and line remapping.
     if unchanged > 0 {
-        spans.retain(|span| !edits[span.idx].unchanged_text());
+        spans.retain(|span| !span.context_only);
     }
     let (text, applied) = stitch(original, &offsets, &spans, &mut preview);
     let summary = if unchanged > 0 {
