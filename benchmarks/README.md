@@ -200,7 +200,13 @@ same binary, key, paths, budget and batch ID, then repeat the **run command
 only**. Existing job directories are skipped, including failed grades.
 The runner checks the binary SHA-256, source revisions, model, task list and
 attempt count on resume. Keep the private `<batch>.config.json` with the ledger.
-Provider authentication or credit errors stop new work.
+New batches also pin process-local Git identity defaults for guests with
+missing author or committer settings. Older batches retain their original behavior.
+New launches stop if Harbor fails, if a job records neither agent execution
+nor a verifier result, or if the provider rejects credentials or credit. Four consecutive gateway
+failures pause new launches while active workers can recover. Check container
+DNS, registry access and the meter's gateway `origin` before resuming. Older
+records cannot distinguish upstream HTTP errors from local transport failures.
 A second controller cannot hold the same batch lock. Never reset the
 ledger to resume. Only one controller should write a given report.
 
@@ -362,6 +368,9 @@ A shell exit can be an expected probe. Edit error categories use known
 diagnostic wording. Treat both as leads to reproduce.
 
 ## Validate a harness change
+
+The [first full evaluation review](harbor/failure-review.md) lists every
+failed grade, ungraded job, comparison attempt and diagnostic check.
 
 Follow the [project rules](../AGENTS.md#learning-from-benchmarks-and-traces).
 Use the following questions in the change summary. Keep private recordings

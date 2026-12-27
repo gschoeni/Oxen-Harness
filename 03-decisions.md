@@ -1,9 +1,22 @@
 # Working Decisions & Rationale
 
 **Purpose:** Currently relevant decisions with enough "why" to be useful during implementation. For full deep-dive analysis, cite the source in each entry.
-**Updated:** 2026-12-25
+**Updated:** 2026-12-27
 
 ---
+
+## Distinguish execution evidence from a grade — 2026-12-27
+
+A successful filter can hide a failing producer. Preserve the shell status
+and warn only when the command contains a recognizable piped check and the
+output contains a failure marker. Match unchanged edit anchors against the
+same original file and apply the same read and overlap guards as for changes.
+
+The [trial review](benchmarks/harbor/failure-review.md) also found that Harbor
+can return success before an agent starts. Stop new dispatch on launch failure
+and let existing trials finish. A full client retry window of gateway errors
+pauses new jobs until recovery or manual resume. Keep every hold and grade.
+Pin Git defaults per batch to avoid changing a resumed experiment.
 
 ## Benchmark isolation and comparability — 2026-12-25
 

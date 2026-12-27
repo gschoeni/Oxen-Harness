@@ -1,9 +1,18 @@
 # Project Status & Roadmap
 
 **Purpose:** Where we are, what's next, what's done. Pull this in for any working session.
-**Updated:** 2026-12-25
+**Updated:** 2026-12-27
 
 ---
+
+## First full evaluation review — 2026-12-27
+
+The [trial review](benchmarks/harbor/failure-review.md) covers all 48 first-attempt
+misses, 78 subsequent failed grades and 24 ungraded jobs. The pinned batch
+stopped at its budget guard with 437 grades. Offline checks verified atomic
+edit handling, build diagnostics through pipes, guest Git defaults and
+pausing new work during infrastructure failures. Model quality, latency and
+cost changes on independent workloads remain unmeasured.
 
 ## Harness Leaderboard preparation — 2026-12-25
 

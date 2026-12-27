@@ -109,6 +109,7 @@ oxen-harness/
 - `benchmarks/harbor/{suite.py,test_suite.py}` — pinned downloads, scoped scheduling, resumption and live reports.
 - `benchmarks/harbor/{meter.py,test_meter.py}` — host-only Oxen.ai forwarding and a persistent shared budget.
 - `benchmarks/harbor/{relay.py,test_relay.py}` — model stream over Docker stdio for offline task environments.
+- `benchmarks/harbor/failure-review.md` — first full run, per-trial evidence, independent checks and limits.
 - `benchmarks/harbor/README.md` — local runner, meter requirements and release staging.
 - `benchmarks/harbor/{run.py,test_run.py}` — batch pilot tasks and report just the finished jobs from this invocation.
 - `benchmarks/harbor/runs/harbor-*.json` — generated redacted reports to share alongside experiments.
