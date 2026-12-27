@@ -213,6 +213,26 @@ fn migrations() -> Migrations<'static> {
             body TEXT NOT NULL, previous TEXT, undo_for TEXT, UNIQUE(owner,slot)
         );",
         ),
+        // M16 — a usage row that explains itself. `cost_nanos` and the three
+        // rates freeze what the call cost when it was made, so a later rate
+        // change can't re-price history; NULL means no rate was on hand at
+        // write time, and readers price those rows from the current catalog
+        // (M5's rule: an unavailable lookup is never recorded as a real $0).
+        // `lineup` and `stage` say which part of a multi-model run spent the
+        // tokens, `requested_model` what was asked for before any fallback,
+        // `turn_seq` the user message that started the turn, and
+        // `request_id` joins the row to its line in `requests.jsonl`.
+        M::up(
+            "ALTER TABLE usage_events ADD COLUMN lineup TEXT NOT NULL DEFAULT '';
+             ALTER TABLE usage_events ADD COLUMN stage TEXT NOT NULL DEFAULT '';
+             ALTER TABLE usage_events ADD COLUMN requested_model TEXT NOT NULL DEFAULT '';
+             ALTER TABLE usage_events ADD COLUMN request_id TEXT NOT NULL DEFAULT '';
+             ALTER TABLE usage_events ADD COLUMN turn_seq INTEGER;
+             ALTER TABLE usage_events ADD COLUMN cost_nanos INTEGER;
+             ALTER TABLE usage_events ADD COLUMN input_rate REAL;
+             ALTER TABLE usage_events ADD COLUMN cached_rate REAL;
+             ALTER TABLE usage_events ADD COLUMN output_rate REAL;",
+        ),
     ])
 }
 
@@ -3402,7 +3422,35 @@ mod tests {
         let user_version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(user_version, 15);
+        assert_eq!(user_version, 16);
+    }
+
+    #[test]
+    fn v15_usage_survives_upgrade_and_reopening_a_lineup_history() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        migrations().to_version(&mut conn, 15).unwrap();
+        conn.execute_batch(
+            "INSERT INTO usage_events (model, source, prompt_tokens, completion_tokens, created_at)
+                            VALUES ('model', 'cli', 7, 3, 1);",
+        )
+        .unwrap();
+        let store = HistoryStore::from_connection(conn).unwrap();
+        let conn = store.conn.into_inner().unwrap();
+        conn.execute_batch("UPDATE usage_events SET stage='plan', cost_nanos=123 WHERE id=1;")
+            .unwrap();
+        let store = HistoryStore::from_connection(conn).unwrap();
+        store.record_model_usage("model", "cli", 2, 1).unwrap();
+        let conn = store.lock().unwrap();
+        let rows: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM usage_events WHERE
+             (prompt_tokens=7 AND stage='plan' AND cost_nanos=123) OR
+             (prompt_tokens=2 AND stage='' AND cost_nanos IS NULL)",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(rows, 2);
     }
 
     #[test]
