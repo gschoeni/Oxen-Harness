@@ -129,6 +129,7 @@ class SuiteTests(unittest.TestCase):
             jobs=self.jobs,
             batch="sample",
             clean_images=False,
+            sandbox_git_identity=True,
         )
         self.enterContext(
             patch.dict(
@@ -158,6 +159,7 @@ class SuiteTests(unittest.TestCase):
             self.assertNotIn("private", command)
             env = launch.call_args.kwargs["env"]
             self.assertNotIn("OXEN_API_KEY", env)
+            self.assertEqual(env.get("OXEN_HARBOR_GIT_DEFAULTS"), "1")
             self.assertEqual(env["OXEN_HARBOR_KEY"], "temporary")
             self.assertEqual(env.get("OXEN_HARBOR_TIME_BUDGET_SECS"), "900")
             self.assertEqual(env["OXEN_HARBOR_URL"], f"http://{host}:9191/{name}/v1")
@@ -180,6 +182,18 @@ class SuiteTests(unittest.TestCase):
             report = suite.publish(self.jobs, "sample", 3)
             self.assertEqual(summarize.call_count, 2)
             self.assertEqual(report["traces"][trial.name]["rounds"], 1)
+
+    def test_sandbox_identity_is_pinned_and_legacy_batches_keep_their_environment(self):
+        exe = self.jobs / "agent"
+        exe.write_bytes(b"release")
+        self.assertTrue(suite.check_batch(self.jobs, "new", exe, 3))
+        self.assertTrue(suite.check_batch(self.jobs, "new", exe, 3))
+        path = self.jobs / "new.config.json"
+        legacy = json.loads(path.read_text())
+        del legacy["sandbox_git_identity"]
+        path.write_text(json.dumps(legacy))
+        self.assertFalse(suite.check_batch(self.jobs, "new", exe, 3))
+        self.assertEqual(json.loads(path.read_text()), legacy)
 
     def test_resume_rejects_reset_ledger_or_different_binary(self):
         exe = self.jobs / "oxen-harness"

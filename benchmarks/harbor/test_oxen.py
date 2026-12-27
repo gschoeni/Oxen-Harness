@@ -1,4 +1,6 @@
 import json
+import os
+import subprocess
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -11,6 +13,38 @@ from oxen import Oxen
 
 
 class AgentTests(unittest.IsolatedAsyncioTestCase):
+    def test_sandbox_commits_work_without_global_git_config_or_overriding_identity(
+        self,
+    ):
+        from oxen import GIT_DEFAULTS
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = {"HOME": tmp, "PATH": os.environ["PATH"], "GIT_CONFIG_NOSYSTEM": "1"}
+
+            def run(*args):
+                return subprocess.check_output(
+                    args, cwd=root, env=env, text=True
+                ).strip()
+
+            run("git", "init", "-q")
+            config = (root / ".git/config").read_bytes()
+            run("sh", "-ec", GIT_DEFAULTS + "git commit -q --allow-empty -m first")
+            self.assertEqual(
+                run("git", "log", "-1", "--format=%ae %ce"),
+                "agent@oxen.invalid agent@oxen.invalid",
+            )
+            self.assertEqual((root / ".git/config").read_bytes(), config)
+            self.assertFalse((root / ".gitconfig").exists())
+            run("git", "config", "user.name", "Existing Name")
+            run("git", "config", "user.email", "chosen@example.org")
+            env["GIT_AUTHOR_NAME"] = "Override"
+            run("sh", "-ec", GIT_DEFAULTS + "git commit -q --allow-empty -m second")
+            self.assertEqual(
+                run("git", "log", "-1", "--format=%an %ae %cn"),
+                "Override chosen@example.org Existing Name",
+            )
+
     async def test_prompt_is_data_and_token_totals_reach_harbor(self):
         with (
             TemporaryDirectory() as tmp,

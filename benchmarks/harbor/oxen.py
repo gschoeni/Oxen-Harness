@@ -18,6 +18,22 @@ TASK = "/tmp/oxen-task.txt"
 TRACE = "/tmp/oxen-trajectory.json"
 
 
+# Disposable guests can have neither a local Git identity nor a usable
+# hostname. Supply missing defaults only for this process and its children.
+GIT_DEFAULTS = """
+if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    if ! git config --get user.name >/dev/null; then
+        export GIT_AUTHOR_NAME="${GIT_AUTHOR_NAME-Oxen Harness}"
+        export GIT_COMMITTER_NAME="${GIT_COMMITTER_NAME-Oxen Harness}"
+    fi
+    if ! git config --get user.email >/dev/null; then
+        export GIT_AUTHOR_EMAIL="${GIT_AUTHOR_EMAIL-agent@oxen.invalid}"
+        export GIT_COMMITTER_EMAIL="${GIT_COMMITTER_EMAIL-agent@oxen.invalid}"
+    fi
+fi
+"""
+
+
 def sandbox_env():
     url = os.environ.get("OXEN_HARBOR_URL", "")
     key = os.environ.get("OXEN_HARBOR_KEY", "")
@@ -125,6 +141,8 @@ class Oxen(BaseAgent):
             if value:
                 args.extend(["--" + flag, value])
         command = f"{shlex.join(args)} -p < {TASK} > /tmp/oxen-stdout.log 2> /tmp/oxen-stderr.log"
+        if os.environ.get("OXEN_HARBOR_GIT_DEFAULTS") == "1":
+            command = GIT_DEFAULTS + command
         result = None
         try:
             result = await environment.exec(command, env=env)

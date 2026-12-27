@@ -284,6 +284,9 @@ def run_one(args, attempt, task, port, token):
     env.pop("OXEN_API_KEY", None)
     env.pop("DOCKER_DEFAULT_PLATFORM", None)
     env.pop("OXEN_HARBOR_TIME_BUDGET_SECS", None)
+    env.pop("OXEN_HARBOR_GIT_DEFAULTS", None)
+    if args.sandbox_git_identity:
+        env["OXEN_HARBOR_GIT_DEFAULTS"] = "1"
     timeout = int(config.get("agent", {}).get("timeout_sec", 0))
     if timeout > 0:
         env["OXEN_HARBOR_TIME_BUDGET_SECS"] = str(timeout)
@@ -354,10 +357,16 @@ def check_batch(jobs, batch, binary, attempts):
         "tasks": sorted(eligible()),
     }
     path = jobs / (batch + ".config.json")
-    if path.exists() and json.loads(path.read_text()) != config:
-        raise ValueError(
-            "A different build or task plan is recorded for this batch. Use the original configuration to resume."
-        )
+    if path.exists():
+        recorded = json.loads(path.read_text())
+        # Existing batches predate process-local Git defaults. Keep them unchanged.
+        use_identity = recorded.pop("sandbox_git_identity", False)
+        if recorded != config or type(use_identity) is not bool:
+            raise ValueError(
+                "A different build or task plan is recorded for this batch. Use the original configuration to resume."
+            )
+    else:
+        use_identity = True
     if not (jobs / (batch + ".jsonl")).is_file() and any(
         d.is_dir() for d in jobs.glob(batch + "a[123]_*")
     ):
@@ -365,7 +374,9 @@ def check_batch(jobs, batch, binary, attempts):
             "Missing budget ledger for existing jobs. Restore the original .jsonl before resuming."
         )
     if not path.exists():
+        config["sandbox_git_identity"] = use_identity
         path.write_text(json.dumps(config, sort_keys=True) + "\n")
+    return use_identity
 
 
 def execute(args):
@@ -385,7 +396,7 @@ def execute(args):
     jobs.mkdir(parents=True, exist_ok=True)
     with (jobs / (args.batch + ".lock")).open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        check_batch(
+        args.sandbox_git_identity = check_batch(
             jobs, args.batch, Path(os.environ["OXEN_HARBOR_BINARY"]), args.attempts
         )
         queue = planned(jobs, args.batch, args.attempts)
