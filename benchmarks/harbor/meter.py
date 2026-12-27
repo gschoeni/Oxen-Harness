@@ -215,7 +215,9 @@ class Ledger:
 
 
 @contextmanager
-def serve(ledger: Ledger, *, model_concurrency: int = 3, queue_timeout: float = 15):
+def serve(
+    ledger: Ledger, *, model_concurrency: int = 3, queue_timeout: float = 15, live=None
+):
     if model_concurrency < 1:
         raise ValueError("At least one model request must be allowed")
     slots = threading.BoundedSemaphore(model_concurrency)
@@ -280,7 +282,10 @@ def serve(ledger: Ledger, *, model_concurrency: int = 3, queue_timeout: float = 
             usage = None
             delay = None
             sent = False
+            trial = live.get(label) if live is not None else None
             try:
+                if trial:
+                    trial.begin(data)
                 with client.stream(
                     "POST",
                     ENDPOINT,
@@ -301,8 +306,17 @@ def serve(ledger: Ledger, *, model_concurrency: int = 3, queue_timeout: float = 
                         if line.startswith("data:"):
                             try:
                                 event = json.loads(line[5:])
-                                if isinstance(event, dict) and event.get("usage"):
-                                    usage = event["usage"]
+                                if isinstance(event, dict):
+                                    if event.get("usage"):
+                                        usage = event["usage"]
+                                    choices = event.get("choices")
+                                    if (
+                                        trial
+                                        and isinstance(choices, list)
+                                        and choices
+                                        and isinstance(choices[0], dict)
+                                    ):
+                                        trial.delta(choices[0].get("delta"))
                             except ValueError:
                                 pass
                         self.wfile.write((line + "\n").encode())
@@ -319,6 +333,8 @@ def serve(ledger: Ledger, *, model_concurrency: int = 3, queue_timeout: float = 
                     delay,
                     transport_error=status is None,
                 )
+                if trial:
+                    trial.end(code)
             return None, None
 
     with (

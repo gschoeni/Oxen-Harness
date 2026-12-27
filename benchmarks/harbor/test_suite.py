@@ -250,6 +250,7 @@ class SuiteTests(unittest.TestCase):
             (self.jobs / task / "task.toml").write_text(
                 '[environment]\ndocker_image="test"'
             )
+            (self.jobs / task / "instruction.md").write_text("Private task " + task)
         self.enterContext(
             patch.dict(
                 os.environ, {"OXEN_API_KEY": "fake", "OXEN_HARBOR_BINARY": str(binary)}
@@ -335,12 +336,17 @@ class SuiteTests(unittest.TestCase):
         args = self.simulated_batch(tasks, workers=2)
         overlap = threading.Barrier(2, timeout=5)
 
-        def run_one(*_):
+        def run_one(args, attempt, task, *_):
+            name = suite.job_name(args.batch, attempt, task)
+            live = self.serve.call_args.kwargs["live"]
+            self.assertIn("Private task " + task, live[name].path.read_text())
             overlap.wait()
             return True
 
         with patch("suite.run_one", side_effect=run_one) as run:
             suite.execute(args)
+        self.assertEqual(self.serve.call_args.kwargs["live"], {})
+        self.assertFalse(list(self.jobs.glob("*.live")))
         self.assertEqual(self.serve.call_args.kwargs["model_concurrency"], 1)
         self.assertCountEqual([c.args[2] for c in run.call_args_list], list(tasks))
 

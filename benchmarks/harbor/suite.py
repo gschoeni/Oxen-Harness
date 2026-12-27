@@ -18,6 +18,7 @@ from urllib.parse import quote
 from urllib.request import urlopen
 
 import report
+from live import LiveTrial
 from report import trace_summary
 
 ROOT = report.ROOT
@@ -127,6 +128,10 @@ def graded_trial(path, task, suite, stamp):
     )
 
 
+def report_id(batch):
+    return "harbor-" + hashlib.sha256(("suite:" + batch).encode()).hexdigest()[:20]
+
+
 def publish(jobs, batch, attempts):
     pending, ungraded, rows, traces, times = [], [], [], {}, []
     for task, suite in eligible().items():
@@ -150,7 +155,7 @@ def publish(jobs, batch, attempts):
     if not times:
         raise ValueError(f"No matching jobs for {batch} in {jobs}")
     record = {
-        "id": "harbor-" + hashlib.sha256(("suite:" + batch).encode()).hexdigest()[:20],
+        "id": report_id(batch),
         "kind": "harbor",
         "at": int(max(times) * 1000),
         "comparable": False,
@@ -414,8 +419,25 @@ def execute(args):
             if not (args.tasks / task / "task.toml").is_file():
                 raise ValueError(f"Prepare the task directory first. Missing {task}")
         ledger = Ledger(jobs / (args.batch + ".jsonl"), args.budget_usd)
+        live = {}
+
+        def run_trial(attempt, task, port, token):
+            label = job_name(args.batch, attempt, task)
+            trial = LiveTrial(
+                jobs, report_id(args.batch), task, attempt, args.tasks / task
+            )
+            live[label] = trial
+            try:
+                return run_one(args, attempt, task, port, token)
+            finally:
+                live.pop(label)
+                trial.close()
+
         with (
-            serve(ledger, model_concurrency=args.model_concurrency) as (port, token),
+            serve(ledger, model_concurrency=args.model_concurrency, live=live) as (
+                port,
+                token,
+            ),
             futures.ThreadPoolExecutor(max_workers=args.workers) as pool,
         ):
             pending = {}
@@ -435,7 +457,7 @@ def execute(args):
                     if job is None:
                         break
                     attempt, task = job
-                    work = pool.submit(run_one, args, attempt, task, port, token)
+                    work = pool.submit(run_trial, attempt, task, port, token)
                     pending[work] = task
                 if not pending:
                     break
