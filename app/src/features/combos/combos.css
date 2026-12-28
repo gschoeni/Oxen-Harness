@@ -326,12 +326,12 @@ p.combo-problems {
 .token-meter-cost-btn:hover {
   color: var(--text);
 }
-.chat-spend-cuts {
+.spend-sort {
   display: flex;
   gap: var(--space-3);
   margin-left: auto;
 }
-.chat-spend-cuts button {
+.spend-sort button {
   padding: 0;
   border: 0;
   background: none;
@@ -340,11 +340,14 @@ p.combo-problems {
   color: var(--text-tertiary);
   cursor: pointer;
 }
-.chat-spend-cuts button:hover {
+.spend-sort button:hover {
   color: var(--text-secondary);
 }
-.chat-spend-cuts button[aria-selected="true"] {
+.spend-sort button[aria-pressed="true"] {
   color: var(--text);
+}
+.spend-sort button[aria-pressed="true"]::after {
+  content: " ↓" / "";
 }
 
 /* Review and verify in the stage menu: shown for their models, not pickable. */

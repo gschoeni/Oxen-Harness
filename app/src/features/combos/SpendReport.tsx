@@ -1,3 +1,4 @@
+import { useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import { stageName, usdLabel } from "../../lib/combos";
 import type { UsageReport, UsageReportRow } from "../../lib/types";
@@ -7,6 +8,12 @@ import { SpendTable, tokens } from "./SpendTable";
 const used = (row: UsageReportRow) => row.prompt_tokens + row.completion_tokens;
 const share = (part: number, whole: number) => (whole > 0 ? part / whole : 0);
 
+const SORTS = {
+  cost: { label: "Cost", size: (row: UsageReportRow) => row.usd ?? 0 },
+  tokens: { label: "Tokens", size: used },
+};
+type Sort = keyof typeof SORTS;
+
 /** What a report's calls cost, at a glance: the total, then each group's
  *  share of the money over its share of the tokens. Both bars are shares, on
  *  one scale, so a cost bar longer than its token bar is a dear model and a
@@ -14,18 +21,18 @@ const share = (part: number, whole: number) => (whole > 0 ? part / whole : 0);
 export function SpendReport({
   report,
   caption,
-  cuts,
   children,
 }: {
   report: UsageReport;
   caption: string;
-  /** Controls that change how the report is cut, set beside the total. */
-  cuts?: ReactNode;
   /** Notes to go under the table. */
   children?: ReactNode;
 }) {
   const modelName = useModelName();
-  const { rows, total } = report;
+  const [sort, setSort] = useState<Sort>("cost");
+  const { total } = report;
+  const { size } = SORTS[sort];
+  const rows = [...report.rows].sort((a, b) => size(b) - size(a));
   const shares = rows.map((row) => ({
     cost: share(row.usd ?? 0, total.usd ?? 0),
     tokens: share(used(row), used(total)),
@@ -42,7 +49,15 @@ export function SpendReport({
       <div className="spend-total">
         <span className="spend-key cost">{usdLabel(total.usd, total.complete)}</span>
         <span className="spend-key used">{tokens(used(total))} tokens</span>
-        {cuts}
+        {rows.length > 1 && (
+          <div className="spend-sort" role="group" aria-label="Sort by">
+            {(Object.keys(SORTS) as Sort[]).map((key) => (
+              <button key={key} type="button" aria-pressed={key === sort} onClick={() => setSort(key)}>
+                {SORTS[key].label}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
       <ul className="spend-rows">
         {rows.map((row, i) => (
@@ -65,7 +80,7 @@ export function SpendReport({
       {/* A total that is only a floor says why without being asked. */}
       <details className="spend-details" open={!total.complete}>
         <summary>Details</summary>
-        <SpendTable report={report} caption={caption} />
+        <SpendTable report={{ ...report, rows }} caption={caption} />
         {children}
       </details>
     </div>

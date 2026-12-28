@@ -375,7 +375,7 @@ describe("thread: plan-mode messages", () => {
 });
 
 describe("ChatSpend", () => {
-  it("opens where the chat's money went, by stage first on a combo, and switches the cut", async () => {
+  it("opens where the chat's money went, by stage on a combo", async () => {
     const stage = (key: string, usd: number) => ({
       key,
       models: ["m"],
@@ -397,10 +397,6 @@ describe("ChatSpend", () => {
 
     expect(ipc.usageReport).toHaveBeenCalledWith("stage", SESSION);
     expect(await screen.findByText("implement")).toBeInTheDocument();
-    expect(screen.getByRole("tab", { name: "Stage" })).toHaveAttribute("aria-selected", "true");
-    await userEvent.click(screen.getByRole("tab", { name: "Model" }));
-    expect(ipc.usageReport).toHaveBeenLastCalledWith("model", SESSION);
-    expect(await screen.findByRole("listitem")).toHaveTextContent("planner");
   });
 
   it("says so when the ledger can't be read", async () => {
@@ -431,6 +427,15 @@ describe("SpendReport", () => {
     expect(bars(container, "used")).toEqual([0.2 / 0.8, 1]);
     expect(container.querySelector(".spend-total")).toHaveTextContent("$4.00");
     expect(container.querySelector("details")).not.toHaveAttribute("open");
+  });
+
+  it("sorts by cost, then by tokens when asked, the table along with the bars", async () => {
+    render(<SpendReport report={report([row("review", 1000, 3), row("implement", 4000, 1)], 4)} caption="spend" />);
+    const first = () => screen.getAllByRole("listitem")[0];
+    expect(first()).toHaveTextContent("Review");
+    await userEvent.click(screen.getByRole("button", { name: "Tokens" }));
+    expect(first()).toHaveTextContent("Implement");
+    expect(screen.getAllByRole("row", { hidden: true })[1]).toHaveTextContent("implement");
   });
 
   it("draws no cost bar for a missing price, and opens the details that explain it", () => {
