@@ -3,11 +3,11 @@ import { Button } from "../../components/ui";
 import { ChevronDown, Cloud, Cpu, Layers, Loader, Settings2 } from "lucide-react";
 import { Menu, MenuHead, MenuItem, MenuSep, useMenuState } from "../../components/ui/Menu";
 import { installedLocalModels, searchOxenModels } from "../../lib/ipc";
-import { comboSummary } from "../../lib/combos";
+import { comboSummary, ownStages, stageName } from "../../lib/combos";
 import { catalogById } from "../../lib/rates";
 import type { RateParts } from "../../lib/rates";
 import { useStore } from "../../lib/store";
-import type { ModelRef, StartupModelChoice } from "../../lib/types";
+import type { Combo, ModelRef, StartupModelChoice } from "../../lib/types";
 
 /** A compact model dropdown. In the chat composer it switches the active
  *  session; with `onStartupChoice` it only stages a model for a future chat.
@@ -181,7 +181,19 @@ export function ModelPicker({
     : combos.filter((l) => matches(l.name, comboSummary(l), comboSummary(l, modelName)));
   // On a combo no single model is "the" model: the combo row is the tick.
   const activeModel = combo ? undefined : model;
+  // What a model costs, as every row that names one shows it. An id the
+  // endpoint no longer lists (a retired release, say) can't be priced — and
+  // probably won't answer either.
+  const price = (id: string) => {
+    if (localModels.some((m) => m.id === id)) return <span className="menu-rate-note">free</span>;
+    const rate = catalog.get(id);
+    if (rate) return <ModelRate rate={rate} />;
+    if (catalog.size > 0 && !catalog.has(id))
+      return <span className="menu-rate-note">not in catalog</span>;
+    return undefined;
+  };
   // The unit legend sits on whichever priced section comes first.
+  const unit = priced && "$ per 1M tokens";
   const cloudHead = shownCloud.length > 0 || !needle;
   const nothingFound =
     !!needle && !shownCombos.length && !shownCloud.length && !shownLocal.length;
@@ -258,49 +270,48 @@ export function ModelPicker({
           <div className="picker-scroll">
             {shownCombos.length > 0 && (
               <>
-                <MenuHead aside="a model for each stage">Model combos</MenuHead>
+                <MenuHead aside={unit}>Model combos</MenuHead>
                 {shownCombos.map((l) => (
                   <MenuItem
                     key={`${l.scope}:${l.name}`}
                     active={l.name === combo?.name}
-                    icon={<Layers size={13} className="menu-icon" />}
-                    name={l.name}
-                    description={comboSummary(l, modelName)}
+                    className="combo-option"
+                    name={
+                      <>
+                        {l.name}
+                        {l.auto && <small title="Runs every stage without stopping">auto</small>}
+                      </>
+                    }
+                    description={
+                      <ComboStages
+                        combo={l}
+                        current={l.name === combo?.name ? combo.stage : undefined}
+                        modelName={modelName}
+                        price={price}
+                      />
+                    }
                     title={l.scope === "project" ? "Saved with this project" : undefined}
-                    hint={l.auto ? <span className="menu-rate-note">auto</span> : undefined}
                     onSelect={() => pickCombo(l.name)}
                   />
                 ))}
               </>
             )}
             {cloudHead && (
-              <MenuHead aside={priced && "$ per 1M tokens"}>Cloud models</MenuHead>
+              <MenuHead aside={!shownCombos.length && unit}>Cloud models</MenuHead>
             )}
             {cloudModels.length === 0 && (
               <div className="menu-empty">None yet. They appear once the catalog loads.</div>
             )}
-            {shownCloud.map((m) => {
-              const rate = catalog.get(m.id);
-              // An id the endpoint no longer lists (a retired release,
-              // say) can't be priced — and probably won't answer either.
-              const unlisted = catalog.size > 0 && !catalog.has(m.id);
-              return (
-                <MenuItem
-                  key={m.id}
-                  active={m.id === activeModel}
-                  name={m.name}
-                  title={m.id}
-                  hint={
-                    rate ? (
-                      <ModelRate rate={rate} />
-                    ) : unlisted ? (
-                      <span className="menu-rate-note">not in catalog</span>
-                    ) : undefined
-                  }
-                  onSelect={() => pickCloud(m.id, m.name)}
-                />
-              );
-            })}
+            {shownCloud.map((m) => (
+              <MenuItem
+                key={m.id}
+                active={m.id === activeModel}
+                name={m.name}
+                title={m.id}
+                hint={price(m.id)}
+                onSelect={() => pickCloud(m.id, m.name)}
+              />
+            ))}
 
             {shownLocal.length > 0 && (
               <>
@@ -311,7 +322,7 @@ export function ModelPicker({
                     active={m.id === activeModel}
                     icon={<Cpu size={13} className="menu-icon" />}
                     name={m.display}
-                    hint={<span className="menu-rate-note">free</span>}
+                    hint={price(m.id)}
                     onSelect={() => pickLocal(m)}
                   />
                 ))}
@@ -345,6 +356,37 @@ export function ModelPicker({
         </Menu>
       )}
     </div>
+  );
+}
+
+/** A combo's stages as a small table: stage, model, price. The prices share
+ *  the model rows' columns, so a combo compares with a single model at a
+ *  glance. `current` marks the stage the chat is in. */
+function ComboStages({
+  combo,
+  current,
+  modelName,
+  price,
+}: {
+  combo: Combo;
+  current?: string;
+  modelName: (id: string) => string;
+  price: (id: string) => React.ReactNode;
+}) {
+  const stages = ownStages(combo);
+  if (!stages.length) return <>{comboSummary(combo)}</>;
+  return (
+    <>
+      {stages.map(({ stage, model }) => (
+        <span className={`combo-option-stage ${stage === current ? "now" : ""}`} key={stage}>
+          <span className="combo-option-label">{stageName(stage)}</span>
+          <span className="combo-option-model" title={model}>
+            {modelName(model)}
+          </span>
+          {price(model)}
+        </span>
+      ))}
+    </>
   );
 }
 

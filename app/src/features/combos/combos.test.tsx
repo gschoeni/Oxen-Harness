@@ -37,13 +37,18 @@ describe("ModelPicker: combos", () => {
       { id: "planner", name: "Big Planner", selected: false, hosted: true, custom: false },
     ];
     ipc.listCloudModels.mockResolvedValue(cloudModels);
+    const [hit] = await ipc.searchOxenModels();
+    ipc.searchOxenModels.mockResolvedValue([{ ...hit, id: "planner" }]);
     useStore.setState({ cloudModels });
     render(<ModelPicker disabled={false} />);
     await userEvent.click(screen.getByText("Claude Opus 4.8"));
 
     const row = await screen.findByText("frugal");
-    // The row says which model each stage runs on, by name where it has one.
-    expect(screen.getByText("plan Big Planner · implement coder · review finder")).toBeInTheDocument();
+    // A line per stage: its model, by name where it has one, and what it costs.
+    const stages = [...document.querySelectorAll(".combo-option-stage")].map((s) => s.textContent);
+    expect(stages).toEqual(["PlanBig Planner$3in$15out", "Implementcodernot in catalog", "Reviewfindernot in catalog"]);
+    // The unit is said once, above the first prices.
+    expect(screen.getAllByText("$ per 1M tokens")).toHaveLength(1);
     const options = screen.getAllByRole("option").map((o) => o.textContent ?? "");
     expect(options[0]).toContain("frugal");
     await userEvent.click(row);

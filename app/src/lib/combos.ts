@@ -68,13 +68,18 @@ export function withStageModel(combo: Combo, stage: ComboStage, model: string | 
   return { ...combo, stages: [...known, ...custom] };
 }
 
+/** The stages that name a model of their own, in running order. */
+export function ownStages(combo: Combo): { stage: ComboStage; model: string }[] {
+  return COMBO_STAGES.flatMap((stage) => {
+    const model = ownModel(combo, stage);
+    return model ? [{ stage, model }] : [];
+  });
+}
+
 /** The combo in one line: each stage that names its own model, by whatever
  *  `modelName` calls it (its id unless the caller knows better). */
 export function comboSummary(combo: Combo, modelName = (id: string) => id): string {
-  const parts = COMBO_STAGES.flatMap((stage) => {
-    const model = ownModel(combo, stage);
-    return model ? [`${stage} ${modelName(model)}`] : [];
-  });
+  const parts = ownStages(combo).map(({ stage, model }) => `${stage} ${modelName(model)}`);
   return parts.length ? parts.join(" · ") : "every stage on the chat's model";
 }
 

@@ -1169,8 +1169,8 @@
 .picker-menu {
   bottom: calc(100% + var(--space-1));
   left: 0;
-  /* Wide enough for "Claude Sonnet 4.6" beside an in/out price pair. */
-  min-width: 420px;
+  /* Wide enough for a combo's stage, a long model name and a price pair. */
+  min-width: 440px;
   max-width: min(520px, calc(100vw - var(--space-4) * 2));
   /* Let the scroll region own the overflow so the footer stays pinned. */
   display: flex;
@@ -1187,6 +1187,37 @@
   margin: calc(-1 * var(--space-1));
   margin-bottom: 0;
   padding: var(--space-1);
+}
+
+/* A model combo: its name in line with the model names, then a line per stage
+   whose price falls in the same columns as the models' prices. */
+.combo-option {
+  align-items: flex-start;
+}
+.combo-option .menu-check {
+  margin-top: var(--space-half);
+}
+.combo-option .menu-name small {
+  margin-left: var(--space-2);
+  font-size: var(--text-3xs);
+  color: var(--text-tertiary);
+}
+.combo-option-stage {
+  display: grid;
+  grid-template-columns: 8ch minmax(0, 1fr) auto;
+  column-gap: var(--space-2);
+  align-items: baseline;
+}
+.combo-option-label {
+  color: var(--text-tertiary);
+}
+.combo-option-stage.now .combo-option-label {
+  color: var(--accent);
+}
+.combo-option-model {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* Type-to-find box pinned above the scrolling list. */
