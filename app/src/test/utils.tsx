@@ -23,6 +23,7 @@ export function resetAll() {
     keyStatus: null,
     session: null,
     sessions: [],
+    historyError: null,
     projects: [],
     homeOpen: true,
     projectHomePath: null,

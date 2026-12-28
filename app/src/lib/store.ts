@@ -717,6 +717,8 @@ interface AppState {
   /** Re-read the history list (and projects). Resolves true when it loaded,
    *  false when the previous lists were kept after a transient failure. */
   refreshHistory: () => Promise<boolean>;
+  /** Why the last history read failed, or null once one succeeds. */
+  historyError: string | null;
   loadSession: () => Promise<void>;
   startNewSession: () => Promise<void>;
   /** The "+" and ⌘T: a fresh chat — unless the visible one is still untouched,
@@ -1520,6 +1522,7 @@ export const useStore = create<AppState>((rawSet, get) => {
     totalTokensUsed: 0,
     totalCostUsd: null,
     sessions: [],
+    historyError: null,
     projects: [],
     cloudModels: [],
     localSwitch: null,
@@ -1647,10 +1650,12 @@ export const useStore = create<AppState>((rawSet, get) => {
       try {
         // Projects derive from sessions' workspaces, so refresh both together.
         const [sessions, projects] = await Promise.all([listSessions(), listProjects()]);
-        set({ sessions, projects });
+        set({ sessions, projects, historyError: null });
         return true;
-      } catch {
-        /* leave the previous lists in place on a transient error */
+      } catch (error) {
+        // Leave the previous lists in place, and say why: at startup they are
+        // empty, which otherwise looks like every chat is gone.
+        set({ historyError: String(error) });
         return false;
       }
     },

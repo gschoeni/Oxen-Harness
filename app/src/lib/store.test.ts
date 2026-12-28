@@ -1193,10 +1193,12 @@ describe("store: chat tabs, hardened", () => {
 
   it("refreshHistory says whether the list loaded, keeping the old one when it didn't", async () => {
     useStore.setState({ sessions: [{ id: "keep", workspace: W, model: "m", created_at: 1, title: "t", message_count: 1, review_status: "", source: "" }] });
-    ipc.listSessions.mockRejectedValueOnce(new Error("backend away"));
+    ipc.listSessions.mockRejectedValueOnce("backend away");
     expect(await useStore.getState().refreshHistory()).toBe(false);
     expect(useStore.getState().sessions.map((s) => s.id)).toEqual(["keep"]);
+    expect(useStore.getState().historyError).toBe("backend away");
     expect(await useStore.getState().refreshHistory()).toBe(true);
+    expect(useStore.getState().historyError).toBeNull();
   });
 });
 

@@ -26,6 +26,7 @@ export default function App() {
   const settingsOpen = useStore((s) => s.settingsOpen);
   const homeOpen = useStore((s) => s.homeOpen);
   const historyOpen = useStore((s) => s.historyOpen);
+  const historyError = useStore((s) => s.historyError);
   const rewindFor = useStore((s) => s.rewindFor);
   const sessionId = useStore((s) => s.session?.session_id);
   const workspace = useStore((s) => s.session?.workspace ?? null);
@@ -111,6 +112,11 @@ export default function App() {
       {historyOpen && <HistoryModal />}
       {rewindFor && <RewindModal chat={rewindFor} />}
       <InspectorDrawer />
+      {historyError && (
+        <p className="history-error" role="alert">
+          Couldn’t load your chats: {historyError}
+        </p>
+      )}
     </div>
   );
 }

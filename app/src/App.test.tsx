@@ -7,7 +7,7 @@ vi.mock("./lib/ipc", () => import("./test/ipcMock"));
 import App from "./App";
 import { useStore } from "./lib/store";
 import { resetAll } from "./test/utils";
-import { sampleSession } from "./test/ipcMock";
+import { listSessions, sampleSession } from "./test/ipcMock";
 
 beforeEach(() => {
   resetAll();
@@ -44,6 +44,16 @@ it.each(["open_file", "open_view", "canvas", "preview"])(
     expect(container.querySelector(".chat-collapsed")).not.toBeInTheDocument();
   },
 );
+
+it("says why the chats are missing when the history can't be opened, until it can", async () => {
+  listSessions.mockRejectedValue("this chat history was last opened by a newer version");
+  render(<App />);
+  expect(await screen.findByRole("alert")).toHaveTextContent("last opened by a newer version");
+
+  listSessions.mockResolvedValue([]);
+  await act(async () => void (await useStore.getState().refreshHistory()));
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
 
 it("keeps the file column visible when both panels fit at their minimum widths", async () => {
   vi.stubGlobal("innerWidth", 1024);

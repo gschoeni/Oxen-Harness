@@ -380,3 +380,22 @@
 .app-columns.chat-hidden > .chat {
   display: none;
 }
+
+/* Above every overlay: Home covers the window at startup, which is when a
+   history that won't open needs explaining. */
+.history-error {
+  position: fixed;
+  left: 50%;
+  bottom: var(--space-5);
+  transform: translateX(-50%);
+  z-index: calc(var(--z-drawer) + 1);
+  width: max-content;
+  max-width: min(560px, calc(100vw - 2 * var(--space-5)));
+  margin: 0;
+  padding: var(--space-3) var(--space-4);
+  border: var(--frame-border-w) solid var(--danger);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--danger);
+  font-size: var(--text-sm);
+}
