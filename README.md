@@ -848,11 +848,14 @@ With `auto`, none of that waits for you: the plan is approved as written, the
 changes are reviewed once, and confirmed findings are fixed. Stopping a turn
 stops the run: nothing follows a turn you interrupted, or one a budget ended. A headless run
 is always unattended, and ends with what each stage cost. It exits non-zero
-when its changes couldn't be reviewed:
+when its changes couldn't be reviewed, or when the lineup's dollar cap stopped
+it before the work was done. The cap is checked between stages, so one stage can
+overshoot it. Add `--ignore-cap` to finish whatever it costs:
 
 ```sh
 oxen-harness --lineup frugal -p 'Add rate limiting to the upload endpoint'
 oxen-harness --lineup 'plan=claude-fable-5-2,implement=deepseek-4.1-flash,max=3' -p '…'
+oxen-harness --lineup frugal --ignore-cap -p '…'
 ```
 
 Lineups are saved in `~/.oxen-harness/lineups.json`. `/lineup new … --project`

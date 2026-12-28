@@ -114,9 +114,19 @@ async fn execute(
     // On a lineup a headless run is the whole pipeline, with nobody to ask:
     // plan when the check says so, run the plan, review what changed, fix
     // what the review confirms.
-    let mut lineup_run = crate::lineup::chat(agent)
+    let ignore_cap = args.headless.ignore_cap;
+    let mode = crate::lineup::Run::Unattended { ignore_cap };
+    let lineup = crate::lineup::chat(agent).map(|c| c.lineup);
+    if let Some(cap) = lineup
+        .as_ref()
+        .and_then(|l| l.max_usd)
+        .filter(|_| ignore_cap)
+    {
+        eprintln!("Ignoring the lineup's ${cap:.2} cap (--ignore-cap)");
+    }
+    let mut lineup_run = lineup
         .is_some()
-        .then(|| crate::lineup::Unattended::begin(agent));
+        .then(|| crate::lineup::Unattended::begin(agent, mode));
     if lineup_run.is_some() {
         crate::lineup::before_turn(agent, Some(&text), ui).await?;
     }
@@ -144,7 +154,7 @@ async fn execute(
                     crate::commands::review::run_uncommitted(agent, ui, root)
                         .await?
                         .require_reviewed()?;
-                    crate::lineup::fix_prompt(agent, ui)
+                    crate::lineup::fix_prompt(agent, mode, ui)?
                 }
                 crate::lineup::Next::Wait => None,
             };
@@ -173,8 +183,8 @@ async fn execute(
             bail!("{diagnostic}");
         }
         // A repair is one more turn on the lineup's money.
-        if crate::lineup::cap_stops(agent, "the repair", ui) {
-            bail!("{diagnostic}");
+        if let Err(stop) = mode.may_spend(agent, "the repair", ui) {
+            bail!("{diagnostic}\n{stop:#}");
         }
         repairing = true;
         if args.draft_model.is_some() {

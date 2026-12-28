@@ -253,8 +253,9 @@ async fn run_message(
         if ends_mid_turn(agent.messages()) || agent.last_turn_cut_short() {
             return Ok(TurnEnded::Ran);
         }
+        let attended = crate::lineup::Run::Attended;
         let changed = watch.is_some() && crate::lineup::watch_tree(agent, false) != watch;
-        let next = crate::lineup::after_turn(agent, changed, &mut reviewed, false, ui).await;
+        let next = crate::lineup::after_turn(agent, changed, &mut reviewed, attended, ui).await;
         let prompt = match next {
             Ok(crate::lineup::Next::Wait) => return Ok(TurnEnded::Ran),
             Ok(crate::lineup::Next::Turn(prompt)) => prompt,
@@ -262,7 +263,7 @@ async fn run_message(
                 let root = crate::lineup::workspace_of(agent);
                 // However the review went, it has said so on screen.
                 crate::commands::review::run_uncommitted(agent, ui, &root).await?;
-                match crate::lineup::fix_prompt(agent, ui) {
+                match crate::lineup::fix_prompt(agent, attended, ui)? {
                     Some(prompt) => prompt,
                     None => return Ok(TurnEnded::Ran),
                 }

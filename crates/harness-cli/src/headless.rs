@@ -29,6 +29,11 @@ pub(super) struct Headless {
     #[arg(long, requires = "print", value_parser = ["default", "none", "minimal", "low", "medium", "high", "xhigh", "max"])]
     reasoning_effort: Option<String>,
 
+    /// Finish the lineup even if it spends past its dollar cap. Without this, a
+    /// run the cap stops before its work is done exits with code 1.
+    #[arg(long, requires = "print")]
+    pub(super) ignore_cap: bool,
+
     /// Save headless transcript text and tool results as ATIF in a new private file.
     #[arg(long, requires = "print", conflicts_with_all = ["resume", "continue_last", "draft_model"], value_name = "FILE")]
     trajectory: Option<PathBuf>,

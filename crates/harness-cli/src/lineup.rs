@@ -30,12 +30,12 @@ pub(crate) fn workspace_of(agent: &Agent) -> PathBuf {
 
 /// After a review an auto lineup ran: the prompt for its one fix turn, when
 /// the review found problems and the lineup's cap allows spending on them.
-pub(crate) fn fix_prompt(agent: &Agent, ui: &Ui) -> Option<String> {
-    let current = chat(agent)?;
-    (current.stage == Stage::Fix
-        && current.fix_next
-        && !over_cap(agent, &current, "fixing the findings", ui))
-    .then(|| AUTO_FIX_PROMPT.to_string())
+pub(crate) fn fix_prompt(agent: &Agent, run: Run, ui: &Ui) -> Result<Option<String>> {
+    let to_fix = chat(agent).is_some_and(|c| c.stage == Stage::Fix && c.fix_next);
+    if !to_fix || !run.may_spend(agent, "fixing the findings", ui)? {
+        return Ok(None);
+    }
+    Ok(Some(AUTO_FIX_PROMPT.to_string()))
 }
 
 fn workspace(agent: &Agent) -> PathBuf {
@@ -521,20 +521,48 @@ pub(crate) enum Next {
     Review,
 }
 
-/// Whether this chat's lineup has a dollar cap that rules out `next`, saying
-/// why. For spending that isn't a stage of the lineup's own.
-pub(crate) fn cap_stops(agent: &Agent, next: &str, ui: &Ui) -> bool {
-    chat(agent).is_some_and(|current| over_cap(agent, &current, next, ui))
+/// How a chat's turns are being run, which settles what its lineup may do
+/// without asking and what reaching the dollar cap means.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Run {
+    /// Someone is at the prompt: a cap stop is said on screen, and they decide.
+    Attended,
+    /// A headless run. Only the exit code is sure to be read, so a cap stop is
+    /// an error, unless the caller chose to spend past the cap.
+    Unattended { ignore_cap: bool },
 }
 
-/// Whether an unattended run must stop before `next` because of its
-/// lineup's dollar cap, saying why. A cap is a promise not to spend past a
-/// figure, so it also stops a run whose spend can't be read or priced at
-/// all: carrying on would turn "unknown" into "under the cap".
-fn over_cap(agent: &Agent, current: &ChatLineup, next: &str, ui: &Ui) -> bool {
-    let Some(cap) = current.lineup.max_usd else {
-        return false;
-    };
+impl Run {
+    fn unattended(self) -> bool {
+        matches!(self, Run::Unattended { .. })
+    }
+
+    /// Whether the chat's lineup may spend on `next`, given its dollar cap.
+    pub(crate) fn may_spend(self, agent: &Agent, next: &str, ui: &Ui) -> Result<bool> {
+        let Some(current) = chat(agent) else {
+            return Ok(true);
+        };
+        if self == (Run::Unattended { ignore_cap: true }) {
+            return Ok(true);
+        }
+        let Some(why) = over_cap(agent, &current) else {
+            return Ok(true);
+        };
+        let what = format!("{next} ({} lineup): {why}", current.lineup.name);
+        if self.unattended() {
+            bail!("Incomplete: stopped before {what}. --ignore-cap runs past the cap");
+        }
+        println!("  {} {}", ui.red("■ stopped before"), ui.cream(&what));
+        Ok(false)
+    }
+}
+
+/// Why this lineup's dollar cap rules out spending more, if it does. A cap is
+/// a promise not to spend past a figure, so it also stops a run whose spend
+/// can't be read or priced at all: carrying on would turn "unknown" into
+/// "under the cap".
+fn over_cap(agent: &Agent, current: &ChatLineup) -> Option<String> {
+    let cap = current.lineup.max_usd?;
     // `Ledger::spend` already turns its figure into a floor when a usage row
     // was lost, and `under_cap` refuses to read a floor as "under".
     let spend = crate::spend::Ledger::for_agent(agent)
@@ -544,19 +572,14 @@ fn over_cap(agent: &Agent, current: &ChatLineup, next: &str, ui: &Ui) -> bool {
                 .spend(crate::spend::Tokens::default())
                 .map_err(|e| format!("its spend couldn't be read ({e})"))
         });
-    let why = match spend {
-        Ok(spend) => match spend.price.under_cap(cap) {
-            Ok(()) => return false,
-            Err(stop) => stop.explain(cap),
-        },
-        Err(e) => format!("the cap is ${cap:.2} and {e}"),
-    };
-    println!(
-        "  {} {}",
-        ui.red("■ stopped before"),
-        ui.cream(&format!("{next} ({} lineup): {why}", current.lineup.name))
-    );
-    true
+    match spend {
+        Ok(spend) => spend
+            .price
+            .under_cap(cap)
+            .err()
+            .map(|stop| stop.explain(cap)),
+        Err(e) => Some(format!("the cap is ${cap:.2} and {e}")),
+    }
 }
 
 /// Decide what follows a finished turn (the rule itself is
@@ -571,7 +594,7 @@ pub(crate) async fn after_turn(
     agent: &mut Agent,
     changed_tree: bool,
     reviewed: &mut bool,
-    unattended: bool,
+    run: Run,
     ui: &Ui,
 ) -> Result<Next> {
     let current = chat(agent);
@@ -591,12 +614,12 @@ pub(crate) async fn after_turn(
             wrote_plan: plan.is_some(),
             changed_tree,
             reviewed: *reviewed,
-            unattended,
+            unattended: run.unattended(),
         },
     );
     match (follow, current, plan) {
         (Follow::PlanReady { approve }, current, Some(path)) => {
-            let Some(current) = current.filter(|_| approve) else {
+            if current.is_none() || !approve {
                 println!(
                     "  {} {}",
                     ui.brown("🗺 plan ready:"),
@@ -605,8 +628,8 @@ pub(crate) async fn after_turn(
                     ))
                 );
                 return Ok(Next::Wait);
-            };
-            if over_cap(agent, &current, "running the plan", ui) {
+            }
+            if !run.may_spend(agent, "running the plan", ui)? {
                 return Ok(Next::Wait);
             }
             let approved = agent.approve_plan(&root, Some(&path))?;
@@ -619,9 +642,9 @@ pub(crate) async fn after_turn(
             Ok(Next::Turn(approved.prompt))
         }
         // Nobody is here to ask for the plan again: go on without one.
-        (Follow::PlanMissing, current, _) if unattended => {
+        (Follow::PlanMissing, _, _) if run.unattended() => {
             // Going on without a plan is spending too.
-            if current.is_some_and(|c| over_cap(agent, &c, "implementing without a plan", ui)) {
+            if !run.may_spend(agent, "implementing without a plan", ui)? {
                 return Ok(Next::Wait);
             }
             agent.leave_plan_mode()?;
@@ -636,7 +659,7 @@ pub(crate) async fn after_turn(
             );
             Ok(Next::Wait)
         }
-        (Follow::Review, Some(current), _) if !over_cap(agent, &current, "the review", ui) => {
+        (Follow::Review, Some(_), _) if run.may_spend(agent, "the review", ui)? => {
             *reviewed = true;
             Ok(Next::Review)
         }
@@ -1042,20 +1065,22 @@ async fn pick(agent: &mut Agent, ui: &Ui) -> Result<()> {
 pub(crate) struct Unattended {
     watch: Option<u64>,
     reviewed: bool,
+    run: Run,
 }
 
 impl Unattended {
-    pub(crate) fn begin(agent: &Agent) -> Self {
+    pub(crate) fn begin(agent: &Agent, run: Run) -> Self {
         Unattended {
             watch: watch_tree(agent, true),
             reviewed: false,
+            run,
         }
     }
 
     /// What follows the turn that just finished.
     pub(crate) async fn next(&mut self, agent: &mut Agent, ui: &Ui) -> Result<Next> {
         let changed = self.watch.is_some() && watch_tree(agent, true) != self.watch;
-        let next = after_turn(agent, changed, &mut self.reviewed, true, ui).await?;
+        let next = after_turn(agent, changed, &mut self.reviewed, self.run, ui).await?;
         // Each turn is judged on what it changed itself: a plan file written
         // while planning is not an implementation to review.
         self.watch = watch_tree(agent, true);
@@ -1073,6 +1098,8 @@ mod tests {
     use harness_llm::OxenClient;
     use harness_store::{HistoryStore, SessionMeta};
     use harness_tools::ToolRegistry;
+
+    const HEADLESS: Run = Run::Unattended { ignore_cap: false };
 
     fn agent_in(workspace: &Path) -> Agent {
         let store = Arc::new(HistoryStore::open_in_memory().unwrap());
@@ -1128,7 +1155,7 @@ mod tests {
         on_lineup(&agent, "plan=chat-model");
         let mut reviewed = false;
         // Not in plan mode, nothing changed: nothing follows.
-        let next = after_turn(&mut agent, false, &mut reviewed, true, &Ui::plain())
+        let next = after_turn(&mut agent, false, &mut reviewed, HEADLESS, &Ui::plain())
             .await
             .unwrap();
         assert_eq!(next, Next::Wait);
@@ -1142,16 +1169,23 @@ mod tests {
         let ui = Ui::plain();
         let mut reviewed = false;
 
-        let next = after_turn(&mut agent, true, &mut reviewed, false, &ui)
+        let next = after_turn(&mut agent, true, &mut reviewed, Run::Attended, &ui)
             .await
             .unwrap();
         assert_eq!(next, Next::Review);
         assert!(reviewed);
 
         // The review found problems: one fix turn, on the fix stage.
-        assert_eq!(fix_prompt(&agent, &ui), None, "nothing to fix yet");
+        assert_eq!(
+            fix_prompt(&agent, Run::Attended, &ui).unwrap(),
+            None,
+            "nothing to fix yet"
+        );
         after_review(&mut agent, 2, &ui).await.unwrap();
-        assert_eq!(fix_prompt(&agent, &ui).as_deref(), Some(AUTO_FIX_PROMPT));
+        assert_eq!(
+            fix_prompt(&agent, Run::Attended, &ui).unwrap().as_deref(),
+            Some(AUTO_FIX_PROMPT)
+        );
         before_turn(&mut agent, Some(AUTO_FIX_PROMPT), &ui)
             .await
             .unwrap();
@@ -1159,7 +1193,7 @@ mod tests {
         assert_eq!(chat(&agent).unwrap().stage, Stage::Fix);
 
         // The fix turn changed the tree too, but nothing is reviewed again.
-        let next = after_turn(&mut agent, true, &mut reviewed, false, &ui)
+        let next = after_turn(&mut agent, true, &mut reviewed, Run::Attended, &ui)
             .await
             .unwrap();
         assert_eq!(next, Next::Wait);
@@ -1301,13 +1335,8 @@ mod tests {
         assert!(!agent.plan_mode());
     }
 
-    #[tokio::test]
-    async fn an_unattended_run_past_its_cap_does_not_go_on_without_a_plan() {
-        let ws = tempfile::tempdir().unwrap();
-        let mut agent = gated_agent_in(ws.path());
-        on_lineup(&agent, "plan=chat-model,implement=chat-model,max=5");
-        agent.enter_plan_mode().unwrap();
-        // The planner spent tokens nothing can price, and wrote no plan.
+    /// Tokens on a model nothing has a rate for: never "under the cap".
+    fn spend_unpriced(agent: &Agent) {
         agent
             .usage_store()
             .record_model_usage_detailed(
@@ -1322,12 +1351,62 @@ mod tests {
                 },
             )
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_headless_run_stopped_by_its_cap_fails_unless_told_to_ignore_it() {
+        let ws = tempfile::tempdir().unwrap();
+        let ui = Ui::plain();
+        let past = Run::Unattended { ignore_cap: true };
+
+        // The planner spent, and wrote no plan.
+        let mut agent = gated_agent_in(ws.path());
+        on_lineup(&agent, "plan=chat-model,implement=chat-model,max=5");
+        agent.enter_plan_mode().unwrap();
+        spend_unpriced(&agent);
+        let error = after_turn(&mut agent, false, &mut false, HEADLESS, &ui)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("implementing without a plan"), "{error}");
+        assert!(error.contains("--ignore-cap"), "{error}");
+        assert!(agent.plan_mode(), "the tree stays locked");
+        let next = after_turn(&mut agent, false, &mut false, past, &ui)
+            .await
+            .unwrap();
+        assert_eq!(next, Next::Turn(NO_PLAN_PROMPT.to_string()));
+
+        // It implemented: the review is next.
         let mut reviewed = false;
-        let next = after_turn(&mut agent, false, &mut reviewed, true, &Ui::plain())
+        let error = after_turn(&mut agent, true, &mut reviewed, HEADLESS, &ui)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("the review"), "{error}");
+        assert!(!reviewed);
+        let next = after_turn(&mut agent, true, &mut reviewed, past, &ui)
+            .await
+            .unwrap();
+        assert_eq!(next, Next::Review);
+
+        // The review found problems: the fix is next.
+        after_review(&mut agent, 1, &ui).await.unwrap();
+        let error = fix_prompt(&agent, HEADLESS, &ui).unwrap_err().to_string();
+        assert!(error.contains("fixing the findings"), "{error}");
+        assert!(fix_prompt(&agent, past, &ui).unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn a_run_that_finished_its_work_is_not_failed_by_the_cap() {
+        let ws = tempfile::tempdir().unwrap();
+        let mut agent = agent_in(ws.path());
+        on_lineup(&agent, "implement=chat-model,max=5");
+        spend_unpriced(&agent);
+        // Nothing is left to spend on, so there is nothing to stop.
+        let next = after_turn(&mut agent, false, &mut false, HEADLESS, &Ui::plain())
             .await
             .unwrap();
         assert_eq!(next, Next::Wait);
-        assert!(agent.plan_mode(), "the tree stays locked");
     }
 
     #[tokio::test]
@@ -1335,23 +1414,9 @@ mod tests {
         let ws = tempfile::tempdir().unwrap();
         let mut agent = agent_in(ws.path());
         on_lineup(&agent, "implement=chat-model,auto,max=5");
-        // Tokens on a model nothing has a rate for.
-        agent
-            .usage_store()
-            .record_model_usage_detailed(
-                "no-rate-model-7f3",
-                "oxen_cloud",
-                1000,
-                100,
-                &harness_store::UsageDetail {
-                    session_id: agent.session_id(),
-                    kind: "turn",
-                    ..Default::default()
-                },
-            )
-            .unwrap();
+        spend_unpriced(&agent);
         let mut reviewed = false;
-        let next = after_turn(&mut agent, true, &mut reviewed, false, &Ui::plain())
+        let next = after_turn(&mut agent, true, &mut reviewed, Run::Attended, &Ui::plain())
             .await
             .unwrap();
         // Unknown spend is not "under the cap": no review is started.
@@ -1365,7 +1430,7 @@ mod tests {
         let mut agent = agent_in(ws.path());
         on_lineup(&agent, "implement=chat-model");
         let mut reviewed = false;
-        let next = after_turn(&mut agent, true, &mut reviewed, false, &Ui::plain())
+        let next = after_turn(&mut agent, true, &mut reviewed, Run::Attended, &Ui::plain())
             .await
             .unwrap();
         assert_eq!(next, Next::Wait);
@@ -1428,14 +1493,13 @@ mod tests {
         assert_eq!(stages, ["fix", "implement"]);
     }
 
-    #[tokio::test]
-    async fn a_repair_waits_behind_the_cap_like_any_other_turn() {
+    /// Run a task whose check always fails, on a lineup over its cap.
+    async fn run_failing_check(flags: &[&str], expected_turns: usize) {
         use clap::Parser;
         let ws = tempfile::tempdir().unwrap();
         let mut server = mockito::Server::new_async().await;
-        // The task itself, and not the repair.
         let turns = answers(&mut server, "chat-model")
-            .expect(1)
+            .expect(expected_turns)
             .create_async()
             .await;
         let mut agent = gated_agent_at(&server.url(), ws.path());
@@ -1445,8 +1509,8 @@ mod tests {
             .set_session_mode(harness_permissions::PermissionMode::Bypass);
         // Nothing prices this model, so the spend can't be shown to be under.
         on_lineup(&agent, "implement=chat-model,max=5");
-        let args =
-            crate::Args::parse_from(["oxen-harness", "-p", "x", "--coding", "--verify", "exit 3"]);
+        let base = ["oxen-harness", "-p", "x", "--coding", "--verify", "exit 3"];
+        let args = crate::Args::parse_from(base.iter().chain(flags));
         let code = crate::commands::print::run(
             &mut agent,
             &Ui::plain(),
@@ -1457,6 +1521,13 @@ mod tests {
         .await;
         assert_eq!(code, 1);
         turns.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn a_repair_waits_behind_the_cap_like_any_other_turn() {
+        // The task itself, and not the repair.
+        run_failing_check(&[], 1).await;
+        run_failing_check(&["--ignore-cap"], 2).await;
     }
 
     #[test]

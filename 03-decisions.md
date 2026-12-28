@@ -2499,3 +2499,9 @@ fixed with tests. The rules that came out of it:
   non-zero. The `--verify` repair turn is under the dollar cap.
 - Only a successful write or edit makes a plan this turn's, and only a chat
   on a saved lineup writes its edits back to the file.
+
+**A cap stop is a failure for a script (Greg, 2026-12-28):** a headless run
+its dollar cap stops before any remaining stage (or the `--verify` repair)
+exits 1. A run with nothing left to do exits 0 whatever it spent. The cap is
+respected by default; `--ignore-cap` lifts it for one run and leaves the
+lineup alone. At the prompt, a stop is still only a message.
