@@ -12,6 +12,11 @@ separate cadences — a CLI patch shouldn't force a 30-minute, 4-platform app
 rebuild, and vice versa. To ship both at once, release with the `all`
 component; the two tags simply land on the same commit.
 
+**A new history migration means releasing both.** The CLI and the app share
+`~/.oxen-harness/history.sqlite`, and once either one upgrades it, a build with
+an older schema can't open it. Use `all`, and publish the app draft as soon as
+its bundles check out, because the CLI publishes itself first.
+
 Versioning is SemVer, currently pre-1.0: bump **minor** for features or
 breaking changes, **patch** for fixes.
 

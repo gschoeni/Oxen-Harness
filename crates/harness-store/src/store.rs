@@ -9,7 +9,9 @@ use rusqlite_migration::{Migrations, M};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
-/// The ordered schema migrations. The on-disk `user_version` records how many
+/// The ordered schema migrations. Released steps are frozen: users' databases
+/// have already run them, so a schema change is always a new step at the end
+/// (`released_migrations_are_frozen` checks this). The on-disk `user_version` records how many
 /// have run, so each opens cleanly whether the database is brand-new, was
 /// created before versioning existed, or is already current.
 fn migrations() -> Migrations<'static> {
@@ -307,6 +309,28 @@ pub const RULE_HISTORY_STATE: &str = "rule_history";
 /// the cut); a plain copy carries them over unchanged.
 const TRANSCRIPT_PROJECTION_KEYS: [&str; 1] = [RULE_HISTORY_STATE];
 
+/// Bring `conn` up to the current schema.
+///
+/// `to_latest` reads the version before it takes the write lock, so when two
+/// front ends upgrade at once the slower one replays steps that are already
+/// done and fails. That attempt rolled back whole, and a second one sees the
+/// version the winner committed. A real failure repeats and is returned.
+fn migrate(conn: &mut Connection) -> Result<(), HistoryError> {
+    use rusqlite_migration::{Error, MigrationDefinitionError::DatabaseTooFarAhead};
+
+    let migrations = migrations();
+    migrations
+        .to_latest(conn)
+        .or_else(|first| match first {
+            Error::MigrationDefinition(DatabaseTooFarAhead) => Err(first),
+            _ => migrations.to_latest(conn),
+        })
+        .map_err(|error| match error {
+            Error::MigrationDefinition(DatabaseTooFarAhead) => HistoryError::NewerSchema,
+            error => HistoryError::Migration(error),
+        })
+}
+
 /// Errors from the history store.
 #[derive(Debug, thiserror::Error)]
 pub enum HistoryError {
@@ -323,7 +347,9 @@ pub enum HistoryError {
     #[error(transparent)]
     Sqlite(#[from] rusqlite::Error),
     #[error("schema migration failed: {0}")]
-    Migration(#[from] rusqlite_migration::Error),
+    Migration(#[source] rusqlite_migration::Error),
+    #[error("this chat history was last opened by a newer version of oxen-harness. Update both the CLI and the desktop app to the latest version, then try again; your chats are safe")]
+    NewerSchema,
     #[error(transparent)]
     Json(#[from] serde_json::Error),
     #[error("Memories changed since this review. Refresh and review the selection again.")]
@@ -584,7 +610,7 @@ impl HistoryStore {
         // transaction, so set it before running migrations (which open their
         // own transaction).
         conn.pragma_update(None, "foreign_keys", true)?;
-        migrations().to_latest(&mut conn)?;
+        migrate(&mut conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -3423,6 +3449,95 @@ mod tests {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(user_version, 16);
+    }
+
+    #[test]
+    fn released_migrations_are_frozen() {
+        use sha2::{Digest, Sha256};
+
+        // The schema after each step. Only ever append to this list: a changed
+        // entry means databases already past that step would miss the change.
+        const RELEASED: &[&str] = &[
+            "bf6a96baf86e",
+            "57b6e29ca93c",
+            "0fc029fbc97c",
+            "61ba58713f94",
+            "e3dd219a3ecc",
+            "e3dd219a3ecc",
+            "308df896d0b5",
+            "b01eca7c4c9d",
+            "5e2956334211",
+            "4650c385d062",
+            "ef178ac99fc6",
+            "270ea5474688",
+            "c1631a05cf9a",
+            "386e403e597c",
+            "a5490d0a923b",
+            "82e7104e71fc",
+        ];
+        let mut conn = Connection::open_in_memory().unwrap();
+        let mut actual = Vec::new();
+        for version in 1..=RELEASED.len() {
+            migrations().to_version(&mut conn, version).unwrap();
+            let mut hash = Sha256::new();
+            let mut query = conn
+                .prepare("SELECT name, COALESCE(sql, '') FROM sqlite_master ORDER BY name")
+                .unwrap();
+            let mut rows = query.query([]).unwrap();
+            while let Some(row) = rows.next().unwrap() {
+                hash.update(row.get::<_, String>(0).unwrap());
+                hash.update(row.get::<_, String>(1).unwrap());
+            }
+            actual.push(format!("{:x}", hash.finalize())[..12].to_string());
+        }
+        assert_eq!(actual, RELEASED);
+    }
+
+    #[test]
+    fn front_ends_upgrading_a_history_together_all_succeed() {
+        for from in [0, 13] {
+            for _ in 0..2 {
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join("history.sqlite");
+                // The race is over the version, not durability, so skip the
+                // disk syncs that would make up nearly all of this test.
+                let open = || {
+                    let conn = Connection::open(&path).unwrap();
+                    conn.busy_timeout(std::time::Duration::from_secs(5))
+                        .unwrap();
+                    conn.pragma_update(None, "synchronous", "OFF").unwrap();
+                    conn
+                };
+                migrations().to_version(&mut open(), from).unwrap();
+                let start = std::sync::Barrier::new(3);
+                std::thread::scope(|scope| {
+                    for _ in 0..3 {
+                        scope.spawn(|| {
+                            let mut conn = open();
+                            start.wait();
+                            migrate(&mut conn).unwrap();
+                        });
+                    }
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn a_history_from_a_newer_version_asks_for_an_update_and_is_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.sqlite");
+        drop(HistoryStore::open(&path).unwrap());
+        let conn = Connection::open(&path).unwrap();
+        conn.pragma_update(None, "user_version", 9999).unwrap();
+
+        let error = HistoryStore::open(&path).err().unwrap();
+        assert!(matches!(error, HistoryError::NewerSchema), "{error}");
+        assert!(error.to_string().contains("Update both"), "{error}");
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 9999);
     }
 
     #[test]

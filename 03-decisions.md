@@ -1,9 +1,17 @@
 # Working Decisions & Rationale
 
 **Purpose:** Currently relevant decisions with enough "why" to be useful during implementation. For full deep-dive analysis, cite the source in each entry.
-**Updated:** 2026-12-27
+**Updated:** 2026-12-28
 
 ---
+
+## Released history migrations are frozen — 2026-12-28
+
+A schema change is always a new step at the end of the chain, and a test pins
+the schema after each released step. Two front ends can upgrade the shared
+history at the same moment; the slower one retries once instead of failing to
+open. An older build still can't open a newer history, so it says to update
+and the desktop app shows that over its empty chat list.
 
 ## Watch running evaluations locally — 2026-12-27
 
