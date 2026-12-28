@@ -847,7 +847,8 @@ A chat on a lineup moves between stages by itself:
 With `auto`, none of that waits for you: the plan is approved as written, the
 changes are reviewed once, and confirmed findings are fixed. Stopping a turn
 stops the run: nothing follows a turn you interrupted, or one a budget ended. A headless run
-is always unattended, and ends with what each stage cost:
+is always unattended, and ends with what each stage cost. It exits non-zero
+when its changes couldn't be reviewed:
 
 ```sh
 oxen-harness --lineup frugal -p 'Add rate limiting to the upload endpoint'

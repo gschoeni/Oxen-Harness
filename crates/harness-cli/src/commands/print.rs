@@ -139,7 +139,11 @@ async fn execute(
             let next = match run.next(agent, ui).await? {
                 crate::lineup::Next::Turn(prompt) => Some(prompt),
                 crate::lineup::Next::Review => {
-                    crate::commands::review::run_uncommitted(agent, ui, root).await?;
+                    // A script reads the exit code, not the screen: work that
+                    // was meant to be reviewed and wasn't is not a success.
+                    crate::commands::review::run_uncommitted(agent, ui, root)
+                        .await?
+                        .require_reviewed()?;
                     crate::lineup::fix_prompt(agent, ui)
                 }
                 crate::lineup::Next::Wait => None,
@@ -166,6 +170,10 @@ async fn execute(
             output.stdout, output.stderr
         );
         if repairing {
+            bail!("{diagnostic}");
+        }
+        // A repair is one more turn on the lineup's money.
+        if crate::lineup::cap_stops(agent, "the repair", ui) {
             bail!("{diagnostic}");
         }
         repairing = true;

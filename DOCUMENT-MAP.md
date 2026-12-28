@@ -139,6 +139,7 @@ oxen-harness/
 - `crates/harness-store/src/{usage.rs,spend.rs}` — usage-ledger reports (by stage, model, lineup, session, day, kind; call listing) and the one module that turns ledger rows into dollars.
 - `crates/harness-runtime/src/lineups.rs` — the lineup file format, the user-plus-project merge, stage inheritance, and which stage a turn runs in.
 - `crates/harness-agent/src/{plan_mode.rs,agent/plan_check.rs}` — plan mode shared by every front end, and the one-call check that decides whether a prompt is planned first.
+- `crates/harness-review/src/fingerprint.rs` — whether a turn changed the working tree, for hosts that review unasked.
 - `crates/harness-host/src/lineup.rs` and `crates/harness-cli/src/lineup.rs` — each host's side of lineups: swapping the agent between stage models, auto runs, the dollar cap, `/lineup`.
 - `app/src/features/lineups/` — the desktop's lineup builder, stage picker, plan button and plan card, and the spend-by-stage table.
 - `scripts/mock-lineup-endpoint.py` — an offline model endpoint that answers by model name, for trying lineups with no key or spend.

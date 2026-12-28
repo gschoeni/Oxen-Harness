@@ -306,6 +306,13 @@ enum TurnKind {
     Deliver,
 }
 
+/// A message whose turn failed before it could start (its model couldn't be
+/// reached or loaded), so it is in no transcript yet.
+pub struct UnsentTurn {
+    prompt: String,
+    attachments: Vec<Attachment>,
+}
+
 /// Whether a session's row names a local model that can still be run: it was
 /// recorded as local (or predates the `mode` column and ran against a
 /// loopback `llama-server`), its weights are on disk, and the runtime is
@@ -430,6 +437,7 @@ impl SessionServiceBuilder {
             pending_approvals: PendingApprovals::default(),
             cancels: Mutex::new(HashMap::new()),
             interjections: Mutex::new(HashMap::new()),
+            unsent: Mutex::new(HashMap::new()),
             fleet_spawners: StdMutex::new(HashMap::new()),
             fleet_cancels: Default::default(),
             session_tasks: StdMutex::new(HashMap::new()),
@@ -508,6 +516,11 @@ pub struct SessionService {
     /// same lifecycle (and same reason to live here) as `cancels`. See
     /// [`Self::interject`].
     pub interjections: Mutex<HashMap<String, harness_agent::Interjections>>,
+    /// The message each chat's last turn failed to start with, keyed by
+    /// session. A retry sends it; a new message records it first, so the
+    /// model still sees what the user said. In memory only: it does not
+    /// outlive the process.
+    pub unsent: Mutex<HashMap<String, UnsentTurn>>,
     /// Each session agent's `spawn_agents` spawner, so a turn can hand it the
     /// turn's stop signal. Std mutex: touched briefly, from sync builders too.
     pub fleet_spawners: StdMutex<HashMap<String, Arc<harness_agent::FleetSpawner>>>,
@@ -2346,6 +2359,7 @@ impl SessionService {
             .map_err(|e| e.to_string())?;
         self.forget_checkpoints(id, &workspace).await;
         self.agents.lock().await.remove(id);
+        self.unsent.lock().await.remove(id);
         // A deleted chat's dev server has no owner left.
         self.dev_servers.stop(id).await;
         if let Some(hook) = &self.hooks.on_session_deleted {
@@ -2429,7 +2443,8 @@ impl SessionService {
     /// Retry a chat's failed turn (e.g. after its API key was set),
     /// continuing the same conversation. The user message from the failed
     /// attempt is already in the transcript, so this drives it again without
-    /// re-appending it.
+    /// re-appending it. A turn that failed before it could start left its
+    /// message in [`Self::unsent`] instead, and is run from the top.
     pub async fn retry_turn(&self, session: &str) -> Result<String, String> {
         self.execute_turn(session, TurnKind::Retry).await
     }
@@ -2568,20 +2583,13 @@ impl SessionService {
     /// changed anything worth reviewing. `None` for every other chat, so
     /// they never pay for the diff.
     fn auto_tree_fingerprint(&self, session: &str) -> Option<u64> {
-        use std::hash::{Hash, Hasher};
         let chat = self.chat_lineup(session).ok().flatten()?;
         if !chat.lineup.auto {
             return None;
         }
-        let root = self.session_workspace(session);
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        match harness_review::resolve_target(&root, harness_review::ReviewTarget::Uncommitted) {
-            Ok(input) => input.diff.hash(&mut hasher),
-            // A clean tree, or no repository: one fixed value, so "still
-            // nothing to review" reads as unchanged.
-            Err(_) => 0u8.hash(&mut hasher),
-        }
-        Some(hasher.finish())
+        // No repository: one fixed value, so "nothing to review" reads as
+        // unchanged.
+        Some(harness_review::tree_fingerprint(&self.session_workspace(session)).unwrap_or(0))
     }
 
     /// One turn of [`Self::execute_turn`]'s loop. Returns the turn's result
@@ -2596,10 +2604,30 @@ impl SessionService {
         session: &str,
         kind: TurnKind,
     ) -> (Result<String, String>, Vec<String>, bool) {
+        let (kind, superseded) = match kind {
+            TurnKind::Retry => match self.unsent.lock().await.remove(session) {
+                Some(UnsentTurn {
+                    prompt,
+                    attachments,
+                }) => (
+                    TurnKind::Fresh {
+                        prompt,
+                        attachments,
+                    },
+                    None,
+                ),
+                None => (TurnKind::Retry, None),
+            },
+            TurnKind::Fresh { .. } => (kind, self.unsent.lock().await.remove(session)),
+            TurnKind::Deliver => (kind, None),
+        };
         // Get the live agent or rehydrate it from the database.
         let arc = match self.agent_or_build(session).await {
             Ok(arc) => arc,
-            Err(e) => return (Err(e), Vec::new(), false),
+            Err(e) => {
+                self.keep_unsent(session, superseded, kind).await;
+                return (Err(e), Vec::new(), false);
+            }
         };
         // The user's new message, when the turn has one: a lineup's plan
         // check reads it to decide whether to plan first.
@@ -2618,11 +2646,22 @@ impl SessionService {
             .insert(sid.clone(), cancel.clone());
         let ready = {
             let mut agent = arc.lock().await;
+            // The user moved on from a message whose turn never started: it
+            // still belongs in the conversation, ahead of the new one.
+            let recorded = match superseded {
+                Some(old) => agent
+                    .record_user_message(old.prompt, old.attachments)
+                    .map_err(|e| format!("recording the previous message: {e}")),
+                None => Ok(()),
+            };
             // Only a new message settles the stage (and spends the one-turn
             // fix and approved-plan flags). A retry or a background delivery
             // continues at the stage the chat recorded, which `ready_agent`
             // has just restored.
-            let mut staged = self.ready_agent(session, &mut agent).await;
+            let mut staged = match recorded {
+                Ok(()) => self.ready_agent(session, &mut agent).await,
+                Err(e) => Err(e),
+            };
             if staged.is_ok() && fresh_prompt.is_some() {
                 staged = self
                     .stage_for_turn(&mut agent, fresh_prompt.as_deref(), &cancel)
@@ -2639,6 +2678,7 @@ impl SessionService {
             Ok(model) => model,
             Err(e) => {
                 self.cancels.lock().await.remove(session);
+                self.keep_unsent(session, None, kind).await;
                 return (Err(e), Vec::new(), false);
             }
         };
@@ -2762,6 +2802,31 @@ impl SessionService {
             }
         };
         (result, leftovers, cut_short)
+    }
+
+    /// Hold on to the message of a turn that failed before it started, for a
+    /// retry to send. `superseded` is an earlier one that is still not in the
+    /// transcript either: the two go out together.
+    async fn keep_unsent(&self, session: &str, superseded: Option<UnsentTurn>, kind: TurnKind) {
+        let TurnKind::Fresh {
+            prompt,
+            attachments,
+        } = kind
+        else {
+            return;
+        };
+        let unsent = match superseded {
+            Some(mut old) => {
+                old.prompt = format!("{}\n\n{prompt}", old.prompt);
+                old.attachments.extend(attachments);
+                old
+            }
+            None => UnsentTurn {
+                prompt,
+                attachments,
+            },
+        };
+        self.unsent.lock().await.insert(session.to_string(), unsent);
     }
 
     /// Stop the in-flight turn for `session`, if any. Fires that turn's

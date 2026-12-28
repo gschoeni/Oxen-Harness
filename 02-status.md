@@ -17,7 +17,7 @@ cost changes on independent workloads remain unmeasured.
 ## Lineups and the usage ledger — 2026-12-26
 
 A chat can run on a **lineup**: a named model for each stage (plan,
-implement, review, verify, fix). Built on branch `lineups`, in four commits:
+implement, review, verify, fix). Merged to `main` on 2026-12-28:
 the ledger, the engine and host, the CLI, the desktop and HTTP surfaces.
 
 - **Ledger.** Usage rows carry lineup, stage, requested model, turn, a

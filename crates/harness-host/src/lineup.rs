@@ -188,6 +188,7 @@ impl SessionService {
     ) -> Result<SessionInfo, String> {
         let arc = self.agent_or_build(session).await?;
         let mut agent = lock_between_turns(&arc)?;
+        self.restore_lineup(session, &mut agent)?;
         let current = self.chat_lineup(session)?;
         let (lineup, saved) = match choice {
             LineupChoice::Off => {
@@ -298,6 +299,7 @@ impl SessionService {
         }
         let arc = self.agent_or_build(session).await?;
         let mut agent = lock_between_turns(&arc)?;
+        self.restore_lineup(session, &mut agent)?;
         let mut chat = self
             .chat_lineup(session)?
             .ok_or_else(|| "this chat has no lineup; pick one first".to_string())?;
@@ -317,6 +319,7 @@ impl SessionService {
     pub async fn set_plan_mode(&self, session: &str, on: bool) -> Result<SessionInfo, String> {
         let arc = self.agent_or_build(session).await?;
         let mut agent = lock_between_turns(&arc)?;
+        self.restore_lineup(session, &mut agent)?;
         if on {
             agent.enter_plan_mode()
         } else {
@@ -353,6 +356,7 @@ impl SessionService {
     ) -> Result<harness_protocol::ApprovedPlan, String> {
         let arc = self.agent_or_build(session).await?;
         let mut agent = lock_between_turns(&arc)?;
+        self.restore_lineup(session, &mut agent)?;
         let root = self.session_workspace(session);
         let plan = match path {
             Some(path) => harness_agent::plan_mode::confined_plan(&root, path),
@@ -459,6 +463,10 @@ impl SessionService {
     /// Bring a rebuilt agent back to what its chat recorded: the plan-mode
     /// latch, and its lineup's stage on its spend. The model is already
     /// right, since the session row names it.
+    ///
+    /// Run it before reading `agent.plan_mode()`: an agent built for a chat
+    /// that was only opened has no latch yet, and a command that took it at
+    /// its word would leave the recorded lock to come back at the next turn.
     pub(crate) fn restore_lineup(&self, session: &str, agent: &mut Agent) -> Result<(), String> {
         // A read that fails must not unlock a tree the chat left locked.
         if self.recorded_plan_mode(session)? && !agent.plan_mode() {

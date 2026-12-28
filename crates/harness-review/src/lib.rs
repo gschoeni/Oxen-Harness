@@ -8,6 +8,8 @@
 //! - [`ReviewTarget`] / [`target::resolve_target`] — what to review
 //!   (uncommitted changes, or PR-style against a base branch) and the
 //!   mechanically-computed diff that anchors every step.
+//! - [`tree_fingerprint`] — whether a turn changed anything worth reviewing,
+//!   for hosts that review unasked.
 //! - [`ReviewRunner`] — walks the steps, each on an isolated
 //!   [`Agent::side_agent`](harness_agent::Agent::side_agent) so the verifier
 //!   isn't anchored by the finder's context.
@@ -16,6 +18,7 @@
 
 pub mod config;
 pub mod findings;
+pub mod fingerprint;
 pub mod prompts;
 pub mod runner;
 pub mod target;
@@ -24,6 +27,7 @@ pub use config::{
     ReviewConfig, ReviewStep, StepAgent, DEFAULT_MAX_PARALLEL, REVIEW_SCHEMA_VERSION,
 };
 pub use findings::{Finding, ReviewReport};
+pub use fingerprint::tree_fingerprint;
 pub use prompts::default_steps;
 pub use runner::{session_exchange, ReviewEvent, ReviewModels, ReviewRunner};
 pub use target::{resolve_target, ReviewInput, ReviewTarget};

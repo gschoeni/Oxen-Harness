@@ -2482,3 +2482,20 @@ a stage that moves a chat onto an unloaded local model now wakes it, the
 plan check can be stopped with the turn, an auto fix runs only if the chat
 reached its fix stage, and the terminal restores plan mode in both
 directions and before `--lineup` is applied.
+
+**After a third review (Codex, 2026-12-28):** eight findings, all valid, all
+fixed with tests. The rules that came out of it:
+
+- "Did this turn change anything" is `harness_review::tree_fingerprint`,
+  which hashes the changed files. It used to hash the review's diff, which is
+  cut to a budget and leaves untracked files out, so an auto run could skip
+  the review of a new file.
+- A turn that fails before it starts has not used up its message. The host
+  keeps it for Retry (in memory, so not across a restart), or records it
+  ahead of the next message; the terminal hands it back to the prompt.
+- Each stacked message in the terminal is a message of its own: its stage is
+  settled before it runs, and what follows it finishes before the next one.
+- An unattended run whose review failed, was stopped or can't be read exits
+  non-zero. The `--verify` repair turn is under the dollar cap.
+- Only a successful write or edit makes a plan this turn's, and only a chat
+  on a saved lineup writes its edits back to the file.

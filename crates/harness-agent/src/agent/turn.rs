@@ -186,12 +186,7 @@ impl Agent {
         let mut on_event = on_event;
         let input = user_input.into();
         let learn = attachments.is_empty();
-        let attachments = self.attachments_for_turn(attachments)?;
-        self.push(build_user_message(
-            input.clone(),
-            &attachments,
-            self.attachments.as_ref(),
-        )?)?;
+        self.record_user_message(input.clone(), attachments)?;
         if learn {
             match self.learn_user(&input) {
                 Ok(Some(text)) => on_event(&AgentEvent::MemoryNotice { text, saved: true }),
@@ -214,6 +209,21 @@ impl Agent {
             }
         }
         Ok(reply)
+    }
+
+    /// Add a user message to the transcript without running a turn: one whose
+    /// own turn never started, which the next turn should still see.
+    pub fn record_user_message(
+        &mut self,
+        text: impl Into<String>,
+        attachments: Vec<Attachment>,
+    ) -> Result<(), AgentError> {
+        let attachments = self.attachments_for_turn(attachments)?;
+        self.push(build_user_message(
+            text.into(),
+            &attachments,
+            self.attachments.as_ref(),
+        )?)
     }
 
     /// Retry a turn whose user message is already recorded but whose model call

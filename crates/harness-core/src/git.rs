@@ -43,6 +43,26 @@ pub fn capture(root: &Path, args: &[&str]) -> Result<String, String> {
     Ok(stdout)
 }
 
+/// Run `git <args>` in `root`, returning all of stdout as bytes: for output
+/// that is parsed rather than shown, where [`capture`]'s length limit would
+/// silently drop entries (and paths need not be UTF-8).
+pub fn capture_bytes(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+    let out = Command::new("git")
+        .args(args)
+        .current_dir(root)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("could not run git: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "git {} failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    Ok(out.stdout)
+}
+
 fn drain(
     mut reader: impl Read + Send + 'static,
     max_chars: usize,

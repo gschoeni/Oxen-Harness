@@ -8,6 +8,7 @@
 //! that home is process-wide.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use harness_host::lineup::LineupChoice;
@@ -456,7 +457,129 @@ async fn a_chat_on_a_lineup_runs_each_stage_on_its_own_model() {
         .unwrap();
     assert_eq!((info.model.as_str(), info.lineup), ("solo", None));
 
+    a_turn_that_could_not_start_keeps_its_message(&mut server, store.clone()).await;
+    a_reopened_planning_chat_can_be_moved_off_plan(&server.url(), store.clone()).await;
     auto_run(&mut server, &home, store).await;
+}
+
+/// The planning model can't be reached when the plan check picks it, so the
+/// turn fails before anything is in the transcript. Retry must send the
+/// message the user typed, and a new message must not make it disappear.
+async fn a_turn_that_could_not_start_keeps_its_message(
+    server: &mut mockito::Server,
+    store: Arc<HistoryStore>,
+) {
+    let workspace = tempfile::tempdir().unwrap();
+    let url = server.url();
+    let reachable = Arc::new(AtomicBool::new(false));
+    let up = reachable.clone();
+    let service = SessionService::builder(Arc::new(Events::default()))
+        .store(store.clone())
+        .cloud_model("base-model")
+        .active_project(workspace.path())
+        .client_factory(move |model| {
+            if model == "planner" && !up.load(Ordering::SeqCst) {
+                return Err("planner is unreachable".to_string());
+            }
+            Ok(OxenClient::new(url.clone(), "sk-test", model))
+        })
+        .build();
+    let chat = service.new_session().await.unwrap().session_id;
+    let lineup = parse_inline("flaky", "plan=planner,implement=coder,smol=tiny").unwrap();
+    service
+        .set_session_lineup(&chat, LineupChoice::Inline(lineup))
+        .await
+        .unwrap();
+    let count = |needle: &str| {
+        store
+            .messages(&chat)
+            .unwrap()
+            .iter()
+            .filter(|message| message.to_string().contains(needle))
+            .count()
+    };
+    let _check = reply(server, "tiny", "LOST-", "PLAN").create_async().await;
+
+    let error = service
+        .run_turn(&chat, "LOST-ONE rebuild it".into(), vec![])
+        .await
+        .unwrap_err();
+    assert!(error.contains("planner is unreachable"), "{error}");
+    // Still down: retrying fails the same way and keeps the message.
+    assert!(service.retry_turn(&chat).await.is_err());
+    assert_eq!(count("LOST-ONE"), 0);
+
+    reachable.store(true, Ordering::SeqCst);
+    let planned = reply(server, "planner", "LOST-ONE", "planned")
+        .expect(1)
+        .create_async()
+        .await;
+    service.retry_turn(&chat).await.unwrap();
+    planned.assert_async().await;
+    assert_eq!(count("LOST-ONE"), 1, "sent once, not once per attempt");
+
+    // A new message instead of a retry: both reach the model, in order.
+    service.set_plan_mode(&chat, false).await.unwrap();
+    reachable.store(false, Ordering::SeqCst);
+    assert!(service
+        .run_turn(&chat, "LOST-TWO and this".into(), vec![])
+        .await
+        .is_err());
+    reachable.store(true, Ordering::SeqCst);
+    let both = reply(server, "planner", "LOST-TWO.*LOST-THREE", "planned both")
+        .expect(1)
+        .create_async()
+        .await;
+    service
+        .run_turn(&chat, "LOST-THREE and that".into(), vec![])
+        .await
+        .unwrap();
+    both.assert_async().await;
+    assert_eq!((count("LOST-TWO"), count("LOST-THREE")), (1, 1));
+}
+
+/// A chat left in plan mode, then opened after a restart: its agent is
+/// rebuilt without the latch. Moving it to implement must clear the recorded
+/// lock too, or the next turn locks the tree again.
+async fn a_reopened_planning_chat_can_be_moved_off_plan(url: &str, store: Arc<HistoryStore>) {
+    let workspace = tempfile::tempdir().unwrap();
+    let open = || {
+        launch(
+            url,
+            store.clone(),
+            workspace.path(),
+            Arc::new(Events::default()),
+        )
+    };
+    let first = open();
+    let chat = first.new_session().await.unwrap().session_id;
+    let lineup = parse_inline("cold", "plan=planner,implement=coder").unwrap();
+    first
+        .set_session_lineup(&chat, LineupChoice::Inline(lineup.clone()))
+        .await
+        .unwrap();
+    first.set_plan_mode(&chat, true).await.unwrap();
+
+    // Switching lineups on the reopened chat keeps it planning.
+    let info = open()
+        .set_session_lineup(&chat, LineupChoice::Inline(lineup))
+        .await
+        .unwrap();
+    assert!(info.plan_mode);
+    assert_eq!(info.lineup.unwrap().stage, "plan");
+
+    let reopened = open();
+    assert!(reopened.resume_session(&chat).await.unwrap().info.plan_mode);
+    let info = reopened
+        .set_session_stage(&chat, "implement")
+        .await
+        .unwrap();
+    assert!(!info.plan_mode);
+    assert_eq!(info.model, "coder");
+    let recorded: Option<bool> = store
+        .session_state(&chat, harness_store::PLAN_MODE_STATE)
+        .unwrap();
+    assert_eq!(recorded, None);
 }
 
 /// An auto lineup, start to finish, in a real git checkout: the plan is
@@ -530,7 +653,8 @@ async fn auto_run(
     let (planner, planned) = planner_writes(server, "AUTO-TASK", "auto.md", "AUTO-PLAN-BODY").await;
     // The coder "edits" a file as a side effect of being called: what its
     // tools would have done.
-    let edited = root.join("a.rs");
+    // A brand-new file, which `git diff` alone doesn't show.
+    let edited = root.join("b.rs");
     let coder = server
         .mock("POST", "/chat/completions")
         .match_body(mockito::Matcher::AllOf(vec![
@@ -540,7 +664,7 @@ async fn auto_run(
         .with_status(200)
         .with_header("content-type", "text/event-stream")
         .with_body_from_request(move |_| {
-            std::fs::write(&edited, "fn a() { broken() }\n").unwrap();
+            std::fs::write(&edited, "fn b() { broken() }\n").unwrap();
             sse("implemented the plan").into_bytes()
         })
         // The implementing turn, then the fix turn on the same model.
@@ -549,8 +673,8 @@ async fn auto_run(
         .await;
     // Every reviewer (three finders, the verifier, the reporter) is the
     // finder model; the last reply is parsed as the report.
-    let report = r#"{"findings":[{"title":"broken() is undefined","file":"a.rs","line":1,"priority":1,"verdict":"CONFIRMED","body":"No such function.","failure_scenario":"any build fails"}],"overall_correctness":"incorrect","overall_explanation":"One confirmed bug."}"#;
-    let reviewers = reply(server, "finder", "broken", report)
+    let report = r#"{"findings":[{"title":"broken() is undefined","file":"b.rs","line":1,"priority":1,"verdict":"CONFIRMED","body":"No such function.","failure_scenario":"any build fails"}],"overall_correctness":"incorrect","overall_explanation":"One confirmed bug."}"#;
+    let reviewers = reply(server, "finder", r"b\.rs", report)
         .expect(5)
         .create_async()
         .await;
@@ -618,7 +742,7 @@ async fn auto_run(
     // Ten calls of 1,000 prompt and 100 completion tokens at $1/M and $2/M.
     assert!((total - 10.0 * 0.0012).abs() < 1e-9, "{total}");
     // A fix turn doesn't set off another review.
-    assert!(git(&root, &["checkout", "-q", "--", "a.rs"]));
+    std::fs::remove_file(root.join("b.rs")).unwrap();
 
     // --- The same lineup under a cap the planning turn already exceeds. -----
     let capped = service.new_session().await.unwrap().session_id;

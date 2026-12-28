@@ -58,6 +58,10 @@ fn seed(rates: impl IntoIterator<Item = (String, ModelPricing)>) {
 /// completion picker's price tags, the lanes of a fleet on another model)
 /// read rates without their own request.
 pub(crate) async fn warm_for(base_url: &str, model: &str) {
+    // Tests never read the user's real key or cache rates for the process.
+    if cfg!(test) {
+        return;
+    }
     if FETCHED.load(Ordering::Relaxed) && cached(model).is_some() {
         return;
     }

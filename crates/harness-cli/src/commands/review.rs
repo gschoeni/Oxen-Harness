@@ -12,7 +12,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use anyhow::Result;
+use anyhow::{bail, Result};
 use harness_agent::Agent;
 use harness_review::{
     session_exchange, ReviewConfig, ReviewError, ReviewEvent, ReviewReport, ReviewRunner,
@@ -25,8 +25,36 @@ use crate::render::TurnRenderer;
 use crate::theme::Ui;
 use crate::turn::human_tokens;
 
-/// Handle an in-REPL `/code-review ...` command. Returns `Ok(true)` if a
-/// running review was interrupted (Ctrl-C), so the REPL should end the session.
+/// How a review ended. Everything here has already been shown to the user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ReviewOutcome {
+    /// It ran to the end and its report is in the conversation.
+    Reported,
+    /// It ran, but the report couldn't be read as findings, so nothing is
+    /// known about the change.
+    Unreadable,
+    NothingToReview,
+    /// The user stopped it.
+    Stopped,
+    Failed(String),
+}
+
+impl ReviewOutcome {
+    /// Why a run that depends on the review can't call itself done, with
+    /// nobody there to have read the screen.
+    pub(crate) fn require_reviewed(&self) -> Result<()> {
+        let why = match self {
+            ReviewOutcome::Reported | ReviewOutcome::NothingToReview => return Ok(()),
+            ReviewOutcome::Unreadable => "its report couldn't be read",
+            ReviewOutcome::Stopped => "it was stopped",
+            ReviewOutcome::Failed(why) => why,
+        };
+        bail!("Incomplete: the changes were made but not reviewed ({why})")
+    }
+}
+
+/// Handle an in-REPL `/code-review ...` command. Returns `Ok(true)` when the
+/// REPL should end the session; stopping a review keeps it.
 pub async fn handle_repl(
     rest: Option<String>,
     agent: &mut Agent,
@@ -60,27 +88,27 @@ pub async fn handle_repl(
             ReviewTarget::BaseBranch(branch.to_string())
         }
     };
-    run(target, agent, ui, workspace_root).await
+    run(target, agent, ui, workspace_root).await?;
+    Ok(false)
 }
 
 /// Review the uncommitted changes: what an auto lineup runs after a turn
-/// that changed the tree. Returns `Ok(true)` if the user interrupted.
+/// that changed the tree.
 pub(crate) async fn run_uncommitted(
     agent: &mut Agent,
     ui: &Ui,
     workspace_root: &Path,
-) -> Result<bool> {
+) -> Result<ReviewOutcome> {
     run(ReviewTarget::Uncommitted, agent, ui, workspace_root).await
 }
 
-/// Run the pipeline to completion, streaming progress. Returns `Ok(true)` if
-/// the user interrupted with Ctrl-C.
+/// Run the pipeline to completion, streaming progress.
 async fn run(
     target: ReviewTarget,
     agent: &mut Agent,
     ui: &Ui,
     workspace_root: &Path,
-) -> Result<bool> {
+) -> Result<ReviewOutcome> {
     let config = ReviewConfig::load();
     let steps: Vec<String> = config
         .resolved_steps()
@@ -176,7 +204,11 @@ async fn run(
                     ui.dim("the findings are in the conversation — ask to fix by number, e.g. `fix 1 and 2`"),
                 );
             }
-            Ok(false)
+            Ok(if report.parsed {
+                ReviewOutcome::Reported
+            } else {
+                ReviewOutcome::Unreadable
+            })
         }
         Err(ReviewError::NothingToReview) => {
             println!(
@@ -184,7 +216,7 @@ async fn run(
                 ui.green("✓"),
                 ui.dim("nothing to review — the target has no changes"),
             );
-            Ok(false)
+            Ok(ReviewOutcome::NothingToReview)
         }
         Err(ReviewError::Cancelled { tokens_used }) => {
             println!(
@@ -201,7 +233,7 @@ async fn run(
                     )),
                 );
             }
-            Ok(false)
+            Ok(ReviewOutcome::Stopped)
         }
         Err(e) => {
             println!(
@@ -209,7 +241,7 @@ async fn run(
                 ui.red("✗"),
                 ui.dim(&format!("review failed: {e}"))
             );
-            Ok(false)
+            Ok(ReviewOutcome::Failed(e.to_string()))
         }
     }
 }
@@ -448,6 +480,22 @@ fn ref_exists(root: &Path, name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_review_that_ran_lets_an_unattended_run_call_itself_done() {
+        assert!(ReviewOutcome::Reported.require_reviewed().is_ok());
+        assert!(ReviewOutcome::NothingToReview.require_reviewed().is_ok());
+        assert!(ReviewOutcome::Unreadable.require_reviewed().is_err());
+        assert!(ReviewOutcome::Stopped.require_reviewed().is_err());
+        let error = ReviewOutcome::Failed("the endpoint returned 502".into())
+            .require_reviewed()
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("not reviewed") && error.contains("the endpoint returned 502"),
+            "{error}"
+        );
+    }
 
     #[test]
     fn ref_exists_accepts_real_refs_and_rejects_junk() {

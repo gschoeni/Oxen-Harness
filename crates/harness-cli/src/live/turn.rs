@@ -21,7 +21,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use crate::queue::MessageQueue;
 use crate::render::truncate;
 use crate::theme::Ui;
-use crate::turn::MeterFacts;
+use crate::turn::{MeterFacts, TurnEnded};
 
 use crate::interrupt::{arm_notice, interrupted_lines, CtrlC, ExitGuard};
 
@@ -37,9 +37,12 @@ use super::Live;
 /// dangling turn), then drain any queued prompts in order, all under a single
 /// owned live terminal so the composer stays pinned across the whole sequence.
 ///
-/// Returns `(end_session, draft)`: `end_session` is true when the user asked to
-/// quit (Ctrl-D on an empty composer); Ctrl-C only cancels the in-flight turn
-/// and hands back to the idle prompt. `draft` is whatever unsent text was left
+/// With `drain` off it runs `first` alone and leaves the queue, and a message
+/// sent now, for the caller to run.
+///
+/// Returns `(ended, draft)`: [`TurnEnded::Exit`] when the user asked to quit
+/// (Ctrl-D on an empty composer); Ctrl-C only cancels the in-flight turn and
+/// hands back to the idle prompt. `draft` is whatever unsent text was left
 /// in the composer, so the caller can seed the idle prompt with it (a
 /// half-typed next message isn't lost when the turn ends or is interrupted).
 /// `seed` pre-fills the composer: a draft the user was writing when a
@@ -50,7 +53,8 @@ pub(crate) async fn run_prompt(
     ui: &Ui,
     queue: &mut MessageQueue,
     seed: &str,
-) -> Result<(bool, String)> {
+    drain: bool,
+) -> Result<(TurnEnded, String)> {
     let term = LiveTerminal::new(ui.decorates())?;
     let (rows, cols) = (term.rows, term.cols);
     // While the composer owns the terminal, a `spawn_agents` fleet must paint
@@ -82,7 +86,7 @@ pub(crate) async fn run_prompt(
     }
 
     let mut next = Some(first);
-    let mut exit = false;
+    let mut ended = TurnEnded::Ran;
     while let Some(request) = next.take() {
         match run_one_turn(agent, &request, &state, &mut rx, queue, &paused).await {
             TurnOutcome::Interrupted => {
@@ -95,6 +99,7 @@ pub(crate) async fn run_prompt(
                     s.print_line(&line);
                 }
                 s.render();
+                ended = TurnEnded::Stopped;
                 break;
             }
             TurnOutcome::Done(result) => {
@@ -124,7 +129,7 @@ pub(crate) async fn run_prompt(
                 }
                 // Auto-drain: send the next stacked message (more may still be
                 // typed while it runs — they just keep stacking onto the queue).
-                if let Some(msg) = queue.pop_front() {
+                if let Some(msg) = drain.then(|| queue.pop_front()).flatten() {
                     let mut s = state.borrow_mut();
                     s.sync_queue(queue.items());
                     s.print_line(&format!(
@@ -144,10 +149,14 @@ pub(crate) async fn run_prompt(
                     ui.cream(&truncate(msg.lines().next().unwrap_or(&msg), 80)),
                 ));
                 s.render();
+                if !drain {
+                    ended = TurnEnded::SendNow(msg);
+                    break;
+                }
                 next = Some(crate::turn::TurnRequest::Prompt(msg));
             }
             TurnOutcome::Exit => {
-                exit = true;
+                ended = TurnEnded::Exit;
                 break;
             }
         }
@@ -159,7 +168,7 @@ pub(crate) async fn run_prompt(
     let needs_brave_key = state.borrow().needs_brave_key;
     // Capture any half-typed message so the idle prompt can keep it (unless the
     // session is ending, where it's moot).
-    let draft = if exit {
+    let draft = if ended == TurnEnded::Exit {
         String::new()
     } else {
         state.borrow().composer_draft()
@@ -177,7 +186,7 @@ pub(crate) async fn run_prompt(
     if needs_brave_key {
         crate::brave::prompt_after_failed_search(ui);
     }
-    Ok((exit, draft))
+    Ok((ended, draft))
 }
 
 /// The result of reading one submission at the idle prompt.

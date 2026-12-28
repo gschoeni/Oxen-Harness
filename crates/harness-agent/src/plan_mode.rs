@@ -12,6 +12,9 @@
 
 use std::path::{Path, PathBuf};
 
+use harness_llm::types::ToolCall;
+use harness_tools::fs::{EDIT_FILE_TOOL, WRITE_FILE_TOOL};
+
 use crate::{plan_approved_prompt, Agent, AgentError, PLAN_MODE_ENTER, PLAN_MODE_EXIT};
 
 /// Plan mode's one writable directory, relative to the workspace root. Must
@@ -145,17 +148,33 @@ pub fn confined_plan(workspace: &Path, given: &str) -> Result<PathBuf, PlanModeE
 
 impl Agent {
     /// The plan file this agent's latest turn wrote, if it wrote one: the
-    /// last tool call of the turn whose `path` argument is a file in the
-    /// plans directory. Read from the agent's own transcript, so another
+    /// last write or edit of the turn that succeeded on a file in the plans
+    /// directory. Reading an old plan, or failing to change one, doesn't
+    /// make it this turn's. Read from the agent's own transcript, so another
     /// chat planning in the same workspace at the same time can never have
     /// its plan mistaken for this one's.
     pub fn plan_written_this_turn(&self, workspace: &Path) -> Option<PathBuf> {
-        self.messages()
-            .iter()
-            .rev()
-            .take_while(|message| message.role != "user")
+        let turn = || {
+            self.messages()
+                .iter()
+                .rev()
+                .take_while(|message| message.role != "user")
+        };
+        let succeeded = |call: &ToolCall| {
+            turn()
+                .find(|message| message.tool_call_id.as_deref() == Some(call.id.as_str()))
+                .and_then(|result| result.content_text())
+                .is_some_and(|text| !text.starts_with("tool error"))
+        };
+        turn()
             .filter_map(|message| message.tool_calls.as_ref())
             .flat_map(|calls| calls.iter().rev())
+            .filter(|call| {
+                matches!(
+                    call.function.name.as_str(),
+                    WRITE_FILE_TOOL | EDIT_FILE_TOOL
+                ) && succeeded(call)
+            })
             .filter_map(|call| call.function.parsed_arguments().ok())
             .filter_map(|args| args.get("path")?.as_str().map(str::to_owned))
             .find_map(|path| confined_plan(workspace, &path).ok())
@@ -362,7 +381,7 @@ mod tests {
 
     #[test]
     fn a_turns_plan_is_the_one_its_own_tool_calls_wrote() {
-        use harness_llm::types::{FunctionCall, ToolCall};
+        use harness_llm::types::FunctionCall;
         use harness_llm::ChatMessage;
 
         let ws = tempfile::tempdir().unwrap();
@@ -372,11 +391,11 @@ mod tests {
         // Another chat, planning in the same workspace, wrote this one later.
         std::fs::write(dir.join("theirs.md"), "# theirs").unwrap();
         let mut agent = agent(ws.path(), false);
-        let wrote = |path: &str| ToolCall {
-            id: "c1".into(),
+        let call = |id: &str, tool: &str, path: &str| ToolCall {
+            id: id.into(),
             kind: "function".into(),
             function: FunctionCall {
-                name: "write_file".into(),
+                name: tool.into(),
                 arguments: serde_json::json!({ "path": path, "content": "x" }).to_string(),
             },
         };
@@ -385,20 +404,47 @@ mod tests {
         agent.inject_exchange("plan it", "done").unwrap();
         assert_eq!(agent.plan_written_this_turn(ws.path()), None);
 
-        let call = ChatMessage::assistant_with_tools(
-            String::new(),
-            vec![wrote("src/lib.rs"), wrote(".oxen-harness/plans/mine.md")],
+        let mut turn = |calls: Vec<(ToolCall, &str)>| {
+            agent.push(ChatMessage::user("plan the cache")).unwrap();
+            let (calls, results): (Vec<_>, Vec<_>) = calls
+                .into_iter()
+                .map(|(call, result)| {
+                    let result = ChatMessage::tool_result(call.id.clone(), result);
+                    (call, result)
+                })
+                .unzip();
+            agent
+                .push(ChatMessage::assistant_with_tools(String::new(), calls))
+                .unwrap();
+            for result in results {
+                agent.push(result).unwrap();
+            }
+            agent.push(ChatMessage::assistant("Done.")).unwrap();
+            agent.plan_written_this_turn(ws.path())
+        };
+        const MINE: &str = ".oxen-harness/plans/mine.md";
+        const THEIRS: &str = ".oxen-harness/plans/theirs.md";
+
+        // Reading an old plan, or failing to change it, writes no plan.
+        assert_eq!(turn(vec![(call("c1", "read_file", MINE), "# mine")]), None);
+        assert_eq!(
+            turn(vec![(
+                call("c2", "edit_file", MINE),
+                "tool error: old_string not found"
+            )]),
+            None
         );
-        agent.push(ChatMessage::user("plan the cache")).unwrap();
-        agent.push(call).unwrap();
-        agent
-            .push(ChatMessage::tool_result("c1", "wrote 6 bytes"))
-            .unwrap();
-        agent
-            .push(ChatMessage::assistant("The plan is ready."))
-            .unwrap();
-        let plan = agent.plan_written_this_turn(ws.path()).unwrap();
-        assert!(plan.ends_with(".oxen-harness/plans/mine.md"), "{plan:?}");
+        // The plan written is the turn's, even when another is read after it.
+        let plan = turn(vec![
+            (call("c3", "write_file", "src/lib.rs"), "wrote 1 byte"),
+            (call("c4", "write_file", MINE), "wrote 1 byte"),
+            (call("c5", "read_file", THEIRS), "# theirs"),
+        ])
+        .unwrap();
+        assert!(plan.ends_with(MINE), "{plan:?}");
+        // Revising a plan counts as writing it.
+        let plan = turn(vec![(call("c6", "edit_file", MINE), "edited")]).unwrap();
+        assert!(plan.ends_with(MINE), "{plan:?}");
     }
 
     #[test]

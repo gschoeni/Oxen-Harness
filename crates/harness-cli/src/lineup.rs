@@ -501,21 +501,13 @@ pub(crate) async fn after_review(agent: &mut Agent, findings: usize, ui: &Ui) ->
 /// lineup may review them unasked. `None` for every other chat, so they
 /// never pay for the diff.
 pub(crate) fn watch_tree(agent: &Agent, unattended: bool) -> Option<u64> {
-    use std::hash::{Hash, Hasher};
     let current = chat(agent)?;
     if !(current.lineup.auto || unattended) {
         return None;
     }
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    match harness_review::resolve_target(
-        &workspace(agent),
-        harness_review::ReviewTarget::Uncommitted,
-    ) {
-        Ok(input) => input.diff.hash(&mut hasher),
-        // A clean tree, or no repository: one fixed value.
-        Err(_) => 0u8.hash(&mut hasher),
-    }
-    Some(hasher.finish())
+    // No repository: one fixed value, so "nothing to review" reads as
+    // unchanged.
+    Some(harness_review::tree_fingerprint(&workspace(agent)).unwrap_or(0))
 }
 
 /// What follows a turn that just finished.
@@ -527,6 +519,12 @@ pub(crate) enum Next {
     Turn(String),
     /// Review what the turn changed.
     Review,
+}
+
+/// Whether this chat's lineup has a dollar cap that rules out `next`, saying
+/// why. For spending that isn't a stage of the lineup's own.
+pub(crate) fn cap_stops(agent: &Agent, next: &str, ui: &Ui) -> bool {
+    chat(agent).is_some_and(|current| over_cap(agent, &current, next, ui))
 }
 
 /// Whether an unattended run must stop before `next` because of its
@@ -921,18 +919,22 @@ async fn move_to(agent: &mut Agent, stage: Stage, ui: &Ui) -> Result<()> {
     enter_stage(agent, &mut current, stage, "stage chosen", ui).await
 }
 
-/// Change the chat's lineup in place and save it where it came from.
+/// Change the chat's lineup in place, and save it where it came from. An
+/// unsaved lineup came from nowhere: a saved one that shares its name is
+/// somebody else's, and stays as it is.
 fn edit_current(agent: &mut Agent, ui: &Ui, change: impl FnOnce(&mut Lineup)) -> Result<()> {
     let mut current = chat(agent).ok_or_else(|| anyhow!("this chat isn't on a lineup"))?;
     change(&mut current.lineup);
     current.lineup.check()?;
-    let files = files(agent);
-    if let Some(entry) = files
-        .list()
-        .into_iter()
-        .find(|e| e.lineup.name.eq_ignore_ascii_case(&current.lineup.name))
-    {
-        files.save(entry.scope, &current.lineup)?;
+    if current.saved {
+        let files = files(agent);
+        if let Some(entry) = files
+            .list()
+            .into_iter()
+            .find(|e| e.lineup.name.eq_ignore_ascii_case(&current.lineup.name))
+        {
+            files.save(entry.scope, &current.lineup)?;
+        }
     }
     save(agent, &current)?;
     print_seats(&current, ui);
@@ -1180,6 +1182,11 @@ mod tests {
 
     /// An agent with a permission gate, so plan mode can lock its tree.
     fn gated_agent_in(workspace: &Path) -> Agent {
+        gated_agent_at("http://127.0.0.1:1", workspace)
+    }
+
+    /// [`gated_agent_in`], with its model calls going to `url`.
+    fn gated_agent_at(url: &str, workspace: &Path) -> Agent {
         let store = Arc::new(HistoryStore::open_in_memory().unwrap());
         let session = store
             .create_session(&SessionMeta {
@@ -1189,8 +1196,10 @@ mod tests {
             })
             .unwrap();
         Agent::new(
-            OxenClient::new("http://127.0.0.1:1", "k", "chat-model"),
-            ToolRegistry::new(),
+            OxenClient::new(url, "k", "chat-model"),
+            ToolRegistry::default_for_workspace(
+                harness_tools::sandbox::Workspace::new(workspace).unwrap(),
+            ),
             store,
             session,
             AgentConfig {
@@ -1361,6 +1370,117 @@ mod tests {
             .unwrap();
         assert_eq!(next, Next::Wait);
         assert!(watch_tree(&agent, false).is_none(), "no diff is taken");
+    }
+
+    fn answers(server: &mut mockito::Server, marker: &str) -> mockito::Mock {
+        let line = |value: serde_json::Value| format!("data: {value}\n\n");
+        server
+            .mock("POST", "/chat/completions")
+            .match_body(mockito::Matcher::Regex(marker.into()))
+            .with_header("content-type", "text/event-stream")
+            .with_body(format!(
+                "{}{}data: [DONE]\n\n",
+                line(serde_json::json!({
+                    "choices": [{"index": 0, "delta": {"content": "ok"}, "finish_reason": "stop"}]
+                })),
+                line(serde_json::json!({
+                    "choices": [],
+                    "usage": {"prompt_tokens": 10, "completion_tokens": 1, "total_tokens": 11}
+                })),
+            ))
+    }
+
+    #[tokio::test]
+    async fn a_stacked_message_settles_its_own_stage() {
+        let ws = tempfile::tempdir().unwrap();
+        let mut server = mockito::Server::new_async().await;
+        let replies = answers(&mut server, "chat-model")
+            .expect(2)
+            .create_async()
+            .await;
+        let mut agent = gated_agent_at(&server.url(), ws.path());
+        // A review just found problems: one turn on the fix stage, no more.
+        let mut current = on_lineup(&agent, "implement=chat-model");
+        current.stage = Stage::Fix;
+        current.fix_next = true;
+        save(&agent, &current).unwrap();
+        let mut queue = crate::queue::MessageQueue::default();
+        queue.add("now something else");
+
+        crate::turn::run_turn_and_drain(
+            &mut agent,
+            crate::turn::TurnRequest::Prompt("fix 1 and 2".into()),
+            &Ui::plain(),
+            &mut queue,
+            &mut String::new(),
+        )
+        .await
+        .unwrap();
+        replies.assert_async().await;
+        assert!(queue.is_empty());
+        let stages: Vec<String> = agent
+            .usage_store()
+            .usage_calls(&harness_store::UsageFilter::default())
+            .unwrap()
+            .into_iter()
+            .map(|call| call.stage)
+            .collect();
+        assert_eq!(stages, ["fix", "implement"]);
+    }
+
+    #[tokio::test]
+    async fn a_repair_waits_behind_the_cap_like_any_other_turn() {
+        use clap::Parser;
+        let ws = tempfile::tempdir().unwrap();
+        let mut server = mockito::Server::new_async().await;
+        // The task itself, and not the repair.
+        let turns = answers(&mut server, "chat-model")
+            .expect(1)
+            .create_async()
+            .await;
+        let mut agent = gated_agent_at(&server.url(), ws.path());
+        agent
+            .permission_gate()
+            .unwrap()
+            .set_session_mode(harness_permissions::PermissionMode::Bypass);
+        // Nothing prices this model, so the spend can't be shown to be under.
+        on_lineup(&agent, "implement=chat-model,max=5");
+        let args =
+            crate::Args::parse_from(["oxen-harness", "-p", "x", "--coding", "--verify", "exit 3"]);
+        let code = crate::commands::print::run(
+            &mut agent,
+            &Ui::plain(),
+            "do the task".into(),
+            &args,
+            ws.path(),
+        )
+        .await;
+        assert_eq!(code, 1);
+        turns.assert_async().await;
+    }
+
+    #[test]
+    fn editing_an_unsaved_lineup_leaves_a_saved_one_of_the_same_name_alone() {
+        let ws = tempfile::tempdir().unwrap();
+        let mut agent = agent_in(ws.path());
+        let ui = Ui::plain();
+        let theirs = parse_inline(INLINE_NAME, "plan=a,implement=b").unwrap();
+        files(&agent).save(Scope::Project, &theirs).unwrap();
+
+        // `--lineup implement=…` runs under the same name, from its own copy.
+        let mine = parse_inline(INLINE_NAME, "implement=chat-model").unwrap();
+        let mut chat_state = ChatLineup::new(mine, "chat-model", false);
+        save(&agent, &chat_state).unwrap();
+        edit_current(&mut agent, &ui, |lineup| lineup.max_usd = Some(5.0)).unwrap();
+        assert_eq!(files(&agent).find(INLINE_NAME), Some(theirs.clone()));
+        assert_eq!(chat(&agent).unwrap().lineup.max_usd, Some(5.0));
+
+        // Picked from the saved ones, the edit does reach the file.
+        chat_state.lineup = theirs;
+        chat_state.saved = true;
+        save(&agent, &chat_state).unwrap();
+        edit_current(&mut agent, &ui, |lineup| lineup.auto = true).unwrap();
+        assert!(files(&agent).find(INLINE_NAME).unwrap().auto);
     }
 
     #[tokio::test]

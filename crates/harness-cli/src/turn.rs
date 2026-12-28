@@ -182,10 +182,7 @@ pub(crate) fn live_enabled(ui: &Ui) -> bool {
 /// Returns `Ok(true)` when the session should end (Ctrl-D). A Ctrl-C only
 /// cancels the running turn and its drain — the caller returns to the prompt.
 ///
-/// A chat on a lineup has its stage settled before the turn (the plan check
-/// may send the prompt to the plan stage first). An auto lineup then keeps
-/// going by itself: an approved plan runs, the changes are reviewed, and the
-/// findings fixed, each as a turn of its own.
+/// Every message takes the same path, typed or stacked: see [`run_message`].
 pub(crate) async fn run_turn_and_drain(
     agent: &mut Agent,
     request: TurnRequest,
@@ -194,95 +191,129 @@ pub(crate) async fn run_turn_and_drain(
     carryover: &mut String,
 ) -> Result<bool> {
     let mut request = request;
-    let mut reviewed = false;
     loop {
-        let watch = crate::lineup::watch_tree(agent, false);
-        if let TurnRequest::Prompt(prompt) = &request {
-            if let Err(e) = crate::lineup::before_turn(agent, Some(prompt), ui).await {
-                println!("  {} {}", ui.red("✗"), ui.dim(&format!("{e:#}")));
-                return Ok(false);
-            }
-        }
-        if run_one_and_drain(agent, request, ui, queue, carryover).await? {
-            return Ok(true);
-        }
-        // An interrupted, stopped or failed turn hands control back: nothing
-        // follows it automatically. (A Ctrl-C that lands while prose streams
-        // leaves a complete-looking transcript, so the transcript's shape
-        // alone can't tell.)
-        if ends_mid_turn(agent.messages()) || agent.last_turn_cut_short() {
-            return Ok(false);
-        }
-        let changed = watch.is_some() && crate::lineup::watch_tree(agent, false) != watch;
-        let next = crate::lineup::after_turn(agent, changed, &mut reviewed, false, ui).await;
-        request = match next {
-            Ok(crate::lineup::Next::Wait) => return Ok(false),
-            Ok(crate::lineup::Next::Turn(prompt)) => TurnRequest::Prompt(prompt),
-            Ok(crate::lineup::Next::Review) => {
-                let root = crate::lineup::workspace_of(agent);
-                if crate::commands::review::run_uncommitted(agent, ui, &root).await? {
+        request = match run_message(agent, request, ui, queue, carryover).await? {
+            TurnEnded::Exit => return Ok(true),
+            TurnEnded::Stopped => return Ok(false),
+            TurnEnded::SendNow(prompt) => TurnRequest::Prompt(prompt),
+            TurnEnded::Ran => {
+                let Some(next) = queue.pop_front() else {
                     return Ok(false);
-                }
-                match crate::lineup::fix_prompt(agent, ui) {
-                    Some(prompt) => TurnRequest::Prompt(prompt),
-                    None => return Ok(false),
-                }
-            }
-            Err(e) => {
-                println!("  {} {}", ui.red("✗"), ui.dim(&format!("{e:#}")));
-                return Ok(false);
+                };
+                println!(
+                    "  {} {}",
+                    ui.brown("▶ rolling the wagon:"),
+                    ui.cream(&truncate(&next, 80)),
+                );
+                TurnRequest::Prompt(next)
             }
         };
     }
 }
 
-/// One turn of [`run_turn_and_drain`], with its queued messages.
-async fn run_one_and_drain(
+/// One message and everything a lineup does with it. A chat on a lineup has
+/// its stage settled before the turn (the plan check may send the prompt to
+/// the plan stage first). An auto lineup then keeps going by itself: an
+/// approved plan runs, the changes are reviewed, and the findings fixed, each
+/// as a turn of its own.
+async fn run_message(
     agent: &mut Agent,
     request: TurnRequest,
     ui: &Ui,
     queue: &mut MessageQueue,
     carryover: &mut String,
-) -> Result<bool> {
-    if live_enabled(ui) {
-        // The live composer hands back any half-typed next message so the idle
-        // prompt can keep it instead of wiping it when the turn ends.
-        let (exit, draft) = live::run_prompt(agent, request, ui, queue, carryover).await?;
-        *carryover = draft;
-        return Ok(exit);
-    }
-    if matches!(
-        run_prompt(agent, &request, ui, carryover).await?,
-        PromptOutcome::Interrupted
-    ) {
-        return Ok(false);
-    }
-    while let Some(next) = queue.pop_front() {
-        println!(
-            "  {} {}",
-            ui.brown("▶ rolling the wagon:"),
-            ui.cream(&truncate(&next, 80)),
-        );
-        if matches!(
-            run_prompt(agent, &TurnRequest::Prompt(next), ui, carryover).await?,
-            PromptOutcome::Interrupted
-        ) {
-            return Ok(false);
+) -> Result<TurnEnded> {
+    let mut request = request;
+    let mut reviewed = false;
+    let mut from_user = true;
+    loop {
+        let watch = crate::lineup::watch_tree(agent, false);
+        if let TurnRequest::Prompt(prompt) = &request {
+            if let Err(e) = crate::lineup::before_turn(agent, Some(prompt), ui).await {
+                println!("  {} {}", ui.red("✗"), ui.dim(&format!("{e:#}")));
+                // The turn never started, so the message is nowhere but here:
+                // hand it back rather than make the user type it again.
+                if from_user {
+                    if carryover.trim().is_empty() {
+                        carryover.clone_from(prompt);
+                    } else {
+                        queue.push_front(prompt.clone());
+                    }
+                }
+                return Ok(TurnEnded::Stopped);
+            }
         }
+        let ended = run_one(agent, request, ui, queue, carryover).await?;
+        if !matches!(ended, TurnEnded::Ran) {
+            return Ok(ended);
+        }
+        // A stopped or failed turn is followed by nothing of the lineup's own.
+        // (A stop that lands while prose streams leaves a complete-looking
+        // transcript, so the transcript's shape alone can't tell.)
+        if ends_mid_turn(agent.messages()) || agent.last_turn_cut_short() {
+            return Ok(TurnEnded::Ran);
+        }
+        let changed = watch.is_some() && crate::lineup::watch_tree(agent, false) != watch;
+        let next = crate::lineup::after_turn(agent, changed, &mut reviewed, false, ui).await;
+        let prompt = match next {
+            Ok(crate::lineup::Next::Wait) => return Ok(TurnEnded::Ran),
+            Ok(crate::lineup::Next::Turn(prompt)) => prompt,
+            Ok(crate::lineup::Next::Review) => {
+                let root = crate::lineup::workspace_of(agent);
+                // However the review went, it has said so on screen.
+                crate::commands::review::run_uncommitted(agent, ui, &root).await?;
+                match crate::lineup::fix_prompt(agent, ui) {
+                    Some(prompt) => prompt,
+                    None => return Ok(TurnEnded::Ran),
+                }
+            }
+            Err(e) => {
+                println!("  {} {}", ui.red("✗"), ui.dim(&format!("{e:#}")));
+                return Ok(TurnEnded::Stopped);
+            }
+        };
+        request = TurnRequest::Prompt(prompt);
+        from_user = false;
     }
-    Ok(false)
 }
 
-/// How one classic-prompt turn ended.
-enum PromptOutcome {
+/// One turn, on whichever terminal is driving.
+async fn run_one(
+    agent: &mut Agent,
+    request: TurnRequest,
+    ui: &Ui,
+    queue: &mut MessageQueue,
+    carryover: &mut String,
+) -> Result<TurnEnded> {
+    if live_enabled(ui) {
+        // Without a lineup the composer drains the queue itself, so it stays
+        // on screen from one stacked message to the next. On one, each message
+        // needs its stage settled first, so it comes back here for that.
+        let drain = crate::lineup::chat(agent).is_none();
+        // The live composer hands back any half-typed next message so the idle
+        // prompt can keep it instead of wiping it when the turn ends.
+        let (ended, draft) = live::run_prompt(agent, request, ui, queue, carryover, drain).await?;
+        *carryover = draft;
+        return Ok(ended);
+    }
+    run_prompt(agent, &request, ui, carryover).await
+}
+
+/// How a turn ended, as far as what runs next is concerned.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum TurnEnded {
     /// The turn ran to completion (success or a reported failure).
     Ran,
-    /// Ctrl-C cancelled the stream — stop draining, but keep the session.
-    Interrupted,
+    /// Ctrl-C cancelled it — stop draining, but keep the session.
+    Stopped,
+    /// The user cut it short so that this message runs now.
+    SendNow(String),
+    /// The user asked to end the session.
+    Exit,
 }
 
 /// Run one turn, racing it against Ctrl-C. A Ctrl-C cancels the in-flight
-/// turn and returns [`PromptOutcome::Interrupted`] so the caller stops
+/// turn and returns [`TurnEnded::Stopped`] so the caller stops
 /// draining the queue — the session itself continues at the prompt.
 ///
 /// `carryover` seeds the next idle prompt: a retryable failure fills it with
@@ -294,7 +325,7 @@ async fn run_prompt(
     request: &TurnRequest,
     ui: &Ui,
     carryover: &mut String,
-) -> Result<PromptOutcome> {
+) -> Result<TurnEnded> {
     let (text, attachments) = match request {
         TurnRequest::Prompt(prompt) => {
             let (text, attachments, warnings) = attach::extract_attachments(prompt);
@@ -329,7 +360,7 @@ async fn run_prompt(
             for line in crate::interrupt::interrupted_lines(ui, ends_mid_turn(agent.messages())) {
                 println!("{line}");
             }
-            return Ok(PromptOutcome::Interrupted);
+            return Ok(TurnEnded::Stopped);
         }
         result = async {
             match request {
@@ -358,7 +389,7 @@ async fn run_prompt(
             if needs_brave_key {
                 brave::prompt_after_failed_search(ui);
             }
-            Ok(PromptOutcome::Ran)
+            Ok(TurnEnded::Ran)
         }
         Err(e) => {
             println!();
@@ -369,7 +400,7 @@ async fn run_prompt(
             if seeded {
                 *carryover = "/retry".to_string();
             }
-            Ok(PromptOutcome::Ran)
+            Ok(TurnEnded::Ran)
         }
     }
 }

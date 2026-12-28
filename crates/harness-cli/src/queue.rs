@@ -56,6 +56,11 @@ impl MessageQueue {
         Ok(self.items.remove(idx))
     }
 
+    /// Put a message that couldn't be sent back at the head of the line.
+    pub fn push_front(&mut self, msg: impl Into<String>) {
+        self.items.insert(0, msg.into());
+    }
+
     /// Remove and return the next message to execute.
     pub fn pop_front(&mut self) -> Option<String> {
         if self.items.is_empty() {
@@ -137,6 +142,14 @@ mod tests {
         assert_eq!(q.items(), &["two".to_string(), "one".to_string()]);
         assert!(q.move_by(1, -1).is_err()); // already at top
         assert!(q.move_by(2, 1).is_err()); // already at bottom
+    }
+
+    #[test]
+    fn a_message_put_back_goes_first() {
+        let mut q = MessageQueue::default();
+        q.add("second");
+        q.push_front("first");
+        assert_eq!(q.pop_front().as_deref(), Some("first"));
     }
 
     #[test]
