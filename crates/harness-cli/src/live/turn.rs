@@ -9,7 +9,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -29,7 +29,7 @@ use super::composer::{expand_pastes, Composer, History};
 use super::dispatch::{apply_action, Residual};
 use super::keys::KeyAction;
 use super::task_board::TaskBoard;
-use super::terminal::{spawn_input, LiveTerminal, TitleState};
+use super::terminal::{end_input, spawn_input, LiveTerminal, TitleState};
 use super::text::composer_prompt;
 use super::Live;
 
@@ -153,10 +153,9 @@ pub(crate) async fn run_prompt(
         }
     }
 
-    // Stop the input thread (its poll timeout lets it exit promptly) and join it
-    // before restoring the terminal.
-    stop.store(true, Ordering::Relaxed);
-    let _ = input.join();
+    // End the input thread (its poll timeout lets it exit promptly) before
+    // restoring the terminal.
+    end_input(&stop, input, rx);
     let needs_brave_key = state.borrow().needs_brave_key;
     // Capture any half-typed message so the idle prompt can keep it (unless the
     // session is ending, where it's moot).
@@ -422,8 +421,7 @@ pub(crate) async fn read_idle(
     };
 
     *history = state.borrow().history.entries().to_vec();
-    stop.store(true, Ordering::Relaxed);
-    let _ = input.join();
+    end_input(&stop, input, rx);
     // Erase the idle chrome (meters, divider, completion hint, composer) on
     // the way out — only conversation belongs in the scrollback, and the
     // echoed submission below prints right where the conversation left off.

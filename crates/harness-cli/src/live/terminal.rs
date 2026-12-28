@@ -3,6 +3,7 @@
 //! sequences that hand the screen to (and reclaim it from) an interactive tool,
 //! and the background thread that forwards key/resize/paste events.
 
+use std::cell::RefCell;
 use std::io::{self, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -302,14 +303,47 @@ pub(super) fn resume_sequence() -> String {
     "\x1b[?25l".to_string()
 }
 
-/// Spawn a thread that polls for terminal events and forwards them. It never
-/// writes to the terminal. `stop` ends it; while `paused`, it yields the event
+thread_local! {
+    /// Input one composer's reader took in but nobody handled before it was
+    /// torn down, held for the next composer. A turn and the idle prompt each
+    /// have their own reader, and people keep typing through the hand-off.
+    /// Thread-local because every composer runs on the REPL's own thread.
+    static UNREAD: RefCell<Vec<Event>> = const { RefCell::new(Vec::new()) };
+}
+
+/// End the input thread and keep what it read that nobody handled, so typing
+/// across the hand-off lands in the next composer.
+pub(super) fn end_input(
+    stop: &AtomicBool,
+    handle: JoinHandle<()>,
+    mut rx: UnboundedReceiver<Event>,
+) {
+    stop.store(true, Ordering::Relaxed);
+    // The thread only polls and forwards; if it panicked there is nothing more
+    // to collect than what it already sent.
+    let _ = handle.join();
+    UNREAD.with_borrow_mut(|unread| {
+        while let Ok(event) = rx.try_recv() {
+            // A click or a resize was about the screen being torn down.
+            if matches!(event, Event::Key(_) | Event::Paste(_)) {
+                unread.push(event);
+            }
+        }
+    });
+}
+
+/// Spawn a thread that polls for terminal events and forwards them, after any
+/// the last reader left unhandled. It never writes to the terminal. `stop` ends it; while `paused`, it yields the event
 /// stream (so an interactive tool can read keys itself).
 pub(super) fn spawn_input(
     stop: &Arc<AtomicBool>,
     paused: &Arc<AtomicBool>,
 ) -> (UnboundedReceiver<Event>, JoinHandle<()>) {
     let (tx, rx): (UnboundedSender<Event>, UnboundedReceiver<Event>) = mpsc::unbounded_channel();
+    for event in UNREAD.take() {
+        // `rx` is still in hand, so the channel can't be closed.
+        let _ = tx.send(event);
+    }
     let stop = stop.clone();
     let paused = paused.clone();
     let handle = thread::spawn(move || {
@@ -341,6 +375,35 @@ pub(super) fn spawn_input(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typing_through_a_hand_off_reaches_the_next_reader_once() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let key = |c| Event::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+        // Paused, so neither thread touches the test runner's own terminal.
+        let paused = Arc::new(AtomicBool::new(true));
+        let stopped = Arc::new(AtomicBool::new(true));
+
+        let (tx, rx) = mpsc::unbounded_channel();
+        for event in [
+            key('h'),
+            Event::Resize(80, 24),
+            Event::Paste("i there".into()),
+        ] {
+            tx.send(event).unwrap();
+        }
+        end_input(&stopped, thread::spawn(|| {}), rx);
+
+        let (mut next, handle) = spawn_input(&stopped, &paused);
+        assert_eq!(next.try_recv().unwrap(), key('h'));
+        assert_eq!(next.try_recv().unwrap(), Event::Paste("i there".into()));
+        assert!(next.try_recv().is_err(), "the resize is dropped");
+        end_input(&stopped, handle, next);
+
+        let (mut last, handle) = spawn_input(&stopped, &paused);
+        assert!(last.try_recv().is_err(), "handled input is not replayed");
+        end_input(&stopped, handle, last);
+    }
 
     #[test]
     fn suspend_sequence_clears_the_whole_reserved_area_for_the_picker() {
