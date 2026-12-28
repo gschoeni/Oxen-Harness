@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Button, Modal, Spinner } from "../../components/ui";
 import { usageReport } from "../../lib/ipc";
 import type { UsageReport } from "../../lib/types";
+import { SpendBars } from "./SpendBars";
 import { SpendTable } from "./SpendTable";
 import "./combos.css";
 
@@ -80,7 +81,10 @@ export function ChatSpend({
               {error}
             </p>
           ) : report ? (
-            <SpendTable report={report} caption={`This chat's spend by ${by}`} />
+            <>
+              <SpendBars report={report} />
+              <SpendTable report={report} caption={`This chat's spend by ${by}`} />
+            </>
           ) : (
             <Spinner />
           )}

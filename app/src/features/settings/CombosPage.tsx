@@ -7,6 +7,7 @@ import { useStore } from "../../lib/store";
 import { useModelName } from "../../lib/useModelName";
 import type { ComboEntry, UsageReport } from "../../lib/types";
 import { ComboBuilder } from "../combos/ComboBuilder";
+import { SpendBars } from "../combos/SpendBars";
 import { SpendTable } from "../combos/SpendTable";
 import "../combos/combos.css";
 
@@ -136,12 +137,14 @@ export function CombosPage() {
             Every model call is recorded with the combo and stage that made it, at the price in
             force when it ran. Subagents count toward the chat that started them.
           </p>
+          <SpendBars report={byCombo} />
           <SpendTable report={byCombo} caption="Spend by combo" />
         </section>
       )}
       {ranOne(byStage) && byStage && (
         <section className="settings-section">
           <div className="settings-label">Spend by stage</div>
+          <SpendBars report={byStage} />
           <SpendTable report={byStage} caption="Spend by stage" />
         </section>
       )}

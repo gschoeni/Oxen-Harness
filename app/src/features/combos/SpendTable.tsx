@@ -3,7 +3,7 @@ import type { UsageReport, UsageReportRow } from "../../lib/types";
 import "./combos.css";
 
 /** Token counts in the unit a person compares: `950`, `12.4K`, `1.2M`. */
-function tokens(n: number): string {
+export function tokens(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
   if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
   return String(n);

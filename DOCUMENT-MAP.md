@@ -142,7 +142,7 @@ oxen-harness/
 - `crates/harness-review/src/fingerprint.rs` — whether a turn changed the working tree, for hosts that review unasked.
 - `crates/harness-host/src/combo.rs` and `crates/harness-cli/src/combo.rs` — each host's side of combos: swapping the agent between stage models, auto runs, the dollar cap, `/combo`.
 - `crates/harness-host/src/stage_log.rs` — which stage and model did each stretch of a chat, read back from the usage ledger; the desktop draws it with `app/src/features/chat/StageMark.tsx`.
-- `app/src/features/combos/` — the desktop's combo builder, stage picker, plan button and plan card, and the spend-by-stage table.
+- `app/src/features/combos/` — the desktop's combo builder, stage picker, plan button and plan card, and the spend views (`SpendBars.tsx` draws tokens against cost, `SpendTable.tsx` holds the figures).
 - `scripts/mock-combo-endpoint.py` — an offline model endpoint that answers by model name, for trying combos with no key or spend.
 - `plans/combos.md` — named sets of stage models (plan, implement, review, verify, fix): decisions, cost-tracking rules, and build order.
 - `plans/harbor-pilot-2026-12-23.md` — pilot results, discarded experiments, limitations and release checks.

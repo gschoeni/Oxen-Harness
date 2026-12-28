@@ -123,6 +123,138 @@ p.combo-problems {
 }
 
 /* Spend by stage (the meter's breakdown and Settings → Models → Model combos). */
+/* Tokens against cost: a row per group, a column per measure. Cost wears the
+   accent; tokens stay neutral, the cached part paler. */
+.spend-bars {
+  --cached: color-mix(in srgb, var(--text-tertiary) 45%, var(--surface));
+  margin: 0 0 var(--space-4);
+}
+.spend-bars-headline {
+  margin-bottom: var(--space-3);
+  font-size: var(--text-md);
+  color: var(--text-secondary);
+}
+.spend-bars-headline strong {
+  color: var(--text);
+}
+.spend-bars-head,
+.spend-bars li {
+  display: grid;
+  grid-template-columns: minmax(0, 9.5rem) minmax(0, 1fr) minmax(0, 1fr);
+  column-gap: var(--space-4);
+  align-items: center;
+}
+.spend-bars-head {
+  padding: 0 var(--space-2);
+  font-size: var(--text-xs);
+  color: var(--text-tertiary);
+}
+.spend-key {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-left: var(--space-2);
+}
+.spend-bars ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.spend-bars li {
+  position: relative;
+  padding: var(--space-2);
+  border-radius: var(--radius-xs);
+  outline: none;
+}
+.spend-bars li:hover,
+.spend-bars li:focus-visible {
+  background: var(--surface-2);
+}
+.spend-bars-name {
+  font-size: var(--text-sm);
+  color: var(--text);
+}
+.spend-bars-name,
+.spend-bars-name small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.spend-bars-name small {
+  display: block;
+  font-size: var(--text-xs);
+  color: var(--text-tertiary);
+}
+.spend-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+/* The longest bar leaves room for its figure. */
+.spend-bar-fill {
+  display: flex;
+  gap: var(--space-half);
+  height: 14px;
+  width: max(3px, calc((100% - 4.25rem) * var(--of)));
+  border-radius: 0 var(--radius-xs) var(--radius-xs) 0;
+  overflow: hidden;
+  transform-origin: left;
+  animation: spend-bar-in 0.5s var(--ease) both;
+  animation-delay: calc(var(--row) * 45ms);
+}
+.spend-bar-fill i {
+  flex: 1 1 0;
+}
+.spend-bars .cached {
+  background: var(--cached);
+}
+.spend-bars .fresh {
+  background: var(--text-secondary);
+}
+.spend-bars .cost {
+  background: var(--accent);
+}
+.spend-bar-value {
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+.spend-bars-tip {
+  position: absolute;
+  z-index: 1;
+  top: calc(100% - var(--space-1));
+  right: var(--space-2);
+  display: none;
+  grid-template-columns: auto auto;
+  column-gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  background: var(--surface-3);
+  border: 1px solid var(--separator-strong);
+  border-radius: var(--radius-xs);
+  box-shadow: var(--shadow-2);
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+  pointer-events: none;
+}
+.spend-bars-tip b {
+  text-align: right;
+  color: var(--text);
+}
+.spend-bars li:hover .spend-bars-tip,
+.spend-bars li:focus-visible .spend-bars-tip {
+  display: grid;
+}
+@keyframes spend-bar-in {
+  from {
+    transform: scaleX(0);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .spend-bar-fill {
+    animation: none;
+  }
+}
+
 .stage-spend {
   width: 100%;
   border-collapse: collapse;
