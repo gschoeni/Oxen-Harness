@@ -604,7 +604,7 @@ impl FleetSpawner {
     }
 
     /// Bring future subagents in line with `agent` as it is now: its client,
-    /// model, limits, roles, and the lineup stage its spend is ledgered
+    /// model, limits, roles, and the combo stage its spend is ledgered
     /// under. Call it after anything that moves the live agent (a model
     /// swap, a stage change), so lanes never run on the previous model's
     /// context window.

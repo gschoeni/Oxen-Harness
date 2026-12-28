@@ -1,15 +1,15 @@
 import { describe, expect, it } from "vitest";
 import {
-  blankLineup,
-  lineupProblems,
-  lineupSummary,
+  blankCombo,
+  comboProblems,
+  comboSummary,
   stageModel,
   usdLabel,
   withStageModel,
-} from "./lineups";
-import type { Lineup } from "./types";
+} from "./combos";
+import type { Combo } from "./types";
 
-const frugal: Lineup = {
+const frugal: Combo = {
   name: "frugal",
   stages: [
     { stage: "plan", model: "fable" },
@@ -18,7 +18,7 @@ const frugal: Lineup = {
   ],
 };
 
-describe("lineups: which model a stage runs on", () => {
+describe("combos: which model a stage runs on", () => {
   it("a stage with no model takes its parent's", () => {
     expect(stageModel(frugal, "plan", "chat")).toBe("fable");
     // Verify follows review; fix follows implement.
@@ -27,16 +27,16 @@ describe("lineups: which model a stage runs on", () => {
   });
 
   it("implement with no model runs on the chat's model, and so does everything under it", () => {
-    const planner: Lineup = { name: "p", stages: [{ stage: "plan", model: "fable" }] };
+    const planner: Combo = { name: "p", stages: [{ stage: "plan", model: "fable" }] };
     expect(stageModel(planner, "implement", "chat")).toBe("chat");
     expect(stageModel(planner, "verify", "chat")).toBe("chat");
-    expect(stageModel(blankLineup("x"), "plan", "chat")).toBe("chat");
+    expect(stageModel(blankCombo("x"), "plan", "chat")).toBe("chat");
   });
 });
 
-describe("lineups: editing", () => {
+describe("combos: editing", () => {
   it("setting a model keeps stages in running order and unknown stages intact", () => {
-    const custom: Lineup = { name: "c", stages: [{ stage: "document", model: "scribe" }] };
+    const custom: Combo = { name: "c", stages: [{ stage: "document", model: "scribe" }] };
     const next = withStageModel(withStageModel(custom, "fix", "flash"), "plan", "fable");
     expect(next.stages.map((s) => s.stage)).toEqual([
       "plan",
@@ -51,7 +51,7 @@ describe("lineups: editing", () => {
   });
 
   it("reads a hand-capitalized stage as the stage it is, and writes it back normalized", () => {
-    const edited: Lineup = { name: "h", stages: [{ stage: " Plan ", model: "fable" }] };
+    const edited: Combo = { name: "h", stages: [{ stage: " Plan ", model: "fable" }] };
     expect(stageModel(edited, "plan", "chat")).toBe("fable");
     const next = withStageModel(edited, "plan", "other");
     // One plan entry, not the old one plus a new one the backend would reject.
@@ -62,32 +62,32 @@ describe("lineups: editing", () => {
   });
 
   it("a new model drops the stage's tier, the same model keeps it, and null inherits again", () => {
-    const tiered: Lineup = { name: "t", stages: [{ stage: "plan", model: "fable", tier: "ultrafast" }] };
+    const tiered: Combo = { name: "t", stages: [{ stage: "plan", model: "fable", tier: "ultrafast" }] };
     expect(withStageModel(tiered, "plan", "fable").stages[0].tier).toBe("ultrafast");
     expect(withStageModel(tiered, "plan", "other").stages[0].tier).toBeNull();
     expect(stageModel(withStageModel(tiered, "plan", null), "plan", "chat")).toBe("chat");
   });
 });
 
-describe("lineups: summary and problems", () => {
+describe("combos: summary and problems", () => {
   it("summarizes only the stages that name their own model", () => {
-    expect(lineupSummary(frugal)).toBe("plan fable · implement flash · review astra");
-    expect(lineupSummary(blankLineup("x"))).toBe("every stage on the chat's model");
+    expect(comboSummary(frugal)).toBe("plan fable · implement flash · review astra");
+    expect(comboSummary(blankCombo("x"))).toBe("every stage on the chat's model");
   });
 
   it("names what stops a save", () => {
-    expect(lineupProblems(frugal)).toEqual([]);
-    expect(lineupProblems(blankLineup(""))).toEqual([
-      "Give the lineup a name.",
+    expect(comboProblems(frugal)).toEqual([]);
+    expect(comboProblems(blankCombo(""))).toEqual([
+      "Give the combo a name.",
       "Pick a model for at least one stage.",
     ]);
-    expect(lineupProblems(frugal, ["Frugal"])).toEqual(["There is already a lineup called frugal."]);
-    expect(lineupProblems({ ...frugal, name: "a=b" })).toEqual(["A name can't contain = or a comma."]);
-    expect(lineupProblems({ ...frugal, max_usd: 0 })).toEqual(["The spending cap must be more than $0."]);
+    expect(comboProblems(frugal, ["Frugal"])).toEqual(["There is already a combo called frugal."]);
+    expect(comboProblems({ ...frugal, name: "a=b" })).toEqual(["A name can't contain = or a comma."]);
+    expect(comboProblems({ ...frugal, max_usd: 0 })).toEqual(["The spending cap must be more than $0."]);
   });
 });
 
-describe("lineups: dollar labels", () => {
+describe("combos: dollar labels", () => {
   it("shows small amounts in full, floors with a plus, and unknown as a dash", () => {
     expect(usdLabel(1.2)).toBe("$1.20");
     expect(usdLabel(0.0014)).toBe("$0.0014");

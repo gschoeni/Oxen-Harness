@@ -76,19 +76,19 @@ pub struct SessionInfo {
     /// catalog — what a client may offer to switch to. Empty for most models.
     #[serde(default)]
     pub service_tiers: Vec<String>,
-    /// The lineup this chat runs, and the stage it is in. Absent for a chat
+    /// The combo this chat runs, and the stage it is in. Absent for a chat
     /// on a single model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub lineup: Option<LineupInfo>,
+    pub combo: Option<ComboInfo>,
     /// Whether the working tree is held read-only for planning.
     #[serde(default)]
     pub plan_mode: bool,
 }
 
-/// A chat's lineup as a client shows it: its name, the stage the chat is in,
+/// A chat's combo as a client shows it: its name, the stage the chat is in,
 /// and what every stage runs on once inheritance is settled.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct LineupInfo {
+pub struct ComboInfo {
     pub name: String,
     /// The stage the chat is in (`"plan"`, `"implement"`, `"review"`,
     /// `"verify"`, `"fix"`).
@@ -97,25 +97,25 @@ pub struct LineupInfo {
     #[serde(default)]
     pub auto: bool,
     /// Every stage, in running order.
-    pub seats: Vec<LineupSeat>,
+    pub seats: Vec<ComboSeat>,
 }
 
-/// One stage of a lineup and the model it resolves to.
+/// One stage of a combo and the model it resolves to.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct LineupSeat {
+pub struct ComboSeat {
     pub stage: String,
     pub model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tier: Option<String>,
-    /// Whether the lineup names this model for the stage itself (`false`
+    /// Whether the combo names this model for the stage itself (`false`
     /// means the stage inherits it from another stage or from the chat).
     pub own: bool,
 }
 
-/// Spend read from the usage ledger and cut one way: by lineup stage, model,
-/// lineup, session, day, or call kind. The rows always sum to the total.
+/// Spend read from the usage ledger and cut one way: by combo stage, model,
+/// combo, session, day, or call kind. The rows always sum to the total.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct UsageReport {
     /// What the rows are grouped by (`"stage"`, `"model"`, …).
@@ -129,7 +129,7 @@ pub struct UsageReport {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct UsageReportRow {
     /// The group: a stage name, a model id, a day. Empty for calls the
-    /// grouping doesn't apply to (a call outside any lineup has no stage)
+    /// grouping doesn't apply to (a call outside any combo has no stage)
     /// and for the total.
     pub key: String,
     /// The models that made the group's calls, busiest first.

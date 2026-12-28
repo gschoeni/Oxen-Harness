@@ -1,12 +1,12 @@
-//! Lineups: named sets of stage models.
+//! Combos: named sets of stage models.
 //!
-//! One model doing everything is the expensive default. A lineup says which
+//! One model doing everything is the expensive default. A combo says which
 //! model plans, which implements, which reviews, which checks the review's
 //! findings and which fixes them, so the costly model is paid only where its
-//! judgement matters. A chat picks a lineup where it would pick a model.
+//! judgement matters. A chat picks a combo where it would pick a model.
 //!
-//! Lineups live in `~/.oxen-harness/lineups.json` and, for ones a repository
-//! wants to share, in `<project>/.oxen-harness/lineups.json`. A name defined
+//! Combos live in `~/.oxen-harness/combos.json` and, for ones a repository
+//! wants to share, in `<project>/.oxen-harness/combos.json`. A name defined
 //! in both resolves to the project's.
 //!
 //! This module owns the file format, the merge, and the rule for which model
@@ -20,11 +20,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::RuntimeError;
 
-/// Schema version for `lineups.json`.
+/// Schema version for `combos.json`.
 pub const SCHEMA_VERSION: u32 = 1;
 
-/// Where a repository keeps the lineups it shares.
-pub const PROJECT_LINEUPS_FILE: &str = ".oxen-harness/lineups.json";
+/// Where a repository keeps the combos it shares.
+pub const PROJECT_COMBOS_FILE: &str = ".oxen-harness/combos.json";
 
 /// A stage of work the harness knows how to run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -91,13 +91,13 @@ impl Stage {
     }
 }
 
-/// One stage of a lineup, as written in the file. Every field but `stage`
+/// One stage of a combo, as written in the file. Every field but `stage`
 /// is optional: an entry that names no model inherits one (see
 /// [`Stage::inherits`]).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct StageSpec {
     /// The stage's name. The built-in ones are [`Stage`]'s; any other name
-    /// is kept on disk untouched so a hand-edited lineup can carry stages a
+    /// is kept on disk untouched so a hand-edited combo can carry stages a
     /// later release learns to run.
     pub stage: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -133,7 +133,7 @@ impl Utility {
 
 /// A named set of stage models.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct Lineup {
+pub struct Combo {
     pub name: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
@@ -159,11 +159,11 @@ pub struct Seat {
     pub tier: Option<String>,
 }
 
-impl Lineup {
-    /// A lineup with every built-in stage listed and nothing chosen yet, so
+impl Combo {
+    /// A combo with every built-in stage listed and nothing chosen yet, so
     /// each stage starts out on the chat's model.
     pub fn blank(name: impl Into<String>) -> Self {
-        Lineup {
+        Combo {
             name: name.into(),
             stages: Stage::ALL
                 .into_iter()
@@ -255,7 +255,7 @@ impl Lineup {
         }
     }
 
-    /// Every distinct model the lineup names, in stage order then utility.
+    /// Every distinct model the combo names, in stage order then utility.
     pub fn models(&self) -> Vec<&str> {
         let mut out: Vec<&str> = Vec::new();
         let named = self
@@ -272,7 +272,7 @@ impl Lineup {
         out
     }
 
-    /// The lineup in one line, for a picker row: each stage with a model of
+    /// The combo in one line, for a picker row: each stage with a model of
     /// its own (`plan fable · implement flash · review astra`). Stages that
     /// inherit are left out, since the line would repeat a model.
     pub fn summary(&self) -> String {
@@ -290,17 +290,17 @@ impl Lineup {
         }
     }
 
-    /// What is wrong with this lineup, in words a person can act on. Empty
+    /// What is wrong with this combo, in words a person can act on. Empty
     /// when it is fine to save.
     pub fn problems(&self) -> Vec<String> {
         let mut out = Vec::new();
         let name = self.name.trim();
         if name.is_empty() {
-            out.push("a lineup needs a name".to_string());
+            out.push("a combo needs a name".to_string());
         } else if name.chars().count() > 40 {
-            out.push("a lineup's name can be at most 40 characters".to_string());
+            out.push("a combo's name can be at most 40 characters".to_string());
         } else if name.contains(['=', ',']) || name.chars().any(char::is_control) {
-            out.push("a lineup's name can't contain `=`, `,` or control characters".to_string());
+            out.push("a combo's name can't contain `=`, `,` or control characters".to_string());
         }
         let mut seen: Vec<&str> = Vec::new();
         for spec in &self.stages {
@@ -333,12 +333,12 @@ impl Lineup {
     }
 }
 
-/// Parse a lineup written on one line: `plan=a,implement=b,review=c`, with
+/// Parse a combo written on one line: `plan=a,implement=b,review=c`, with
 /// the optional words `auto` and `max=5`, and `smol=`/`summary=` for the
-/// utility roles. What `--lineup` takes when no saved lineup has that name,
-/// and what `/lineup new NAME …` takes.
-pub fn parse_inline(name: &str, spec: &str) -> Result<Lineup, RuntimeError> {
-    let mut lineup = Lineup {
+/// utility roles. What `--combo` takes when no saved combo has that name,
+/// and what `/combo new NAME …` takes.
+pub fn parse_inline(name: &str, spec: &str) -> Result<Combo, RuntimeError> {
+    let mut combo = Combo {
         name: name.trim().to_string(),
         ..Default::default()
     };
@@ -349,7 +349,7 @@ pub fn parse_inline(name: &str, spec: &str) -> Result<Lineup, RuntimeError> {
         .filter(|p| !p.is_empty())
     {
         if part.eq_ignore_ascii_case("auto") {
-            lineup.auto = true;
+            combo.auto = true;
             continue;
         }
         let Some((key, value)) = part.split_once('=') else {
@@ -367,12 +367,12 @@ pub fn parse_inline(name: &str, spec: &str) -> Result<Lineup, RuntimeError> {
                     .trim_start_matches('$')
                     .parse()
                     .map_err(|_| invalid(format!("`{value}` isn't a dollar amount")))?;
-                lineup.max_usd = Some(cap);
+                combo.max_usd = Some(cap);
             }
-            "smol" => lineup.utility.smol = Some(value.to_string()),
-            "summary" => lineup.utility.summary = Some(value.to_string()),
+            "smol" => combo.utility.smol = Some(value.to_string()),
+            "summary" => combo.utility.summary = Some(value.to_string()),
             other => match Stage::parse(other) {
-                Some(stage) => lineup.set_model(stage, Some(value.to_string())),
+                Some(stage) => combo.set_model(stage, Some(value.to_string())),
                 None => {
                     return Err(invalid(format!(
                         "`{key}` isn't a stage; stages are plan, implement, review, verify, fix"
@@ -381,41 +381,41 @@ pub fn parse_inline(name: &str, spec: &str) -> Result<Lineup, RuntimeError> {
             },
         }
     }
-    if lineup.stages.is_empty() {
+    if combo.stages.is_empty() {
         return Err(invalid(
-            "a lineup needs at least one `stage=model`, e.g. plan=MODEL,implement=MODEL".into(),
+            "a combo needs at least one `stage=model`, e.g. plan=MODEL,implement=MODEL".into(),
         ));
     }
-    lineup.check()?;
-    Ok(lineup)
+    combo.check()?;
+    Ok(combo)
 }
 
-/// Where a lineup is saved.
+/// Where a combo is saved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Scope {
-    /// `~/.oxen-harness/lineups.json`: follows the user between projects.
+    /// `~/.oxen-harness/combos.json`: follows the user between projects.
     User,
-    /// `<project>/.oxen-harness/lineups.json`: travels with the repository.
+    /// `<project>/.oxen-harness/combos.json`: travels with the repository.
     Project,
 }
 
-/// A lineup and where it came from.
+/// A combo and where it came from.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Entry {
     #[serde(flatten)]
-    pub lineup: Lineup,
+    pub combo: Combo,
     pub scope: Scope,
 }
 
 /// The file's shape.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-struct LineupsFile {
+struct CombosFile {
     #[serde(default)]
-    lineups: Vec<Lineup>,
+    combos: Vec<Combo>,
 }
 
-/// The two files a workspace's lineups come from. Explicit, so the merge is
+/// The two files a workspace's combos come from. Explicit, so the merge is
 /// testable without pointing the process at a temp home.
 #[derive(Debug, Clone)]
 pub struct Files {
@@ -430,8 +430,8 @@ impl Files {
     /// The user's file and, when a workspace is open, the project's.
     pub fn for_workspace(workspace: Option<&Path>) -> Self {
         Files {
-            user: paths::base_dir().ok().map(|dir| dir.join("lineups.json")),
-            project: workspace.map(|root| root.join(PROJECT_LINEUPS_FILE)),
+            user: paths::base_dir().ok().map(|dir| dir.join("combos.json")),
+            project: workspace.map(|root| root.join(PROJECT_COMBOS_FILE)),
             snapshot: true,
         }
     }
@@ -439,18 +439,18 @@ impl Files {
     fn path(&self, scope: Scope) -> Result<&Path, RuntimeError> {
         match scope {
             Scope::User => self.user.as_deref().ok_or_else(|| {
-                RuntimeError::Invalid("no home directory to save a lineup in".into())
+                RuntimeError::Invalid("no home directory to save a combo in".into())
             }),
             Scope::Project => self.project.as_deref().ok_or_else(|| {
-                RuntimeError::Invalid("no project is open to save a lineup in".into())
+                RuntimeError::Invalid("no project is open to save a combo in".into())
             }),
         }
     }
 
-    /// The lineups saved in `scope`. A file that isn't there is an empty
+    /// The combos saved in `scope`. A file that isn't there is an empty
     /// list; one that is there but can't be parsed is an error, so nothing
-    /// ever saves over lineups it failed to read.
-    fn read(&self, scope: Scope) -> Result<Vec<Lineup>, RuntimeError> {
+    /// ever saves over combos it failed to read.
+    fn read(&self, scope: Scope) -> Result<Vec<Combo>, RuntimeError> {
         let Ok(path) = self.path(scope) else {
             return Ok(Vec::new());
         };
@@ -466,24 +466,24 @@ impl Files {
         };
         let unreadable = |e: serde_json::Error| {
             RuntimeError::Invalid(format!(
-                "{} isn't a valid lineups file ({e}); fix or remove it",
+                "{} isn't a valid combos file ({e}); fix or remove it",
                 path.display()
             ))
         };
         let value: serde_json::Value = serde_json::from_str(&text).map_err(unreadable)?;
         // The versioned envelope is flat today; an older nested one reads too.
-        let lineups = value
-            .get("lineups")
-            .or_else(|| value.get("data").and_then(|data| data.get("lineups")));
-        match lineups {
-            Some(lineups) => serde_json::from_value(lineups.clone()).map_err(unreadable),
+        let combos = value
+            .get("combos")
+            .or_else(|| value.get("data").and_then(|data| data.get("combos")));
+        match combos {
+            Some(combos) => serde_json::from_value(combos.clone()).map_err(unreadable),
             None => Ok(Vec::new()),
         }
     }
 
-    /// What is wrong with the lineup files, one line per unreadable file.
+    /// What is wrong with the combo files, one line per unreadable file.
     /// Empty when both read. [`Self::list`] leaves an unreadable file's
-    /// lineups out; this is how a front end says why.
+    /// combos out; this is how a front end says why.
     pub fn problems(&self) -> Vec<String> {
         [Scope::User, Scope::Project]
             .into_iter()
@@ -492,19 +492,19 @@ impl Files {
             .collect()
     }
 
-    /// Every lineup for this workspace, the user's first then the project's.
+    /// Every combo for this workspace, the user's first then the project's.
     /// A name in both resolves to the project's entry, in the user's slot.
     pub fn list(&self) -> Vec<Entry> {
         let mut out: Vec<Entry> = Vec::new();
         for scope in [Scope::User, Scope::Project] {
-            for lineup in self.read(scope).unwrap_or_default() {
-                if lineup.name.trim().is_empty() {
+            for combo in self.read(scope).unwrap_or_default() {
+                if combo.name.trim().is_empty() {
                     continue;
                 }
-                let entry = Entry { lineup, scope };
+                let entry = Entry { combo, scope };
                 match out
                     .iter_mut()
-                    .find(|e| same_name(&e.lineup.name, &entry.lineup.name))
+                    .find(|e| same_name(&e.combo.name, &entry.combo.name))
                 {
                     Some(existing) => *existing = entry,
                     None => out.push(entry),
@@ -514,49 +514,46 @@ impl Files {
         out
     }
 
-    /// The lineup called `name` (case ignored), if one is saved.
-    pub fn find(&self, name: &str) -> Option<Lineup> {
+    /// The combo called `name` (case ignored), if one is saved.
+    pub fn find(&self, name: &str) -> Option<Combo> {
         self.list()
             .into_iter()
-            .find(|e| same_name(&e.lineup.name, name))
-            .map(|e| e.lineup)
+            .find(|e| same_name(&e.combo.name, name))
+            .map(|e| e.combo)
     }
 
-    /// Save `lineup` in `scope`, replacing one of the same name there.
-    pub fn save(&self, scope: Scope, lineup: &Lineup) -> Result<(), RuntimeError> {
-        lineup.check()?;
+    /// Save `combo` in `scope`, replacing one of the same name there.
+    pub fn save(&self, scope: Scope, combo: &Combo) -> Result<(), RuntimeError> {
+        combo.check()?;
         let path = self.path(scope)?;
-        let mut lineups = self.read(scope)?;
-        match lineups
-            .iter_mut()
-            .find(|l| same_name(&l.name, &lineup.name))
-        {
-            Some(existing) => *existing = lineup.clone(),
-            None => lineups.push(lineup.clone()),
+        let mut combos = self.read(scope)?;
+        match combos.iter_mut().find(|l| same_name(&l.name, &combo.name)) {
+            Some(existing) => *existing = combo.clone(),
+            None => combos.push(combo.clone()),
         }
         self.write(
             scope,
             path,
-            lineups,
-            &format!("lineup: save {}", lineup.name.trim()),
+            combos,
+            &format!("combo: save {}", combo.name.trim()),
         )
     }
 
-    /// Delete the lineup called `name` from `scope`. `false` when that scope
-    /// has no such lineup.
+    /// Delete the combo called `name` from `scope`. `false` when that scope
+    /// has no such combo.
     pub fn remove(&self, scope: Scope, name: &str) -> Result<bool, RuntimeError> {
         let path = self.path(scope)?;
-        let mut lineups = self.read(scope)?;
-        let before = lineups.len();
-        lineups.retain(|l| !same_name(&l.name, name));
-        if lineups.len() == before {
+        let mut combos = self.read(scope)?;
+        let before = combos.len();
+        combos.retain(|l| !same_name(&l.name, name));
+        if combos.len() == before {
             return Ok(false);
         }
         self.write(
             scope,
             path,
-            lineups,
-            &format!("lineup: remove {}", name.trim()),
+            combos,
+            &format!("combo: remove {}", name.trim()),
         )?;
         Ok(true)
     }
@@ -565,13 +562,13 @@ impl Files {
         &self,
         scope: Scope,
         path: &Path,
-        lineups: Vec<Lineup>,
+        combos: Vec<Combo>,
         message: &str,
     ) -> Result<(), RuntimeError> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        write_versioned(path, SCHEMA_VERSION, &LineupsFile { lineups })?;
+        write_versioned(path, SCHEMA_VERSION, &CombosFile { combos })?;
         // Only the user's file lives in the versioned config repo; a
         // project's file is versioned by the project.
         if scope == Scope::User && self.snapshot {
@@ -585,19 +582,19 @@ fn same_name(a: &str, b: &str) -> bool {
     a.trim().eq_ignore_ascii_case(b.trim())
 }
 
-/// A chat's lineup, kept in its `session_state` so a resumed chat picks up
+/// A chat's combo, kept in its `session_state` so a resumed chat picks up
 /// at the stage it left.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ChatLineup {
-    /// The lineup as it was when chosen. A saved lineup of the same name
+pub struct ChatCombo {
+    /// The combo as it was when chosen. A saved combo of the same name
     /// replaces it at each stage change, so edits reach a running chat; an
-    /// unsaved one (`--lineup plan=…`) runs from this copy.
-    pub lineup: Lineup,
+    /// unsaved one (`--combo plan=…`) runs from this copy.
+    pub combo: Combo,
     /// The stage the chat is in.
     pub stage: Stage,
-    /// The model the chat was on when the lineup was chosen: what
-    /// `Implement` runs on when the lineup names no model for it, and what
-    /// the chat returns to when the lineup is turned off.
+    /// The model the chat was on when the combo was chosen: what
+    /// `Implement` runs on when the combo names no model for it, and what
+    /// the chat returns to when the combo is turned off.
     pub base_model: String,
     /// The next turn fixes review findings, then the chat returns to
     /// `Implement`.
@@ -607,8 +604,8 @@ pub struct ChatLineup {
     /// the plan check.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub plan_approved: bool,
-    /// Whether the lineup was picked from the saved ones. Only then does a
-    /// saved lineup of the same name replace this copy: an unsaved lineup
+    /// Whether the combo was picked from the saved ones. Only then does a
+    /// saved combo of the same name replace this copy: an unsaved combo
     /// that happens to share a saved one's name must keep running as given.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub saved: bool,
@@ -639,7 +636,7 @@ pub struct TurnEnd {
     pub changed_tree: bool,
     /// A review has already run for this user message.
     pub reviewed: bool,
-    /// Nobody is there to ask (a headless run): act as an auto lineup would.
+    /// Nobody is there to ask (a headless run): act as an auto combo would.
     pub unattended: bool,
 }
 
@@ -649,7 +646,7 @@ pub enum Follow {
     /// Nothing: wait for the user.
     Wait,
     /// A plan is ready. `approve` says whether to approve and run it now
-    /// (an auto lineup, an unattended run) or to offer it to the user.
+    /// (an auto combo, an unattended run) or to offer it to the user.
     PlanReady { approve: bool },
     /// An auto run is in plan mode and the turn wrote no plan to approve.
     PlanMissing,
@@ -667,15 +664,15 @@ pub enum Follow {
 ///   it is never reviewed again.
 ///
 /// Spending caps are the caller's to check before it acts on the answer.
-pub fn follow_up(chat: Option<&ChatLineup>, end: TurnEnd) -> Follow {
+pub fn follow_up(chat: Option<&ChatCombo>, end: TurnEnd) -> Follow {
     if end.cut_short {
         return Follow::Wait;
     }
-    let auto = end.unattended || chat.is_some_and(|chat| chat.lineup.auto);
+    let auto = end.unattended || chat.is_some_and(|chat| chat.combo.auto);
     if end.plan_mode {
         return match (end.wrote_plan, auto) {
             (true, approve) => Follow::PlanReady {
-                // Only a lineup has an implementing stage to hand the plan to.
+                // Only a combo has an implementing stage to hand the plan to.
                 approve: approve && chat.is_some(),
             },
             (false, true) if chat.is_some() => Follow::PlanMissing,
@@ -692,7 +689,7 @@ pub fn follow_up(chat: Option<&ChatLineup>, end: TurnEnd) -> Follow {
     }
 }
 
-/// What a chat's lineup decides for one turn (see [`ChatLineup::next_turn`]).
+/// What a chat's combo decides for one turn (see [`ChatCombo::next_turn`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TurnPlan {
     pub stage: Stage,
@@ -700,10 +697,10 @@ pub struct TurnPlan {
     pub check_for_plan: bool,
 }
 
-impl ChatLineup {
-    pub fn new(lineup: Lineup, base_model: impl Into<String>, saved: bool) -> Self {
-        ChatLineup {
-            lineup,
+impl ChatCombo {
+    pub fn new(combo: Combo, base_model: impl Into<String>, saved: bool) -> Self {
+        ChatCombo {
+            combo,
             stage: Stage::Implement,
             base_model: base_model.into(),
             fix_next: false,
@@ -714,7 +711,7 @@ impl ChatLineup {
 
     /// What `stage` runs on in this chat.
     pub fn seat(&self, stage: Stage) -> Seat {
-        self.lineup.seat(stage, &self.base_model)
+        self.combo.seat(stage, &self.base_model)
     }
 
     /// What the chat's current stage runs on.
@@ -756,14 +753,14 @@ impl ChatLineup {
         self.fix_next = true;
     }
 
-    /// Take the saved lineup of the same name, if this chat's lineup was a
+    /// Take the saved combo of the same name, if this chat's combo was a
     /// saved one and there still is one.
     pub fn refresh(&mut self, files: &Files) {
         if !self.saved {
             return;
         }
-        if let Some(saved) = files.find(&self.lineup.name) {
-            self.lineup = saved;
+        if let Some(saved) = files.find(&self.combo.name) {
+            self.combo = saved;
         }
     }
 }
@@ -774,20 +771,20 @@ mod tests {
 
     fn files(dir: &Path) -> Files {
         Files {
-            user: Some(dir.join("home/lineups.json")),
-            project: Some(dir.join("repo").join(PROJECT_LINEUPS_FILE)),
+            user: Some(dir.join("home/combos.json")),
+            project: Some(dir.join("repo").join(PROJECT_COMBOS_FILE)),
             snapshot: false,
         }
     }
 
-    fn frugal() -> Lineup {
+    fn frugal() -> Combo {
         parse_inline("frugal", "plan=fable,implement=flash,review=astra").unwrap()
     }
 
     #[test]
     fn a_stage_with_no_model_takes_its_parents_seat() {
-        let lineup = frugal();
-        let seat = |stage| lineup.seat(stage, "chat-model").model;
+        let combo = frugal();
+        let seat = |stage| combo.seat(stage, "chat-model").model;
         assert_eq!(seat(Stage::Plan), "fable");
         assert_eq!(seat(Stage::Implement), "flash");
         assert_eq!(seat(Stage::Review), "astra");
@@ -799,20 +796,20 @@ mod tests {
 
     #[test]
     fn implement_with_no_model_runs_on_the_chats_model() {
-        let lineup = parse_inline("planner", "plan=fable").unwrap();
+        let combo = parse_inline("planner", "plan=fable").unwrap();
         assert_eq!(
-            lineup.seat(Stage::Implement, "chat-model").model,
+            combo.seat(Stage::Implement, "chat-model").model,
             "chat-model"
         );
-        assert_eq!(lineup.seat(Stage::Fix, "chat-model").model, "chat-model");
-        assert_eq!(lineup.seat(Stage::Verify, "chat-model").model, "chat-model");
-        assert_eq!(lineup.seat(Stage::Plan, "chat-model").model, "fable");
+        assert_eq!(combo.seat(Stage::Fix, "chat-model").model, "chat-model");
+        assert_eq!(combo.seat(Stage::Verify, "chat-model").model, "chat-model");
+        assert_eq!(combo.seat(Stage::Plan, "chat-model").model, "fable");
     }
 
     #[test]
     fn effort_and_tier_follow_the_model_unless_the_stage_sets_its_own() {
-        let mut lineup = frugal();
-        let review = lineup
+        let mut combo = frugal();
+        let review = combo
             .stages
             .iter_mut()
             .find(|s| s.stage == "review")
@@ -820,61 +817,61 @@ mod tests {
         review.effort = Some("high".into());
         review.tier = Some("ultrafast".into());
         // Verify inherits the review seat whole…
-        let verify = lineup.seat(Stage::Verify, "c");
+        let verify = combo.seat(Stage::Verify, "c");
         assert_eq!(
             (verify.effort.as_deref(), verify.tier.as_deref()),
             (Some("high"), Some("ultrafast"))
         );
         // …until it says otherwise, and an effort alone keeps the model.
-        lineup.stages.push(StageSpec {
+        combo.stages.push(StageSpec {
             stage: "verify".into(),
             effort: Some("low".into()),
             ..Default::default()
         });
-        let verify = lineup.seat(Stage::Verify, "c");
+        let verify = combo.seat(Stage::Verify, "c");
         assert_eq!(verify.model, "astra");
         assert_eq!(verify.effort.as_deref(), Some("low"));
         // A stage with its own model starts clean: no borrowed effort.
-        lineup.set_model(Stage::Verify, Some("flash".into()));
-        let verify = lineup.seat(Stage::Verify, "c");
+        combo.set_model(Stage::Verify, Some("flash".into()));
+        let verify = combo.seat(Stage::Verify, "c");
         assert_eq!((verify.model.as_str(), verify.tier), ("flash", None));
         assert_eq!(verify.effort.as_deref(), Some("low"));
     }
 
     #[test]
     fn setting_a_model_keeps_stages_in_running_order_and_drops_a_stale_tier() {
-        let mut lineup = Lineup {
+        let mut combo = Combo {
             name: "x".into(),
             ..Default::default()
         };
-        lineup.set_model(Stage::Fix, Some("flash".into()));
-        lineup.set_model(Stage::Plan, Some("fable".into()));
-        lineup.set_model(Stage::Review, Some("astra".into()));
-        let order: Vec<&str> = lineup.stages.iter().map(|s| s.stage.as_str()).collect();
+        combo.set_model(Stage::Fix, Some("flash".into()));
+        combo.set_model(Stage::Plan, Some("fable".into()));
+        combo.set_model(Stage::Review, Some("astra".into()));
+        let order: Vec<&str> = combo.stages.iter().map(|s| s.stage.as_str()).collect();
         assert_eq!(order, ["plan", "review", "fix"]);
 
-        lineup.stages[0].tier = Some("ultrafast".into());
-        lineup.set_model(Stage::Plan, Some("fable".into()));
-        assert_eq!(lineup.stages[0].tier.as_deref(), Some("ultrafast"));
-        lineup.set_model(Stage::Plan, Some("other".into()));
-        assert_eq!(lineup.stages[0].tier, None);
-        lineup.set_model(Stage::Plan, None);
-        assert_eq!(lineup.seat(Stage::Plan, "chat").model, "chat");
+        combo.stages[0].tier = Some("ultrafast".into());
+        combo.set_model(Stage::Plan, Some("fable".into()));
+        assert_eq!(combo.stages[0].tier.as_deref(), Some("ultrafast"));
+        combo.set_model(Stage::Plan, Some("other".into()));
+        assert_eq!(combo.stages[0].tier, None);
+        combo.set_model(Stage::Plan, None);
+        assert_eq!(combo.seat(Stage::Plan, "chat").model, "chat");
     }
 
     #[test]
     fn the_one_line_form_reads_stages_roles_and_run_options() {
-        let lineup = parse_inline(
+        let combo = parse_inline(
             "night",
             "plan=fable, implement=flash review=astra smol=flash auto max=$7.50",
         )
         .unwrap();
-        assert!(lineup.auto);
-        assert_eq!(lineup.max_usd, Some(7.5));
-        assert_eq!(lineup.utility.smol.as_deref(), Some("flash"));
-        assert_eq!(lineup.models(), ["fable", "flash", "astra"]);
+        assert!(combo.auto);
+        assert_eq!(combo.max_usd, Some(7.5));
+        assert_eq!(combo.utility.smol.as_deref(), Some("flash"));
+        assert_eq!(combo.models(), ["fable", "flash", "astra"]);
         assert_eq!(
-            lineup.summary(),
+            combo.summary(),
             "plan fable · implement flash · review astra"
         );
 
@@ -887,7 +884,7 @@ mod tests {
     }
 
     #[test]
-    fn problems_are_named_so_a_bad_lineup_is_never_saved() {
+    fn problems_are_named_so_a_bad_combo_is_never_saved() {
         let dir = tempfile::tempdir().unwrap();
         let files = files(dir.path());
         let mut bad = frugal();
@@ -908,7 +905,7 @@ mod tests {
     }
 
     #[test]
-    fn a_projects_lineup_wins_over_the_users_of_the_same_name() {
+    fn a_projects_combo_wins_over_the_users_of_the_same_name() {
         let dir = tempfile::tempdir().unwrap();
         let files = files(dir.path());
         files.save(Scope::User, &frugal()).unwrap();
@@ -921,7 +918,7 @@ mod tests {
         let listed = files.list();
         let names: Vec<(&str, Scope)> = listed
             .iter()
-            .map(|e| (e.lineup.name.as_str(), e.scope))
+            .map(|e| (e.combo.name.as_str(), e.scope))
             .collect();
         assert_eq!(names, [("Frugal", Scope::Project), ("solo", Scope::User)]);
         assert_eq!(
@@ -942,23 +939,23 @@ mod tests {
     fn saving_replaces_by_name_and_the_file_round_trips_unknown_stages() {
         let dir = tempfile::tempdir().unwrap();
         let files = files(dir.path());
-        let mut lineup = frugal();
-        lineup.stages.push(StageSpec {
+        let mut combo = frugal();
+        combo.stages.push(StageSpec {
             stage: "document".into(),
             model: Some("scribe".into()),
             prompt: Some("Update the docs.".into()),
             ..Default::default()
         });
-        files.save(Scope::User, &lineup).unwrap();
-        lineup.auto = true;
-        files.save(Scope::User, &lineup).unwrap();
+        files.save(Scope::User, &combo).unwrap();
+        combo.auto = true;
+        files.save(Scope::User, &combo).unwrap();
 
         let saved = files.list();
         assert_eq!(saved.len(), 1);
-        assert!(saved[0].lineup.auto);
+        assert!(saved[0].combo.auto);
         // A stage this release can't run is kept, and never resolved.
-        assert_eq!(saved[0].lineup.stages.last().unwrap().stage, "document");
-        assert!(saved[0].lineup.problems().is_empty());
+        assert_eq!(saved[0].combo.stages.last().unwrap().stage, "document");
+        assert!(saved[0].combo.problems().is_empty());
 
         // The file holds only what was chosen: no nulls, no defaults.
         let raw = std::fs::read_to_string(files.user.as_ref().unwrap()).unwrap();
@@ -967,10 +964,10 @@ mod tests {
     }
 
     #[test]
-    fn a_chat_runs_an_unsaved_lineup_from_its_own_copy_and_follows_saved_edits() {
+    fn a_chat_runs_an_unsaved_combo_from_its_own_copy_and_follows_saved_edits() {
         let dir = tempfile::tempdir().unwrap();
         let files = files(dir.path());
-        let mut chat = ChatLineup::new(frugal(), "chat-model", true);
+        let mut chat = ChatCombo::new(frugal(), "chat-model", true);
         assert_eq!(chat.stage, Stage::Implement);
         assert_eq!(chat.current_seat().model, "flash");
 
@@ -985,18 +982,18 @@ mod tests {
         chat.refresh(&files);
         assert_eq!(chat.seat(Stage::Plan).model, "bigger");
 
-        // An unsaved lineup that only shares the name keeps running as given.
-        let mut inline = ChatLineup::new(frugal(), "chat-model", false);
+        // An unsaved combo that only shares the name keeps running as given.
+        let mut inline = ChatCombo::new(frugal(), "chat-model", false);
         inline.refresh(&files);
         assert_eq!(inline.seat(Stage::Plan).model, "fable");
 
         let json = serde_json::to_string(&chat).unwrap();
-        assert_eq!(serde_json::from_str::<ChatLineup>(&json).unwrap(), chat);
+        assert_eq!(serde_json::from_str::<ChatCombo>(&json).unwrap(), chat);
     }
 
     #[test]
     fn a_chat_plans_in_plan_mode_fixes_once_after_a_review_and_otherwise_implements() {
-        let mut chat = ChatLineup::new(frugal(), "chat-model", true);
+        let mut chat = ChatCombo::new(frugal(), "chat-model", true);
         let turn = chat.next_turn(false);
         assert_eq!(turn.stage, Stage::Implement);
         assert!(
@@ -1025,7 +1022,7 @@ mod tests {
     #[test]
     fn the_plan_check_is_skipped_when_planning_would_use_the_same_model() {
         let same = parse_inline("reviewed", "implement=flash,review=astra").unwrap();
-        let mut chat = ChatLineup::new(same, "chat-model", false);
+        let mut chat = ChatCombo::new(same, "chat-model", false);
         assert!(!chat.next_turn(false).check_for_plan);
     }
 
@@ -1046,7 +1043,7 @@ mod tests {
         let problems = files.problems();
         assert_eq!(problems.len(), 1, "{problems:?}");
         assert!(
-            problems[0].contains("isn't a valid lineups file"),
+            problems[0].contains("isn't a valid combos file"),
             "{problems:?}"
         );
 
@@ -1063,15 +1060,15 @@ mod tests {
 
     #[test]
     fn what_follows_a_turn() {
-        let gated = ChatLineup::new(frugal(), "chat-model", true);
+        let gated = ChatCombo::new(frugal(), "chat-model", true);
         let mut auto = gated.clone();
-        auto.lineup.auto = true;
+        auto.combo.auto = true;
         let changed = TurnEnd {
             changed_tree: true,
             ..Default::default()
         };
 
-        // A gated lineup never acts by itself; an auto one reviews once.
+        // A gated combo never acts by itself; an auto one reviews once.
         assert_eq!(follow_up(Some(&gated), changed), Follow::Wait);
         assert_eq!(follow_up(Some(&auto), changed), Follow::Review);
         assert_eq!(
@@ -1085,7 +1082,7 @@ mod tests {
             Follow::Wait
         );
         assert_eq!(follow_up(Some(&auto), TurnEnd::default()), Follow::Wait);
-        // A headless run has nobody to ask, whatever the lineup says.
+        // A headless run has nobody to ask, whatever the combo says.
         assert_eq!(
             follow_up(
                 Some(&gated),
@@ -1131,7 +1128,7 @@ mod tests {
             follow_up(Some(&auto), planned),
             Follow::PlanReady { approve: true }
         );
-        // A chat with no lineup still gets its plan offered.
+        // A chat with no combo still gets its plan offered.
         assert_eq!(
             follow_up(None, planned),
             Follow::PlanReady { approve: false }
@@ -1147,8 +1144,8 @@ mod tests {
     }
 
     #[test]
-    fn a_blank_lineup_lists_every_stage_and_changes_nothing() {
-        let blank = Lineup::blank("new");
+    fn a_blank_combo_lists_every_stage_and_changes_nothing() {
+        let blank = Combo::blank("new");
         assert_eq!(blank.stages.len(), 5);
         for stage in Stage::ALL {
             assert_eq!(blank.seat(stage, "chat").model, "chat");

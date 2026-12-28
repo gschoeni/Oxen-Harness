@@ -3,17 +3,17 @@ import { ChevronDown, ChevronRight, Map as MapIcon } from "lucide-react";
 import { Button, IconButton } from "../../components/ui";
 import { Markdown } from "../../components/ui/Markdown";
 import { useStore } from "../../lib/store";
-import "./lineups.css";
+import "./combos.css";
 
 /** A plan waiting for approval, shown above the composer once a plan-mode
  *  turn has written one. Approving unlocks the tree and runs the plan as the
- *  next turn (on the lineup's implementing model, when the chat has one);
+ *  next turn (on the combo's implementing model, when the chat has one);
  *  "Keep planning" puts the card away and leaves plan mode on. */
 export function PlanCard({ busy }: { busy: boolean }) {
   const session = useStore((s) => s.session?.session_id);
   const plan = useStore((s) => (s.session ? s.plans[s.session.session_id] : undefined));
   const implementer = useStore(
-    (s) => s.session?.lineup?.seats.find((seat) => seat.stage === "implement")?.model,
+    (s) => s.session?.combo?.seats.find((seat) => seat.stage === "implement")?.model,
   );
   const approvePlan = useStore((s) => s.approvePlan);
   const dismissPlan = useStore((s) => s.dismissPlan);

@@ -1,9 +1,9 @@
-//! A chat on a lineup: each stage runs on its own model, the plan check
+//! A chat on a combo: each stage runs on its own model, the plan check
 //! decides when to plan, an approved plan hands over to the implementing
-//! model, and an auto lineup runs plan → implement → review → fix by itself,
+//! model, and an auto combo runs plan → implement → review → fix by itself,
 //! with every call ledgered under its stage.
 //!
-//! Its own test binary: lineups and the remembered default live in a config
+//! Its own test binary: combos and the remembered default live in a config
 //! home no other test shares, and the scenarios run as one sequence because
 //! that home is process-wide.
 
@@ -11,11 +11,11 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use harness_host::lineup::LineupChoice;
+use harness_host::combo::ComboChoice;
 use harness_host::{EventSink, SessionService};
 use harness_llm::OxenClient;
 use harness_protocol::ProtocolEvent;
-use harness_runtime::lineups::{parse_inline, Scope};
+use harness_runtime::combos::{parse_inline, Scope};
 use harness_store::{HistoryStore, UsageFilter, UsageGroup};
 
 #[derive(Default)]
@@ -195,7 +195,7 @@ fn git(root: &Path, args: &[&str]) -> bool {
 }
 
 #[tokio::test]
-async fn a_chat_on_a_lineup_runs_each_stage_on_its_own_model() {
+async fn a_chat_on_a_combo_runs_each_stage_on_its_own_model() {
     let home = tempfile::tempdir().unwrap();
     std::env::set_var("OXEN_HARNESS_DIR", home.path());
     let mut server = mockito::Server::new_async().await;
@@ -210,7 +210,7 @@ async fn a_chat_on_a_lineup_runs_each_stage_on_its_own_model() {
     );
     let chat = service.new_session().await.unwrap();
     assert_eq!(chat.model, "base-model");
-    assert_eq!(chat.lineup, None);
+    assert_eq!(chat.combo, None);
     let chat = chat.session_id;
 
     let frugal = parse_inline(
@@ -218,37 +218,37 @@ async fn a_chat_on_a_lineup_runs_each_stage_on_its_own_model() {
         "plan=planner,implement=coder,review=finder,verify=checker,smol=tiny",
     )
     .unwrap();
-    let listed = service.save_lineup(&chat, Scope::User, &frugal).unwrap();
+    let listed = service.save_combo(&chat, Scope::User, &frugal).unwrap();
     assert_eq!(listed.len(), 1);
 
-    // --- Picking a lineup moves the chat to its implementing model. ---------
+    // --- Picking a combo moves the chat to its implementing model. ---------
     let info = service
-        .set_session_lineup(&chat, LineupChoice::Saved("Frugal".into()))
+        .set_session_combo(&chat, ComboChoice::Saved("Frugal".into()))
         .await
         .unwrap();
     assert_eq!(info.model, "coder");
-    let lineup = info.lineup.expect("the chat reports its lineup");
+    let combo = info.combo.expect("the chat reports its combo");
     assert_eq!(
-        (lineup.name.as_str(), lineup.stage.as_str()),
+        (combo.name.as_str(), combo.stage.as_str()),
         ("frugal", "implement")
     );
-    let fix = lineup.seats.iter().find(|s| s.stage == "fix").unwrap();
+    let fix = combo.seats.iter().find(|s| s.stage == "fix").unwrap();
     assert_eq!((fix.model.as_str(), fix.own), ("coder", false));
     assert_eq!(
         stages(&events.drain()),
         [("implement".to_string(), "coder".to_string())]
     );
-    // The pick is remembered as a lineup, and it leaves the model default
+    // The pick is remembered as a combo, and it leaves the model default
     // alone: a stage's model is not the user's choice of model.
     assert_eq!(
-        harness_runtime::models::selected_lineup().as_deref(),
+        harness_runtime::models::selected_combo().as_deref(),
         Some("frugal")
     );
     assert!(service
-        .set_session_lineup(&chat, LineupChoice::Saved("nope".into()))
+        .set_session_combo(&chat, ComboChoice::Saved("nope".into()))
         .await
         .unwrap_err()
-        .contains("no lineup called"));
+        .contains("no combo called"));
 
     // --- A small ask: the utility model says DIRECT, the coder answers. -----
     let check = reply(&mut server, "tiny", "TASK-SMALL", "DIRECT")
@@ -298,7 +298,7 @@ async fn a_chat_on_a_lineup_runs_each_stage_on_its_own_model() {
     let info = service.resume_session(&chat).await.unwrap().info;
     assert!(info.plan_mode);
     assert_eq!(info.model, "planner");
-    assert_eq!(info.lineup.unwrap().stage, "plan");
+    assert_eq!(info.combo.unwrap().stage, "plan");
 
     // --- Approving the plan hands over to the coder, unchecked. -------------
     let plans = workspace.path().join(".oxen-harness/plans");
@@ -368,7 +368,7 @@ async fn a_chat_on_a_lineup_runs_each_stage_on_its_own_model() {
     );
     let info = relaunched.resume_session(&chat).await.unwrap().info;
     assert_eq!(info.model, "coder");
-    assert_eq!(info.lineup.as_ref().unwrap().stage, "implement");
+    assert_eq!(info.combo.as_ref().unwrap().stage, "implement");
     let check = reply(&mut server, "tiny", "TASK-AGAIN", "DIRECT")
         .create_async()
         .await;
@@ -386,16 +386,16 @@ async fn a_chat_on_a_lineup_runs_each_stage_on_its_own_model() {
         ledger(&store, &chat).last().unwrap(),
         &row("implement", "turn", "coder")
     );
-    // New chats start on the lineup the user last picked.
+    // New chats start on the combo the user last picked.
     let fresh = relaunched.new_session().await.unwrap();
     assert_eq!(fresh.model, "coder");
-    assert_eq!(fresh.lineup.unwrap().name, "frugal");
+    assert_eq!(fresh.combo.unwrap().name, "frugal");
 
     // --- A retry continues at the recorded stage; it is not a new turn. -----
     // (Regression: the one-turn fix flag used to be spent by whatever turn
     // ran next, so a retried fix turn ran, and was billed, as implement.)
     let fixing = service.set_session_stage(&chat, "fix").await.unwrap();
-    assert_eq!(fixing.lineup.unwrap().stage, "fix");
+    assert_eq!(fixing.combo.unwrap().stage, "fix");
     let refused = server
         .mock("POST", "/chat/completions")
         .match_body(mockito::Matcher::Regex("TASK-FIX".into()))
@@ -427,10 +427,10 @@ async fn a_chat_on_a_lineup_runs_each_stage_on_its_own_model() {
         .unwrap_err()
         .contains("/code-review"));
 
-    // --- Picking a single model leaves the lineup. --------------------------
+    // --- Picking a single model leaves the combo. --------------------------
     let info = service.set_session_model(&chat, "solo").await.unwrap();
-    assert_eq!((info.model.as_str(), info.lineup), ("solo", None));
-    assert_eq!(harness_runtime::models::selected_lineup(), None);
+    assert_eq!((info.model.as_str(), info.combo), ("solo", None));
+    assert_eq!(harness_runtime::models::selected_combo(), None);
     let solo = reply(&mut server, "solo", "TASK-SOLO", "fine")
         .expect(1)
         .create_async()
@@ -445,17 +445,17 @@ async fn a_chat_on_a_lineup_runs_each_stage_on_its_own_model() {
         &row("", "turn", "solo")
     );
 
-    // --- Turning a lineup off returns the chat to the model it came from. ---
+    // --- Turning a combo off returns the chat to the model it came from. ---
     let other = service.new_session().await.unwrap().session_id;
     service
-        .set_session_lineup(&other, LineupChoice::Inline(frugal.clone()))
+        .set_session_combo(&other, ComboChoice::Inline(frugal.clone()))
         .await
         .unwrap();
     let info = service
-        .set_session_lineup(&other, LineupChoice::Off)
+        .set_session_combo(&other, ComboChoice::Off)
         .await
         .unwrap();
-    assert_eq!((info.model.as_str(), info.lineup), ("solo", None));
+    assert_eq!((info.model.as_str(), info.combo), ("solo", None));
 
     a_turn_that_could_not_start_keeps_its_message(&mut server, store.clone()).await;
     a_reopened_planning_chat_can_be_moved_off_plan(&server.url(), store.clone()).await;
@@ -485,9 +485,9 @@ async fn a_turn_that_could_not_start_keeps_its_message(
         })
         .build();
     let chat = service.new_session().await.unwrap().session_id;
-    let lineup = parse_inline("flaky", "plan=planner,implement=coder,smol=tiny").unwrap();
+    let combo = parse_inline("flaky", "plan=planner,implement=coder,smol=tiny").unwrap();
     service
-        .set_session_lineup(&chat, LineupChoice::Inline(lineup))
+        .set_session_combo(&chat, ComboChoice::Inline(combo))
         .await
         .unwrap();
     let count = |needle: &str| {
@@ -553,20 +553,20 @@ async fn a_reopened_planning_chat_can_be_moved_off_plan(url: &str, store: Arc<Hi
     };
     let first = open();
     let chat = first.new_session().await.unwrap().session_id;
-    let lineup = parse_inline("cold", "plan=planner,implement=coder").unwrap();
+    let combo = parse_inline("cold", "plan=planner,implement=coder").unwrap();
     first
-        .set_session_lineup(&chat, LineupChoice::Inline(lineup.clone()))
+        .set_session_combo(&chat, ComboChoice::Inline(combo.clone()))
         .await
         .unwrap();
     first.set_plan_mode(&chat, true).await.unwrap();
 
-    // Switching lineups on the reopened chat keeps it planning.
+    // Switching combos on the reopened chat keeps it planning.
     let info = open()
-        .set_session_lineup(&chat, LineupChoice::Inline(lineup))
+        .set_session_combo(&chat, ComboChoice::Inline(combo))
         .await
         .unwrap();
     assert!(info.plan_mode);
-    assert_eq!(info.lineup.unwrap().stage, "plan");
+    assert_eq!(info.combo.unwrap().stage, "plan");
 
     let reopened = open();
     assert!(reopened.resume_session(&chat).await.unwrap().info.plan_mode);
@@ -582,7 +582,7 @@ async fn a_reopened_planning_chat_can_be_moved_off_plan(url: &str, store: Arc<Hi
     assert_eq!(recorded, None);
 }
 
-/// An auto lineup, start to finish, in a real git checkout: the plan is
+/// An auto combo, start to finish, in a real git checkout: the plan is
 /// approved without asking, the implementing turn's changes are reviewed, and
 /// the findings are fixed, each stage on its own model and its own ledger
 /// line. Then the same run under a dollar cap it has already passed.
@@ -630,11 +630,11 @@ async fn auto_run(
     )
     .unwrap();
     service
-        .set_session_lineup(&chat, LineupChoice::Inline(night.clone()))
+        .set_session_combo(&chat, ComboChoice::Inline(night.clone()))
         .await
         .unwrap();
-    // An unsaved lineup is not remembered as the default for new chats.
-    assert_eq!(harness_runtime::models::selected_lineup(), None);
+    // An unsaved combo is not remembered as the default for new chats.
+    assert_eq!(harness_runtime::models::selected_combo(), None);
     events.drain();
 
     let _check = reply(server, "tiny", "AUTO-TASK", "PLAN")
@@ -704,7 +704,7 @@ async fn auto_run(
             if path == ".oxen-harness/plans/auto.md" && text.contains("AUTO-PLAN-BODY"))));
     assert_eq!(
         notices(&seen),
-        ["plan_check", "lineup_auto", "lineup_auto", "lineup_auto"]
+        ["plan_check", "combo_auto", "combo_auto", "combo_auto"]
     );
 
     // One report, cut by stage: every stage that ran is its own line, priced.
@@ -744,13 +744,13 @@ async fn auto_run(
     // A fix turn doesn't set off another review.
     std::fs::remove_file(root.join("b.rs")).unwrap();
 
-    // --- The same lineup under a cap the planning turn already exceeds. -----
+    // --- The same combo under a cap the planning turn already exceeds. -----
     let capped = service.new_session().await.unwrap().session_id;
     let mut tight = night;
     tight.name = "tight".into();
     tight.max_usd = Some(0.000_001);
     service
-        .set_session_lineup(&capped, LineupChoice::Inline(tight))
+        .set_session_combo(&capped, ComboChoice::Inline(tight))
         .await
         .unwrap();
     events.drain();
@@ -769,7 +769,7 @@ async fn auto_run(
     never.assert_async().await;
     let seen = events.drain();
     assert!(
-        notices(&seen).contains(&"lineup_cap".to_string()),
+        notices(&seen).contains(&"combo_cap".to_string()),
         "{seen:?}"
     );
     // The plan is still offered: the user can approve it by hand.

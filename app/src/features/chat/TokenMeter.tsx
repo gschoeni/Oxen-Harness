@@ -4,7 +4,7 @@
 // surfacing, in the TUI meter's reading order, how full the context window is,
 // what the chat has cost, and how fast the model is going.
 
-import { ChatSpend } from "../lineups/ChatSpend";
+import { ChatSpend } from "../combos/ChatSpend";
 import { advancedSettingsEnabled } from "../../lib/features";
 import { compactTokens, formatUsd } from "../../lib/format";
 import { useStore } from "../../lib/store";
@@ -34,7 +34,7 @@ export function TokenMeter() {
   const mode = useStore((s) => s.session?.compression_mode ?? "off");
   const compactions = useStore((s) => (s.session ? s.compactions[s.session.session_id] ?? 0 : 0));
   const sessionId = useStore((s) => s.session?.session_id ?? "");
-  const staged = useStore((s) => !!s.session?.lineup);
+  const staged = useStore((s) => !!s.session?.combo);
   // The chat's tree spend (subagents included), priced from settled calls in
   // the ledger. No price shows until the store has read it: a call in flight
   // can't be priced until its reply reports the cache hits, and a full-rate

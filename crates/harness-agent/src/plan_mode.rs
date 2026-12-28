@@ -8,7 +8,7 @@
 //! authoritative brief.
 //!
 //! The mechanics live here so every front end (the CLI's `/plan`, the
-//! desktop's plan button, a lineup's plan stage) behaves the same way.
+//! desktop's plan button, a combo's plan stage) behaves the same way.
 
 use std::path::{Path, PathBuf};
 

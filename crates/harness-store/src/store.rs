@@ -220,7 +220,7 @@ fn migrations() -> Migrations<'static> {
         // change can't re-price history; NULL means no rate was on hand at
         // write time, and readers price those rows from the current catalog
         // (M5's rule: an unavailable lookup is never recorded as a real $0).
-        // `lineup` and `stage` say which part of a multi-model run spent the
+        // `lineup` (now `combo`) and `stage` say which part of a multi-model run spent the
         // tokens, `requested_model` what was asked for before any fallback,
         // `turn_seq` the user message that started the turn, and
         // `request_id` joins the row to its line in `requests.jsonl`.
@@ -235,6 +235,16 @@ fn migrations() -> Migrations<'static> {
              ALTER TABLE usage_events ADD COLUMN cached_rate REAL;
              ALTER TABLE usage_events ADD COLUMN output_rate REAL;",
         ),
+        // M17 — "lineups" became "model combos" before either was released.
+        // Chats and usage recorded by builds from in between keep their combo.
+        M::up(
+            "ALTER TABLE usage_events RENAME COLUMN lineup TO combo;
+             UPDATE session_state
+                SET key = 'combo',
+                    raw_json = json_set(json_remove(raw_json, '$.lineup'),
+                                        '$.combo', json_extract(raw_json, '$.lineup'))
+              WHERE key = 'lineup' AND json_valid(raw_json);",
+        ),
     ])
 }
 
@@ -243,10 +253,10 @@ fn migrations() -> Migrations<'static> {
 /// Shape is `harness_agent`'s `SubagentResult`; the store only relays it.
 pub const LANE_STATE: &str = "lane";
 
-/// `session_state` key for a chat's lineup: which named set of stage models
-/// it runs and the stage it is in. Shape is `harness_runtime`'s `ChatLineup`;
+/// `session_state` key for a chat's combo: which named set of stage models
+/// it runs and the stage it is in. Shape is `harness_runtime`'s `ChatCombo`;
 /// the store only relays it.
-pub const LINEUP_STATE: &str = "lineup";
+pub const COMBO_STATE: &str = "combo";
 
 /// `session_state` key for a chat held in plan mode (`true`), so the
 /// read-only latch survives the chat's agent being rebuilt.
@@ -514,10 +524,10 @@ pub struct UsageDetail<'a> {
     pub latency_ms: Option<u64>,
     /// Transient-failure retries burned before this call landed.
     pub retries: u32,
-    /// The lineup the session was running, or empty for a single-model chat.
-    pub lineup: &'a str,
-    /// The lineup stage that made the call (`"plan"`, `"implement"`, …), or
-    /// empty outside a lineup.
+    /// The combo the session was running, or empty for a single-model chat.
+    pub combo: &'a str,
+    /// The combo stage that made the call (`"plan"`, `"implement"`, …), or
+    /// empty outside a combo.
     pub stage: &'a str,
     /// The model the call asked for. Differs from the row's model when a
     /// fallback answered; empty when unknown.
@@ -1594,7 +1604,7 @@ impl HistoryStore {
             "INSERT INTO usage_events
                  (model, source, prompt_tokens, completion_tokens, created_at,
                   session_id, kind, cached_prompt_tokens, cache_write_tokens,
-                  latency_ms, retries, lineup, stage, requested_model,
+                  latency_ms, retries, combo, stage, requested_model,
                   request_id, turn_seq, cost_nanos, input_rate, cached_rate,
                   output_rate)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13,
@@ -1611,7 +1621,7 @@ impl HistoryStore {
                 detail.cache_write_tokens as i64,
                 detail.latency_ms.map(|ms| ms as i64),
                 detail.retries as i64,
-                detail.lineup,
+                detail.combo,
                 detail.stage,
                 detail.requested_model,
                 detail.request_id,
@@ -3488,7 +3498,7 @@ mod tests {
         let user_version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(user_version, 16);
+        assert_eq!(user_version, 17);
     }
 
     #[test]
@@ -3514,6 +3524,7 @@ mod tests {
             "386e403e597c",
             "a5490d0a923b",
             "82e7104e71fc",
+            "02f67b473a6d",
         ];
         let mut conn = Connection::open_in_memory().unwrap();
         let mut actual = Vec::new();
@@ -3581,7 +3592,7 @@ mod tests {
     }
 
     #[test]
-    fn v15_usage_survives_upgrade_and_reopening_a_lineup_history() {
+    fn v15_usage_survives_upgrade_and_reopening_a_combo_history() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("history.sqlite");
         {
@@ -3625,6 +3636,32 @@ mod tests {
                 (2, String::new(), None)
             ]
         );
+    }
+
+    #[test]
+    fn chats_and_usage_from_before_the_combo_rename_keep_theirs() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.sqlite");
+        {
+            let mut conn = Connection::open(&path).unwrap();
+            migrations().to_version(&mut conn, 16).unwrap();
+            conn.execute_batch(
+                r#"INSERT INTO sessions (id, workspace, model, created_at) VALUES ('s', '/w', 'm', 1);
+                 INSERT INTO session_state (session_id, key, raw_json)
+                 VALUES ('s', 'lineup', '{"lineup":{"name":"frugal","auto":true},"stage":"fix"}');
+                 INSERT INTO usage_events (model, source, prompt_tokens, completion_tokens, created_at, lineup, stage)
+                 VALUES ('m', 'cli', 7, 3, 1, 'frugal', 'plan');"#,
+            )
+            .unwrap();
+        }
+        let store = HistoryStore::open(&path).unwrap();
+        let state: serde_json::Value = store.session_state("s", COMBO_STATE).unwrap().unwrap();
+        assert_eq!(
+            state,
+            serde_json::json!({"combo": {"name": "frugal", "auto": true}, "stage": "fix"})
+        );
+        let calls = store.usage_calls(&crate::UsageFilter::default()).unwrap();
+        assert_eq!(calls[0].combo, "frugal");
     }
 
     #[test]

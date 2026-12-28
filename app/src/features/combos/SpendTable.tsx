@@ -1,6 +1,6 @@
-import { usdLabel } from "../../lib/lineups";
+import { usdLabel } from "../../lib/combos";
 import type { UsageReport, UsageReportRow } from "../../lib/types";
-import "./lineups.css";
+import "./combos.css";
 
 /** Token counts in the unit a person compares: `950`, `12.4K`, `1.2M`. */
 function tokens(n: number): string {
@@ -12,7 +12,7 @@ function tokens(n: number): string {
 /** What an empty group key means for each grouping. */
 function keyLabel(by: string, key: string): string {
   if (key) return key;
-  return by === "stage" || by === "lineup" ? "(no lineup)" : "—";
+  return by === "stage" || by === "combo" ? "(no combo)" : "—";
 }
 
 function cachedShare(row: UsageReportRow): string {
@@ -20,7 +20,7 @@ function cachedShare(row: UsageReportRow): string {
   return `${Math.round((row.cached_prompt_tokens / row.prompt_tokens) * 100)}%`;
 }
 
-/** A usage report as a table: one row per stage (or model, lineup, day),
+/** A usage report as a table: one row per stage (or model, combo, day),
  *  costliest first, then the total the rows sum to. A figure with a `+` is
  *  a floor: some of its calls ran on a model with no rate on record. */
 export function SpendTable({ report, caption }: { report: UsageReport; caption?: string }) {

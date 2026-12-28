@@ -1,84 +1,84 @@
-/* Lineups: the builder dialog, the plan card, and the spend-by-stage table.
+/* Combos: the builder dialog, the plan card, and the spend-by-stage table.
    Buttons take their size from the shared tokens; nothing here sizes one. */
 
-.lineup-builder {
+.combo-builder {
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
 }
-.lineup-lede {
+.combo-lede {
   margin: 0;
   color: var(--text-secondary);
   font-size: var(--text-sm);
   line-height: 1.5;
 }
-.lineup-stages {
+.combo-stages {
   display: flex;
   flex-direction: column;
   border: 1px solid var(--separator);
   border-radius: var(--radius);
 }
-.lineup-stage {
+.combo-stage {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
   align-items: center;
   gap: var(--space-3);
   padding: var(--space-2) var(--space-3);
 }
-.lineup-stage + .lineup-stage {
+.combo-stage + .combo-stage {
   border-top: 1px solid var(--separator);
 }
-.lineup-stage-what {
+.combo-stage-what {
   display: flex;
   flex-direction: column;
   min-width: 0;
 }
-.lineup-stage-name {
+.combo-stage-name {
   font-weight: 600;
 }
-.lineup-stage-blurb {
+.combo-stage-blurb {
   color: var(--text-tertiary);
   font-size: var(--text-xs);
 }
-.lineup-stage-select {
+.combo-stage-select {
   min-width: 0;
 }
-.lineup-options {
+.combo-options {
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
 }
-.lineup-check {
+.combo-check {
   display: flex;
   align-items: flex-start;
   gap: var(--space-2);
   cursor: pointer;
 }
-.lineup-check input {
+.combo-check input {
   margin-top: var(--space-1);
 }
-.lineup-check span {
+.combo-check span {
   display: flex;
   flex-direction: column;
 }
-.lineup-check small {
+.combo-check small {
   color: var(--text-tertiary);
   font-size: var(--text-xs);
 }
-.lineup-cap {
+.combo-cap {
   max-width: 12rem;
   margin-left: calc(var(--space-4) + var(--space-1));
 }
-.lineup-problems {
+.combo-problems {
   margin: 0;
   padding-left: var(--space-4);
   color: var(--danger);
   font-size: var(--text-sm);
 }
-p.lineup-problems {
+p.combo-problems {
   padding-left: 0;
 }
-.lineup-actions {
+.combo-actions {
   display: flex;
   justify-content: flex-end;
   gap: var(--space-2);
@@ -122,7 +122,7 @@ p.lineup-problems {
   font-size: var(--text-sm);
 }
 
-/* Spend by stage (the meter's breakdown and Settings → Lineups). */
+/* Spend by stage (the meter's breakdown and Settings → Models → Model combos). */
 .stage-spend {
   width: 100%;
   border-collapse: collapse;
@@ -163,47 +163,47 @@ p.lineup-problems {
   font-size: var(--text-xs);
 }
 
-/* Settings → Lineups: the saved list. */
-.lineup-list {
+/* Settings → Models → Model combos: the saved list. */
+.combo-list {
   list-style: none;
   margin: 0;
   padding: 0;
   border: 1px solid var(--separator);
   border-radius: var(--radius);
 }
-.lineup-list:empty {
+.combo-list:empty {
   display: none;
 }
-.lineup-row {
+.combo-row {
   display: flex;
   align-items: center;
   gap: var(--space-2);
   padding: var(--space-2) var(--space-3);
 }
-.lineup-row + .lineup-row {
+.combo-row + .combo-row {
   border-top: 1px solid var(--separator);
 }
-.lineup-row-what {
+.combo-row-what {
   flex: 1;
   min-width: 0;
   display: flex;
   flex-direction: column;
 }
-.lineup-row-name {
+.combo-row-name {
   font-weight: 600;
 }
-.lineup-row-name small {
+.combo-row-name small {
   font-weight: 400;
   color: var(--text-tertiary);
 }
-.lineup-row-summary {
+.combo-row-summary {
   color: var(--text-secondary);
   font-size: var(--text-sm);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.lineup-row-current {
+.combo-row-current {
   color: var(--accent);
   font-size: var(--text-xs);
   font-weight: 600;

@@ -334,13 +334,13 @@ pub struct AgentConfig {
     /// only, and readers price those rows later from whatever catalog they
     /// have.
     pub price_book: Option<PriceBook>,
-    /// Which lineup and stage this agent's calls are ledgered under. Empty
-    /// outside a lineup. Subagents inherit it, so a review lane's spend lands
+    /// Which combo and stage this agent's calls are ledgered under. Empty
+    /// outside a combo. Subagents inherit it, so a review lane's spend lands
     /// on the review stage.
     pub usage_tags: UsageTags,
     /// How to reach a model other than the session's: its client and its
     /// limits. Asked whenever a subagent runs on a different model (a role
-    /// model, a lineup stage), so the call goes to that model's endpoint
+    /// model, a combo stage), so the call goes to that model's endpoint
     /// with that model's context window. `None` sends every model to the
     /// session's client with unknown limits.
     pub endpoints: Option<Endpoints>,
@@ -391,7 +391,7 @@ impl Endpoints {
     }
 }
 
-/// A lineup stage as an agent runs it: which stage, on which model, thinking
+/// A combo stage as an agent runs it: which stage, on which model, thinking
 /// how hard, on which service tier.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StageModel {
@@ -402,11 +402,11 @@ pub struct StageModel {
     pub tier: Option<String>,
 }
 
-/// Where in a lineup an agent's spend belongs (see `plans/lineups.md`).
+/// Where in a combo an agent's spend belongs (see `plans/combos.md`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UsageTags {
-    /// The lineup's name, or empty for a single-model chat.
-    pub lineup: String,
+    /// The combo's name, or empty for a single-model chat.
+    pub combo: String,
     /// The stage making the calls (`"plan"`, `"implement"`, …), or empty.
     pub stage: String,
 }
@@ -594,10 +594,10 @@ impl AgentConfig {
         Ok(endpoint.client.unwrap_or_else(|| session.clone()))
     }
 
-    /// [`Self::for_subagent`] for one stage of a lineup: the subagent runs on
+    /// [`Self::for_subagent`] for one stage of a combo: the subagent runs on
     /// the stage's model, effort and tier instead of the `smol` role, and its
     /// spend is ledgered under the stage. The tier is kept here, unlike a
-    /// fleet's, because a lineup names it per stage on purpose.
+    /// fleet's, because a combo names it per stage on purpose.
     pub fn for_stage(&self, stage: &StageModel) -> AgentConfig {
         let mut config = self.for_subagent();
         // `for_subagent` routed to the smol role; start again from the
@@ -820,7 +820,7 @@ mod tests {
         config.roles.smol = Some("small".into());
         config.service_tier = Some("ultrafast".into());
         config.reasoning_effort = Some("high".into());
-        config.usage_tags.lineup = "frugal".into();
+        config.usage_tags.combo = "frugal".into();
 
         let review = config.for_stage(&StageModel {
             stage: "review".into(),
@@ -835,7 +835,7 @@ mod tests {
         assert_eq!(review.service_tier, None);
         assert_eq!(
             (
-                review.usage_tags.lineup.as_str(),
+                review.usage_tags.combo.as_str(),
                 review.usage_tags.stage.as_str()
             ),
             ("frugal", "review")

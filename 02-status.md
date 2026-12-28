@@ -14,35 +14,35 @@ edit handling, build diagnostics through pipes, guest Git defaults and
 pausing new work during infrastructure failures. Model quality, latency and
 cost changes on independent workloads remain unmeasured.
 
-## Lineups and the usage ledger — 2026-12-26
+## Model combos and the usage ledger — 2026-12-26
 
-A chat can run on a **lineup**: a named model for each stage (plan,
+A chat can run on a **model combo**: a named model for each stage (plan,
 implement, review, verify, fix). Merged to `main` on 2026-12-28:
 the ledger, the engine and host, the CLI, the desktop and HTTP surfaces.
 
-- **Ledger.** Usage rows carry lineup, stage, requested model, turn, a
+- **Ledger.** Usage rows carry combo, stage, requested model, turn, a
   request id shared with `requests.jsonl`, and a frozen cost. `oxen-harness
-  usage --by stage|model|lineup|session|day|kind` (table, JSON, CSV) and
+  usage --by stage|model|combo|session|day|kind` (table, JSON, CSV) and
   `usage explain <session>`. Lost rows are reported. One pricing module.
 - **Engine.** Stage inheritance and the per-turn stage rule in
-  `harness-runtime::lineups`; per-model endpoints and limits, stage side
+  `harness-runtime::combos`; per-model endpoints and limits, stage side
   agents, shared plan mode and the plan check in `harness-agent`; per-stage
-  review models in `harness-review`; lineup, stage, plan mode, auto runs and
+  review models in `harness-review`; combo, stage, plan mode, auto runs and
   the dollar cap in `harness-host`.
-- **Surfaces.** `/lineup` and `--lineup` in the CLI; lineups in the desktop
+- **Surfaces.** `/combo` and `--combo` in the CLI; combos in the desktop
   model picker with a builder, a stage picker, plan mode with an approval
-  card, a spend breakdown behind the chat's price, Settings → Lineups; HTTP
+  card, a spend breakdown behind the chat's price, Settings → Models; HTTP
   routes and three new events.
 
 Verified: 2,071 Rust tests, 994 frontend tests, both Clippy runs, formatting,
 TypeScript and the production build. Offline against a mock endpoint: a
 headless run through all five stages with a per-stage cost table, and the
-TUI through `/lineup new`, `/lineup show`, a turn, `/usage here` and
+TUI through `/combo new`, `/combo show`, a turn, `/usage here` and
 `/usage explain`.
 
 Not verified: the desktop UI in a running app; any run against a real
 model; whether the plan check improves cost or quality over always or never
-planning (see `plans/lineups.md`). See the decision "Lineups" in
+planning (see `plans/combos.md`). See the decision "Combos" in
 `03-decisions.md`.
 
 ## Harness Leaderboard preparation — 2026-12-25
@@ -1172,7 +1172,7 @@ practice.
   `/v1/sessions/{id}/study/{profile,batch,answer}`. Nothing waits on the
   chat's turn: model calls run on a detached agent.
 - **Model:** a `study` role (`limits.json` `study_model`, `/model roles
-  study`, Settings → Cloud models → Model roles) falling back to `smol`, then
+  study`, Settings → Models → Model roles) falling back to `smol`, then
   the session model. Spend is billed to the chat under call kind `study`.
 - **Agent:** an `understanding` tool reports the level and per-region mastery
   so the model can pitch its explanations.

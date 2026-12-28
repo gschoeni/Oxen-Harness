@@ -25,6 +25,7 @@
 //!   (`AGENTS.md`, `CLAUDE.md`, Cursor/Cline rules), discovered and rendered
 //!   into the system prompt.
 
+pub mod combos;
 pub mod commands;
 pub mod compression;
 mod config;
@@ -33,7 +34,6 @@ pub mod connection;
 pub mod context_files;
 pub mod documents;
 pub mod limits;
-pub mod lineups;
 pub mod media;
 pub mod models;
 pub mod preview;

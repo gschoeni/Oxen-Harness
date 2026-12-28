@@ -82,7 +82,7 @@ oxen-harness/
     src/                     — React + TS chat UI (features/, lib/, components/).
                                  features/rules/ — the Rules settings page: RulesPage (data flow), RuleRow (a rule at rest), RuleEditor (+ the live
                                  tester that runs the agent's own regex engine), RuleChat (write a rule by talking to the model), RuleSuggestions, starters.ts.
-                                 features/settings/TeachingNav.tsx — the Tools/Skills/Rules trio header shared by all three pages.
+                                 features/settings/PageNav.tsx — the card row linking sibling Settings pages: TeachingNav.tsx (Tools/Skills/Rules) and ModelsNav.tsx (cloud, local, combos; one "Models" rail entry).
   examples/
     web-chat.html            — Dependency-free single-file web client for the HTTP
                                protocol (SSE + REST); the "build your own UI" demo.
@@ -136,14 +136,14 @@ oxen-harness/
 - `benchmarks/explorer/src/{TraceDialog.tsx,TraceTools.tsx,trace.css}` — conversation, tool inspection and JSON navigation.
 - `benchmarks/explorer/smoke.mjs` — offline Chromium checks of the production build.
 - `crates/harness-core/src/pricing.rs` — per-token rates and the cost arithmetic every crate prices with.
-- `crates/harness-store/src/{usage.rs,spend.rs}` — usage-ledger reports (by stage, model, lineup, session, day, kind; call listing) and the one module that turns ledger rows into dollars.
-- `crates/harness-runtime/src/lineups.rs` — the lineup file format, the user-plus-project merge, stage inheritance, and which stage a turn runs in.
+- `crates/harness-store/src/{usage.rs,spend.rs}` — usage-ledger reports (by stage, model, combo, session, day, kind; call listing) and the one module that turns ledger rows into dollars.
+- `crates/harness-runtime/src/combos.rs` — the combo file format, the user-plus-project merge, stage inheritance, and which stage a turn runs in.
 - `crates/harness-agent/src/{plan_mode.rs,agent/plan_check.rs}` — plan mode shared by every front end, and the one-call check that decides whether a prompt is planned first.
 - `crates/harness-review/src/fingerprint.rs` — whether a turn changed the working tree, for hosts that review unasked.
-- `crates/harness-host/src/lineup.rs` and `crates/harness-cli/src/lineup.rs` — each host's side of lineups: swapping the agent between stage models, auto runs, the dollar cap, `/lineup`.
-- `app/src/features/lineups/` — the desktop's lineup builder, stage picker, plan button and plan card, and the spend-by-stage table.
-- `scripts/mock-lineup-endpoint.py` — an offline model endpoint that answers by model name, for trying lineups with no key or spend.
-- `plans/lineups.md` — named sets of stage models (plan, implement, review, verify, fix): decisions, cost-tracking rules, and build order.
+- `crates/harness-host/src/combo.rs` and `crates/harness-cli/src/combo.rs` — each host's side of combos: swapping the agent between stage models, auto runs, the dollar cap, `/combo`.
+- `app/src/features/combos/` — the desktop's combo builder, stage picker, plan button and plan card, and the spend-by-stage table.
+- `scripts/mock-combo-endpoint.py` — an offline model endpoint that answers by model name, for trying combos with no key or spend.
+- `plans/combos.md` — named sets of stage models (plan, implement, review, verify, fix): decisions, cost-tracking rules, and build order.
 - `plans/harbor-pilot-2026-12-23.md` — pilot results, discarded experiments, limitations and release checks.
 - `plans/harness2-lessons-2026-12-23.md` — Harness² findings, HTTPX and TOML evidence, and new evaluation proposals.
 
@@ -260,7 +260,7 @@ When adding a new file to the project, update this document map.
 - `app/src/features/chat/games/studyHost.ts` — maps the cabinet's requests onto ipc for the chat on screen.
 - `app/src/features/chat/games/gameKit.tsx` — `requests` / `deliver` / `textEntry`: how a pure game reaches the backend and collects typed input.
 - `app/src/features/chat/StudyButton.tsx` — the always-present Study button at the far end of the composer toolbar; the only invitation into the study game.
-- `app/src/features/settings/ModelRoles.tsx` — Settings → Cloud models → Model roles (study, smol, summary).
+- `app/src/features/settings/ModelRoles.tsx` — Settings → Models → Model roles (study, smol, summary).
 
 ## Workbench modules and workflows
 

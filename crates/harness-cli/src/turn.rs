@@ -211,9 +211,9 @@ pub(crate) async fn run_turn_and_drain(
     }
 }
 
-/// One message and everything a lineup does with it. A chat on a lineup has
+/// One message and everything a combo does with it. A chat on a combo has
 /// its stage settled before the turn (the plan check may send the prompt to
-/// the plan stage first). An auto lineup then keeps going by itself: an
+/// the plan stage first). An auto combo then keeps going by itself: an
 /// approved plan runs, the changes are reviewed, and the findings fixed, each
 /// as a turn of its own.
 async fn run_message(
@@ -227,9 +227,9 @@ async fn run_message(
     let mut reviewed = false;
     let mut from_user = true;
     loop {
-        let watch = crate::lineup::watch_tree(agent, false);
+        let watch = crate::combo::watch_tree(agent, false);
         if let TurnRequest::Prompt(prompt) = &request {
-            if let Err(e) = crate::lineup::before_turn(agent, Some(prompt), ui).await {
+            if let Err(e) = crate::combo::before_turn(agent, Some(prompt), ui).await {
                 println!("  {} {}", ui.red("✗"), ui.dim(&format!("{e:#}")));
                 // The turn never started, so the message is nowhere but here:
                 // hand it back rather than make the user type it again.
@@ -247,23 +247,23 @@ async fn run_message(
         if !matches!(ended, TurnEnded::Ran) {
             return Ok(ended);
         }
-        // A stopped or failed turn is followed by nothing of the lineup's own.
+        // A stopped or failed turn is followed by nothing of the combo's own.
         // (A stop that lands while prose streams leaves a complete-looking
         // transcript, so the transcript's shape alone can't tell.)
         if ends_mid_turn(agent.messages()) || agent.last_turn_cut_short() {
             return Ok(TurnEnded::Ran);
         }
-        let attended = crate::lineup::Run::Attended;
-        let changed = watch.is_some() && crate::lineup::watch_tree(agent, false) != watch;
-        let next = crate::lineup::after_turn(agent, changed, &mut reviewed, attended, ui).await;
+        let attended = crate::combo::Run::Attended;
+        let changed = watch.is_some() && crate::combo::watch_tree(agent, false) != watch;
+        let next = crate::combo::after_turn(agent, changed, &mut reviewed, attended, ui).await;
         let prompt = match next {
-            Ok(crate::lineup::Next::Wait) => return Ok(TurnEnded::Ran),
-            Ok(crate::lineup::Next::Turn(prompt)) => prompt,
-            Ok(crate::lineup::Next::Review) => {
-                let root = crate::lineup::workspace_of(agent);
+            Ok(crate::combo::Next::Wait) => return Ok(TurnEnded::Ran),
+            Ok(crate::combo::Next::Turn(prompt)) => prompt,
+            Ok(crate::combo::Next::Review) => {
+                let root = crate::combo::workspace_of(agent);
                 // However the review went, it has said so on screen.
                 crate::commands::review::run_uncommitted(agent, ui, &root).await?;
-                match crate::lineup::fix_prompt(agent, attended, ui)? {
+                match crate::combo::fix_prompt(agent, attended, ui)? {
                     Some(prompt) => prompt,
                     None => return Ok(TurnEnded::Ran),
                 }
@@ -287,10 +287,10 @@ async fn run_one(
     carryover: &mut String,
 ) -> Result<TurnEnded> {
     if live_enabled(ui) {
-        // Without a lineup the composer drains the queue itself, so it stays
+        // Without a combo the composer drains the queue itself, so it stays
         // on screen from one stacked message to the next. On one, each message
         // needs its stage settled first, so it comes back here for that.
-        let drain = crate::lineup::chat(agent).is_none();
+        let drain = crate::combo::chat(agent).is_none();
         // The live composer hands back any half-typed next message so the idle
         // prompt can keep it instead of wiping it when the turn ends.
         let (ended, draft) = live::run_prompt(agent, request, ui, queue, carryover, drain).await?;

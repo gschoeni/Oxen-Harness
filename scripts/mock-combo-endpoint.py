@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""A mock model endpoint for trying lineups offline, with no API key or spend.
+"""A mock model endpoint for trying combos offline, with no API key or spend.
 
-    scripts/mock-lineup-endpoint.py 18431 /tmp/lineup-requests.log
+    scripts/mock-combo-endpoint.py 18431 /tmp/combo-requests.log
 
 It speaks the OpenAI-style streaming API the harness uses and answers by the
-request's model, so each stage of a lineup is visible:
+request's model, so each stage of a combo is visible:
 
   tiny     the plan check: PLAN for a prompt containing BIG, else DIRECT
   planner  writes .oxen-harness/plans/feature.md, then says it is ready
@@ -13,7 +13,7 @@ request's model, so each stage of a lineup is visible:
 
 GET /models lists the five models with made-up rates, so spend is priced.
 Every request is appended to the log as "model<TAB>prompt<TAB>effort<TAB>tools".
-See "Try it offline" in plans/lineups.md for the commands to run against it.
+See "Try it offline" in plans/combos.md for the commands to run against it.
 """
 import json, sys, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer

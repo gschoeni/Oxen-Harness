@@ -951,13 +951,13 @@ impl SessionService {
         let arc = self.agent_or_build(session).await?;
         let mut agent = lock_between_turns(&arc)?;
         // Build the client first: a pick that fails must leave the chat as
-        // it was, lineup included. Then picking one model is choosing to
-        // leave the lineup.
+        // it was, combo included. Then picking one model is choosing to
+        // leave the combo.
         let client = (self.client_factory)(model)?;
-        self.forget_lineup(&mut agent)?;
+        self.forget_combo(&mut agent)?;
         // An explicit model pick is the user's latest choice for new chats
-        // too, whether or not this chat was the one on a lineup.
-        self.remember_lineup(session, None);
+        // too, whether or not this chat was the one on a combo.
+        self.remember_combo(session, None);
         // The new model's catalog-reported window, when cached; `None` falls
         // back to the name-derived one.
         let context_window = harness_local::limits::context_window(model);
@@ -984,8 +984,8 @@ impl SessionService {
         let (client, id, context) = self.local_client(id).await?;
         let arc = self.agent_or_build(session).await?;
         let mut agent = lock_between_turns(&arc)?;
-        self.forget_lineup(&mut agent)?;
-        self.remember_lineup(session, None);
+        self.forget_combo(&mut agent)?;
+        self.remember_combo(session, None);
         self.move_agent(&mut agent, client, &id, MODE_LOCAL, context)?;
         let info = self.info_for(&agent);
         drop(agent);
@@ -1061,7 +1061,7 @@ impl SessionService {
         agent.set_compression_mode(harness_runtime::compression::mode());
         // A rebuilt agent comes back at its chat's stage, and in plan mode
         // if that is where it was left.
-        self.restore_lineup(session, agent)?;
+        self.restore_combo(session, agent)?;
 
         // Built dormant on a local default (a new chat, or one that fell
         // back to the default): this is the send that loads the model.
@@ -1834,7 +1834,7 @@ impl SessionService {
             price_book: Some(harness_agent::PriceBook::new(
                 harness_local::rates::for_ledger,
             )),
-            // A subagent on another model (a role, a lineup stage) reaches
+            // A subagent on another model (a role, a combo stage) reaches
             // that model's own endpoint, with that model's limits.
             endpoints: Some(self.endpoints()),
             ..AgentConfig::default()
@@ -2022,9 +2022,9 @@ impl SessionService {
         let (client, label, ctx) = self.client_for().await?;
         let mode = self.mode_of(&label).await;
         let mut agent = self.new_agent(client, &label, ctx, mode, root)?;
-        // The user's last pick was a lineup: new chats start on it, as they
+        // The user's last pick was a combo: new chats start on it, as they
         // start on the last model.
-        self.adopt_default_lineup(&mut agent).await;
+        self.adopt_default_combo(&mut agent).await;
         Ok(agent)
     }
 
@@ -2171,12 +2171,12 @@ impl SessionService {
                 .to_string(),
             service_tier: agent.service_tier().map(str::to_string),
             service_tiers: harness_local::limits::service_tiers(agent.model()),
-            lineup: self
-                .chat_lineup(agent.session_id())
+            combo: self
+                .chat_combo(agent.session_id())
                 .ok()
                 .flatten()
                 .as_ref()
-                .map(crate::lineup::lineup_info),
+                .map(crate::combo::combo_info),
             // A failed read shows as locked: the safe way to be wrong.
             plan_mode: agent.plan_mode()
                 || self.recorded_plan_mode(agent.session_id()).unwrap_or(true),
@@ -2234,12 +2234,12 @@ impl SessionService {
             compression_mode: harness_runtime::compression::mode().as_str().to_string(),
             permission_mode: permission_mode.label().to_string(),
             service_tier,
-            lineup: self
-                .chat_lineup(id)
+            combo: self
+                .chat_combo(id)
                 .ok()
                 .flatten()
                 .as_ref()
-                .map(crate::lineup::lineup_info),
+                .map(crate::combo::combo_info),
             plan_mode: self.recorded_plan_mode(id).unwrap_or(true),
         }
     }
@@ -2495,7 +2495,7 @@ impl SessionService {
     /// cancel the turn and whatever was queued for it runs at once.
     async fn execute_turn(&self, session: &str, kind: TurnKind) -> Result<String, String> {
         let mut kind = kind;
-        // An auto lineup reviews what a message changed once, not after
+        // An auto combo reviews what a message changed once, not after
         // every turn the review itself sets off.
         let mut reviewed = false;
         loop {
@@ -2509,12 +2509,12 @@ impl SessionService {
                         .after_turn(session, changed_tree, reviewed, cut_short)
                         .await;
                     let prompt = match next {
-                        crate::lineup::AfterTurn::Wait => return Ok(text),
-                        crate::lineup::AfterTurn::Turn(prompt) => {
+                        crate::combo::AfterTurn::Wait => return Ok(text),
+                        crate::combo::AfterTurn::Turn(prompt) => {
                             self.auto_notice(session, "Plan approved automatically. Implementing.");
                             prompt
                         }
-                        crate::lineup::AfterTurn::Review => {
+                        crate::combo::AfterTurn::Review => {
                             reviewed = true;
                             self.auto_notice(session, "Reviewing what this turn changed.");
                             let review = self.run_code_review(session, None).await;
@@ -2527,7 +2527,7 @@ impl SessionService {
                                             review.findings
                                         ),
                                     );
-                                    crate::lineup::FIX_PROMPT.to_string()
+                                    crate::combo::FIX_PROMPT.to_string()
                                 }
                                 Ok(_) => return Ok(text),
                                 // The work is done and saved; a review that
@@ -2569,22 +2569,22 @@ impl SessionService {
         }
     }
 
-    /// Say what an auto lineup is doing between turns.
+    /// Say what an auto combo is doing between turns.
     fn auto_notice(&self, session: &str, text: &str) {
         self.sink.emit(ProtocolEvent::Notice {
             session: session.to_string(),
-            kind: "lineup_auto".into(),
+            kind: "combo_auto".into(),
             text: text.to_string(),
         });
     }
 
     /// A fingerprint of the uncommitted changes in `session`'s workspace,
-    /// for a chat on an auto lineup: how the turn loop tells whether a turn
+    /// for a chat on an auto combo: how the turn loop tells whether a turn
     /// changed anything worth reviewing. `None` for every other chat, so
     /// they never pay for the diff.
     fn auto_tree_fingerprint(&self, session: &str) -> Option<u64> {
-        let chat = self.chat_lineup(session).ok().flatten()?;
-        if !chat.lineup.auto {
+        let chat = self.chat_combo(session).ok().flatten()?;
+        if !chat.combo.auto {
             return None;
         }
         // No repository: one fixed value, so "nothing to review" reads as
@@ -2629,7 +2629,7 @@ impl SessionService {
                 return (Err(e), Vec::new(), false);
             }
         };
-        // The user's new message, when the turn has one: a lineup's plan
+        // The user's new message, when the turn has one: a combo's plan
         // check reads it to decide whether to plan first.
         let fresh_prompt = match &kind {
             TurnKind::Fresh { prompt, .. } => Some(prompt.clone()),
@@ -2637,7 +2637,7 @@ impl SessionService {
         };
         let sid = session.to_string();
         // A fresh stop signal for this turn, registered before anything that
-        // can take time (a local model loading, a lineup's plan check), so
+        // can take time (a local model loading, a combo's plan check), so
         // cancel_turn can fire it without waiting on the agent lock.
         let cancel = CancellationToken::new();
         self.cancels
@@ -2683,9 +2683,9 @@ impl SessionService {
             }
         };
         // Sending a message is using the model: new chats (and the next
-        // launch) start on it. A chat on a lineup is using the lineup, which
+        // launch) start on it. A chat on a combo is using the combo, which
         // is remembered when it is picked; its stage's model is not a pick.
-        if !matches!(self.chat_lineup(session), Ok(Some(_))) {
+        if !matches!(self.chat_combo(session), Ok(Some(_))) {
             let local = installed_local_id(&model).is_ok();
             self.remember_last_model(session, &model, local).await;
         }
@@ -2760,7 +2760,7 @@ impl SessionService {
             stopped_early = agent.turn_stop().is_some();
             r
         };
-        // Stopped by the user, or by a budget or loop guard: an auto lineup
+        // Stopped by the user, or by a budget or loop guard: an auto combo
         // must not carry on by itself after either.
         let cut_short = cancel.is_cancelled() || stopped_early;
         stream_batch.flush();
@@ -2976,7 +2976,7 @@ impl SessionService {
                 self.cancels.lock().await.remove(session);
                 return Err(e);
             }
-            // On a lineup the finders and the verifier run on its review
+            // On a combo the finders and the verifier run on its review
             // and verify models, not the chat's.
             let models = match self.review_models(session).await {
                 Ok(models) => models,
@@ -3069,12 +3069,12 @@ impl SessionService {
                     agent
                         .inject_exchange(user.clone(), assistant.clone())
                         .map_err(|e| e.to_string())?;
-                    // Findings move a lineup to its fix stage for the turn
+                    // Findings move a combo to its fix stage for the turn
                     // that addresses them.
                     if let Err(e) = self.after_review(&mut agent, report.findings.len()).await {
                         self.sink.emit(ProtocolEvent::Notice {
                             session: session.to_string(),
-                            kind: "lineup_stage_failed".into(),
+                            kind: "combo_stage_failed".into(),
                             text: format!("Couldn't move this chat to its fix stage: {e}"),
                         });
                     }

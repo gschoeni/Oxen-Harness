@@ -2405,16 +2405,16 @@ catalog, which used to replace the hub's.
 **Limit:** the hub sets the tools flag by hand and leaves older models out,
 including `DEFAULT_MODEL` (`claude-opus-4-8`). Those can still be added by id.
 
-## Lineups: a named model for each stage, and a ledger that explains itself (2026-12-26)
+## Model combos: a named model for each stage, and a ledger that explains itself (2026-12-26)
 
-**Decision:** a chat can run on a lineup, a named set of stage models (plan,
+**Decision:** a chat can run on a combo, a named set of stage models (plan,
 implement, review, verify, fix, plus the utility roles). Plan and implement
 share the conversation, with one model swap when a plan is approved. Review
 and verify run in fresh contexts through the existing review pipeline, and
 their findings return to the chat for the fix model. Stages are gated (plan
-approval, choosing findings) unless the lineup is `auto` or the run is
+approval, choosing findings) unless the combo is `auto` or the run is
 headless, in which case the whole pipeline runs once under an optional dollar
-cap. The name is "lineup" because "workflow" is the media node graph.
+cap. The name is "combo" because "workflow" is the media node graph.
 
 **Why this shape:** the survey of other harnesses (Plandex packs, Kilo and
 Zed modes, Amp's oracle, Claude Code's opusplan) put the costs in two places:
@@ -2426,8 +2426,8 @@ stages that benefit from independence get a fresh context anyway.
 **The stage's model is the chat's model.** A stage change goes through the
 same session-row swap as a model pick, so cold resume, dormant local models
 and the unreachable-model notice all keep working. What differs from a pick:
-it never becomes the default for new chats (the lineup's name is remembered
-instead), and the chat's own model is kept in the lineup state to return to.
+it never becomes the default for new chats (the combo's name is remembered
+instead), and the chat's own model is kept in the combo state to return to.
 
 **The plan check** (Greg delegated this one): before a new prompt, one small
 call on the utility model answers PLAN or DIRECT. Letting the implementing
@@ -2437,9 +2437,9 @@ A planner-as-consultant tool has no approval gate. The check fails open.
 **Unmeasured:** it has not been compared with always-plan and never-plan on
 held-out tasks, so its default-on status rests on reasoning, not evidence.
 
-**The ledger came first.** A lineup spreads one task over models whose
+**The ledger came first.** A combo spreads one task over models whose
 prices differ by an order of magnitude, so each usage row now carries its
-lineup, stage, requested model, turn, a request id shared with
+combo, stage, requested model, turn, a request id shared with
 `requests.jsonl`, and its cost frozen at the rates in force when the call was
 made. This reverses part of M5's "price at read time" rule: a row with a
 known rate freezes it, a row without one stays unknown and is priced when
@@ -2455,7 +2455,7 @@ the client when leaving a local model.
 
 **Limits:** `--draft-model` is still there (the plan said it would be
 replaced; eval depends on it). The desktop UI is covered by component tests
-only. A lineup alternating two local models reloads at every move, and the
+only. A combo alternating two local models reloads at every move, and the
 terminal cannot review on a local model the chat is not already running.
 A headless run prints its per-stage cost table to stderr as text; there is
 no JSON form of it yet (`usage --session <id> --by stage --json` has one).
@@ -2464,9 +2464,9 @@ no JSON form of it yet (`usage --session <id> --by stage --json` has one).
 an auto run kept going after a stopped turn, that a retry or a background
 delivery could spend the one-turn fix stage, that moving to a stage by hand
 was undone by the next turn, that the dollar cap passed when spend couldn't
-be priced, and that a malformed `lineups.json` would be saved over. All
+be priced, and that a malformed `combos.json` would be saved over. All
 fixed, with regression tests. Two rules came out of it. What follows a turn
-is one function, `harness_runtime::lineups::follow_up`, that both hosts
+is one function, `harness_runtime::combos::follow_up`, that both hosts
 call, so they cannot disagree about when a run continues. And a model the
 host knows but cannot reach is an error (`AgentError::ModelUnavailable`),
 never a call sent to the session's endpoint under that model's name.
@@ -2481,7 +2481,7 @@ the cap (`Price::under_cap`), so a floor or a lost usage row stops it. Also:
 a stage that moves a chat onto an unloaded local model now wakes it, the
 plan check can be stopped with the turn, an auto fix runs only if the chat
 reached its fix stage, and the terminal restores plan mode in both
-directions and before `--lineup` is applied.
+directions and before `--combo` is applied.
 
 **After a third review (Codex, 2026-12-28):** eight findings, all valid, all
 fixed with tests. The rules that came out of it:
@@ -2498,10 +2498,22 @@ fixed with tests. The rules that came out of it:
 - An unattended run whose review failed, was stopped or can't be read exits
   non-zero. The `--verify` repair turn is under the dollar cap.
 - Only a successful write or edit makes a plan this turn's, and only a chat
-  on a saved lineup writes its edits back to the file.
+  on a saved combo writes its edits back to the file.
 
 **A cap stop is a failure for a script (Greg, 2026-12-28):** a headless run
 its dollar cap stops before any remaining stage (or the `--verify` repair)
 exits 1. A run with nothing left to do exits 0 whatever it spent. The cap is
 respected by default; `--ignore-cap` lifts it for one run and leaves the
-lineup alone. At the prompt, a stop is still only a message.
+combo alone. At the prompt, a stop is still only a message.
+
+**Renamed from "lineups" (Greg, 2026-12-28), before any release:** "model
+combo" in headings and first mentions, "combo" after that and in code,
+`/combo`, `--combo`, `combos.json`, `/v1/…/combos` and the ledger's column.
+M16 keeps the old column name because databases already ran it; M17 renames
+the column and the chats' saved state.
+
+**One way into managing models (same day):** the desktop picker is for
+picking, so its footer is one row, **Manage models…**. It opens Settings →
+Models, one rail entry whose three pages (cloud, local, combos) link to each
+other. The picker used to end in four separate setup rows, which took over
+half its height.

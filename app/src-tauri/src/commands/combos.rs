@@ -1,65 +1,65 @@
-//! Lineups: named sets of stage models (plan, implement, review, verify,
-//! fix). A thin shell over `harness_host::lineup`, which the HTTP server
-//! shares: listing and saving lineups, putting a chat on one, moving it
+//! Combos: named sets of stage models (plan, implement, review, verify,
+//! fix). A thin shell over `harness_host::combo`, which the HTTP server
+//! shares: listing and saving combos, putting a chat on one, moving it
 //! between stages, plan mode, and the spend-by-stage report.
 
-use harness_host::lineup::LineupChoice;
+use harness_host::combo::ComboChoice;
 use harness_protocol::{ApprovedPlan, SessionInfo, UsageReport};
-use harness_runtime::lineups::{Entry, Lineup, Scope};
+use harness_runtime::combos::{Entry, Combo, Scope};
 use tauri::State;
 
 use crate::state::AppState;
 
-/// Every lineup the chat can pick: the user's, then its project's. Fails,
-/// naming the file, when a lineups file can't be parsed.
+/// Every combo the chat can pick: the user's, then its project's. Fails,
+/// naming the file, when a combos file can't be parsed.
 #[tauri::command]
-pub(crate) fn list_lineups(
+pub(crate) fn list_combos(
     state: State<'_, AppState>,
     session: String,
 ) -> Result<Vec<Entry>, String> {
-    state.lineups(&session)
+    state.combos(&session)
 }
 
-/// Save a lineup (for the user, or with `scope: "project"` in the chat's
+/// Save a combo (for the user, or with `scope: "project"` in the chat's
 /// repository) and return the refreshed list.
 #[tauri::command]
-pub(crate) fn save_lineup(
+pub(crate) fn save_combo(
     state: State<'_, AppState>,
     session: String,
-    lineup: Lineup,
+    combo: Combo,
     scope: Option<Scope>,
 ) -> Result<Vec<Entry>, String> {
-    state.save_lineup(&session, scope.unwrap_or(Scope::User), &lineup)
+    state.save_combo(&session, scope.unwrap_or(Scope::User), &combo)
 }
 
-/// Delete a saved lineup and return the refreshed list. Chats already
+/// Delete a saved combo and return the refreshed list. Chats already
 /// running it keep their own copy.
 #[tauri::command]
-pub(crate) fn delete_lineup(
+pub(crate) fn delete_combo(
     state: State<'_, AppState>,
     session: String,
     name: String,
     scope: Option<Scope>,
 ) -> Result<Vec<Entry>, String> {
-    state.delete_lineup(&session, scope.unwrap_or(Scope::User), &name)
+    state.delete_combo(&session, scope.unwrap_or(Scope::User), &name)
 }
 
-/// Put a chat on a saved lineup by `name`, or take it off its lineup with
-/// `name: null`. Like a model pick, a lineup pick is what new chats start on.
+/// Put a chat on a saved combo by `name`, or take it off its combo with
+/// `name: null`. Like a model pick, a combo pick is what new chats start on.
 #[tauri::command]
-pub(crate) async fn set_session_lineup(
+pub(crate) async fn set_session_combo(
     state: State<'_, AppState>,
     session: String,
     name: Option<String>,
 ) -> Result<SessionInfo, String> {
     let choice = match name {
-        Some(name) => LineupChoice::Saved(name),
-        None => LineupChoice::Off,
+        Some(name) => ComboChoice::Saved(name),
+        None => ComboChoice::Off,
     };
-    state.set_session_lineup(&session, choice).await
+    state.set_session_combo(&session, choice).await
 }
 
-/// Move a chat to a stage of its lineup by hand.
+/// Move a chat to a stage of its combo by hand.
 #[tauri::command]
 pub(crate) async fn set_session_stage(
     state: State<'_, AppState>,
@@ -96,7 +96,7 @@ pub(crate) async fn approve_plan(
         .await
 }
 
-/// Spend from the usage ledger grouped `by` stage, model, lineup, session,
+/// Spend from the usage ledger grouped `by` stage, model, combo, session,
 /// day or kind: one chat and its subagents, or everything when `session` is
 /// absent.
 #[tauri::command]

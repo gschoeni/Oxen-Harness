@@ -530,7 +530,7 @@ impl Agent {
             serde_json::json!({
                 "session": self.session_id(),
                 "request_id": outcome.request_id,
-                "lineup": self.config.usage_tags.lineup,
+                "combo": self.config.usage_tags.combo,
                 "stage": self.config.usage_tags.stage,
                 "model": outcome.model_or(&self.config.model),
                 "requested_model": self.config.model,
@@ -888,7 +888,7 @@ mod tests {
                 },
                 request_log: Some(request_log.clone()),
                 usage_tags: crate::UsageTags {
-                    lineup: "frugal".into(),
+                    combo: "frugal".into(),
                     stage: "implement".into(),
                 },
                 // Only the model that answered has a rate: the row must be
@@ -912,11 +912,7 @@ mod tests {
         assert_eq!(calls.len(), 1, "{calls:?}");
         let call = &calls[0];
         assert_eq!(
-            (
-                call.lineup.as_str(),
-                call.stage.as_str(),
-                call.kind.as_str()
-            ),
+            (call.combo.as_str(), call.stage.as_str(), call.kind.as_str()),
             ("frugal", "implement", "turn")
         );
         assert_eq!(call.session_id, session);
@@ -983,7 +979,7 @@ mod tests {
                 system_prompt: None,
                 model: "coder".into(),
                 usage_tags: crate::UsageTags {
-                    lineup: "frugal".into(),
+                    combo: "frugal".into(),
                     stage: "implement".into(),
                 },
                 endpoints: Some(crate::Endpoints::new(move |model| {
@@ -1025,7 +1021,7 @@ mod tests {
         assert_eq!(calls.len(), 1, "{calls:?}");
         assert_eq!(calls[0].model, "reviewer");
         assert_eq!(
-            (calls[0].lineup.as_str(), calls[0].stage.as_str()),
+            (calls[0].combo.as_str(), calls[0].stage.as_str()),
             ("frugal", "review")
         );
     }
@@ -1074,13 +1070,13 @@ mod tests {
             .usage_calls(&harness_store::UsageFilter::default())
             .unwrap();
         assert_eq!(
-            (calls[0].lineup.as_str(), calls[0].stage.as_str()),
+            (calls[0].combo.as_str(), calls[0].stage.as_str()),
             ("frugal", "plan")
         );
         assert_eq!(calls[0].model, "planner@ultrafast");
 
-        // Leaving the lineup clears all three.
-        agent.leave_lineup();
+        // Leaving the combo clears all three.
+        agent.leave_combo();
         assert_eq!(agent.usage_tags(), &crate::UsageTags::default());
         assert_eq!(agent.service_tier(), None);
     }
@@ -1116,10 +1112,7 @@ mod tests {
             .unwrap();
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].cost_nanos, None);
-        assert_eq!(
-            (calls[0].lineup.as_str(), calls[0].stage.as_str()),
-            ("", "")
-        );
+        assert_eq!((calls[0].combo.as_str(), calls[0].stage.as_str()), ("", ""));
     }
 
     #[tokio::test]

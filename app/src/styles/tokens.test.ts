@@ -107,7 +107,7 @@ const BASELINE: Record<string, number> = {
   "/src/features/rules/rules.css": 18,
   "/src/features/settings/permissions.css": 2,
   "/src/features/settings/settings.css": 44,
-  "/src/features/settings/teaching.css": 2,
+  "/src/features/settings/pageNav.css": 2,
   "/src/features/skills/skills.css": 5,
   "/src/features/tabs/tabs.css": 5,
   "/src/features/tools/tools.css": 2,

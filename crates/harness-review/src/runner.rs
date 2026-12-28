@@ -8,7 +8,7 @@
 //! from the *code*, not from the finders' reasoning — sharing a context would
 //! anchor it. Every reviewer therefore runs on a detached side agent with the
 //! same tools and an in-memory transcript that vanishes when the step ends.
-//! In a chat with a lineup the finders run on its review model and the
+//! In a chat with a combo the finders run on its review model and the
 //! verifier on its verify model ([`ReviewModels`]); otherwise every step runs
 //! on the configured `smol` role, falling back to the session model. Only the final
 //! report survives, and the host injects it into the real session (via
@@ -57,7 +57,7 @@ pub enum ReviewEvent {
     },
 }
 
-/// The models a lineup puts on a review: one to find problems, one to check
+/// The models a combo puts on a review: one to find problems, one to check
 /// that each finding is real.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReviewModels {
@@ -96,7 +96,7 @@ impl ReviewRunner {
         }
     }
 
-    /// Run the steps on a lineup's review and verify models instead of the
+    /// Run the steps on a combo's review and verify models instead of the
     /// `smol` role.
     pub fn with_models(mut self, models: ReviewModels) -> Self {
         self.models = Some(models);

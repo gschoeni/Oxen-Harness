@@ -1,21 +1,21 @@
 import { useEffect, useReducer, useRef, useState } from "react";
 import { Button } from "../../components/ui";
-import { ChevronDown, Cloud, Cpu, Download, Layers, Loader, Settings2 } from "lucide-react";
+import { ChevronDown, Cloud, Cpu, Layers, Loader, Settings2 } from "lucide-react";
 import { Menu, MenuHead, MenuItem, MenuSep, useMenuState } from "../../components/ui/Menu";
 import { installedLocalModels, searchOxenModels } from "../../lib/ipc";
-import { lineupSummary } from "../../lib/lineups";
+import { comboSummary } from "../../lib/combos";
 import { catalogById } from "../../lib/rates";
 import type { RateParts } from "../../lib/rates";
 import { useStore } from "../../lib/store";
 import type { ModelRef, StartupModelChoice } from "../../lib/types";
-import { LineupBuilder } from "../lineups/LineupBuilder";
 
 /** A compact model dropdown. In the chat composer it switches the active
  *  session; with `onStartupChoice` it only stages a model for a future chat.
  *
- *  In a chat it also lists lineups (a model for each stage of the work)
- *  above the models, so putting a chat on a lineup, or making one, is the
- *  same gesture as picking a model. Picking a model leaves the lineup. */
+ *  In a chat it also lists model combos (a model for each stage of the work)
+ *  above the models, so putting a chat on one is the same gesture as
+ *  picking a model. Picking a model leaves the combo. Everything else (making
+ *  combos, setting up models) is behind "Manage models…". */
 export function ModelPicker({
   disabled,
   startupChoice,
@@ -26,13 +26,12 @@ export function ModelPicker({
   onStartupChoice?: (choice: StartupModelChoice) => void;
 }) {
   const sessionModel = useStore((s) => s.session?.model);
-  // A chat on a lineup shows the lineup, not whichever stage's model it is on.
-  const lineup = useStore((s) => (onStartupChoice ? null : (s.session?.lineup ?? null)));
-  const lineups = useStore((s) => s.lineups);
-  const lineupsError = useStore((s) => (onStartupChoice ? null : s.lineupsError));
-  const loadLineups = useStore((s) => s.loadLineups);
-  const changeLineup = useStore((s) => s.changeLineup);
-  const [building, setBuilding] = useState(false);
+  // A chat on a combo shows the combo, not whichever stage's model it is on.
+  const combo = useStore((s) => (onStartupChoice ? null : (s.session?.combo ?? null)));
+  const combos = useStore((s) => s.combos);
+  const combosError = useStore((s) => (onStartupChoice ? null : s.combosError));
+  const loadCombos = useStore((s) => s.loadCombos);
+  const changeCombo = useStore((s) => s.changeCombo);
   const model = startupChoice?.id ?? sessionModel;
   const cloudModels = useStore((s) => s.cloudModels);
   const loadCloudModels = useStore((s) => s.loadCloudModels);
@@ -73,7 +72,7 @@ export function ModelPicker({
   // `||`, not `??`: a mid-turn session the backend couldn't read reports its
   // model as "" — that must still read as a button, not a blank.
   const current = cloudModels.find((m) => m.id === model);
-  const label = lineup?.name || startupChoice?.label || current?.name || model || "Model";
+  const label = combo?.name || startupChoice?.label || current?.name || model || "Model";
 
   // What the button reads while working: a phased message for a local-model
   // start (its server takes a moment — and several seconds on a cold first run),
@@ -102,7 +101,7 @@ export function ModelPicker({
     setQuery("");
     setRefreshError(null);
     loadCloudModels();
-    if (!onStartupChoice) void loadLineups();
+    if (!onStartupChoice) void loadCombos();
     installedLocalModels()
       .then((v) => setLocalModels(v.models))
       .catch(() => setLocalModels([]));
@@ -113,7 +112,7 @@ export function ModelPicker({
         return loadCloudModels();
       })
       .catch((err) => setRefreshError(String(err)));
-  }, [open, loadCloudModels, loadLineups, onStartupChoice]);
+  }, [open, loadCloudModels, loadCombos, onStartupChoice]);
 
   // Run a swap for the chat in view. A refusal (the chat is mid-turn, another
   // chat is using the one local server) lands in that chat as a notice rather
@@ -132,17 +131,17 @@ export function ModelPicker({
     }
   }
 
-  async function pickLineup(name: string) {
+  async function pickCombo(name: string) {
     setOpen(false);
-    if (name === lineup?.name) return;
-    await swap(() => changeLineup(name));
+    if (name === combo?.name) return;
+    await swap(() => changeCombo(name));
   }
 
   async function pickCloud(id: string, name: string) {
     setOpen(false);
-    // On a lineup even the current stage's model is a change: it leaves the
-    // lineup for that one model.
-    if (id === model && !lineup) return;
+    // On a combo even the current stage's model is a change: it leaves the
+    // combo for that one model.
+    if (id === model && !combo) return;
     if (onStartupChoice) {
       onStartupChoice({ id, label: name, local: false });
       return;
@@ -152,7 +151,7 @@ export function ModelPicker({
 
   async function pickLocal(local: ModelRef) {
     setOpen(false);
-    if (local.id === model && !lineup) return;
+    if (local.id === model && !combo) return;
     if (onStartupChoice) {
       onStartupChoice({ id: local.id, label: local.display, local: true });
       return;
@@ -175,21 +174,23 @@ export function ModelPicker({
         Number(b.id === model) - Number(a.id === model) ||
         a.display.localeCompare(b.display, undefined, { sensitivity: "base", numeric: true }),
     );
-  const shownLineups = onStartupChoice
+  const modelName = (id: string) =>
+    cloudModels.find((m) => m.id === id)?.name || localModels.find((m) => m.id === id)?.display || id;
+  const shownCombos = onStartupChoice
     ? []
-    : lineups.filter((l) => matches(l.name, lineupSummary(l)));
-  // On a lineup no single model is "the" model: the lineup row is the tick.
-  const activeModel = lineup ? undefined : model;
+    : combos.filter((l) => matches(l.name, comboSummary(l), comboSummary(l, modelName)));
+  // On a combo no single model is "the" model: the combo row is the tick.
+  const activeModel = combo ? undefined : model;
   // The unit legend sits on whichever priced section comes first.
   const cloudHead = shownCloud.length > 0 || !needle;
   const nothingFound =
-    !!needle && !shownLineups.length && !shownCloud.length && !shownLocal.length;
+    !!needle && !shownCombos.length && !shownCloud.length && !shownLocal.length;
 
   // Enter takes the top result.
   function onSearchKey(e: React.KeyboardEvent<HTMLInputElement>) {
     if (e.key !== "Enter") return;
     e.preventDefault();
-    if (needle && shownLineups[0]) pickLineup(shownLineups[0].name);
+    if (needle && shownCombos[0]) pickCombo(shownCombos[0].name);
     else if (shownCloud[0]) pickCloud(shownCloud[0].id, shownCloud[0].name);
     else if (shownLocal[0]) pickLocal(shownLocal[0]);
   }
@@ -210,16 +211,16 @@ export function ModelPicker({
               ? "Starting the local model…"
               : choosingStartupModel
                 ? "Choose the starting model"
-                : lineup
-                  ? `${lineup.name} lineup: ${lineup.stage} stage on ${model}`
-                  : "Switch model or lineup"
+                : combo
+                  ? `${combo.name} combo: ${combo.stage} stage on ${model}`
+                  : "Switch model or combo"
         }
         aria-haspopup="listbox"
         aria-expanded={open}
       >
         {switching ? (
           <Loader size={13} className="picker-spin" />
-        ) : lineup ? (
+        ) : combo ? (
           <Layers size={13} />
         ) : (
           <Cloud size={13} />
@@ -241,33 +242,33 @@ export function ModelPicker({
 
       {open && (
         <Menu className="picker-menu">
-          {/* Only the model list scrolls — the setup actions below stay pinned
-              so they're never pushed off-screen by a long catalog. */}
+          {/* Only the model list scrolls — "Manage models…" below stays pinned
+              so it's never pushed off-screen by a long catalog. */}
           <input
             ref={searchRef}
             autoFocus
             className="picker-search"
             type="search"
-            placeholder={choosingStartupModel ? "Search models…" : "Search models and lineups…"}
+            placeholder={choosingStartupModel ? "Search models…" : "Search models and combos…"}
             aria-label="Search models"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={onSearchKey}
           />
           <div className="picker-scroll">
-            {shownLineups.length > 0 && (
+            {shownCombos.length > 0 && (
               <>
-                <MenuHead aside="a model for each stage">Lineups</MenuHead>
-                {shownLineups.map((l) => (
+                <MenuHead aside="a model for each stage">Model combos</MenuHead>
+                {shownCombos.map((l) => (
                   <MenuItem
                     key={`${l.scope}:${l.name}`}
-                    active={l.name === lineup?.name}
+                    active={l.name === combo?.name}
                     icon={<Layers size={13} className="menu-icon" />}
                     name={l.name}
-                    description={lineupSummary(l)}
+                    description={comboSummary(l, modelName)}
                     title={l.scope === "project" ? "Saved with this project" : undefined}
                     hint={l.auto ? <span className="menu-rate-note">auto</span> : undefined}
-                    onSelect={() => pickLineup(l.name)}
+                    onSelect={() => pickCombo(l.name)}
                   />
                 ))}
               </>
@@ -276,14 +277,7 @@ export function ModelPicker({
               <MenuHead aside={priced && "$ per 1M tokens"}>Cloud models</MenuHead>
             )}
             {cloudModels.length === 0 && (
-              <MenuItem
-                manage
-                name="None yet — add one by id…"
-                onSelect={() => {
-                  setOpen(false);
-                  openSettings("cloud-models");
-                }}
-              />
+              <div className="menu-empty">None yet. They appear once the catalog loads.</div>
             )}
             {shownCloud.map((m) => {
               const rate = catalog.get(m.id);
@@ -324,9 +318,9 @@ export function ModelPicker({
               </>
             )}
 
-            {lineupsError && (
+            {combosError && (
               <div className="menu-empty menu-error" role="alert">
-                Lineups couldn't be read: {lineupsError}
+                Model combos couldn't be read: {combosError}
               </div>
             )}
             {nothingFound && <div className="menu-empty">No models match “{query.trim()}”.</div>}
@@ -338,42 +332,11 @@ export function ModelPicker({
           </div>
 
           <MenuSep />
-          {!choosingStartupModel && (
-            <MenuItem
-              manage
-              checkSlot={<Layers size={15} className="menu-check" />}
-              name="New lineup…"
-              title="A model for each stage: plan, implement, review, verify, fix"
-              onSelect={() => {
-                setOpen(false);
-                setBuilding(true);
-              }}
-            />
-          )}
-          {!choosingStartupModel && lineups.length > 0 && (
-            <MenuItem
-              manage
-              checkSlot={<Settings2 size={15} className="menu-check" />}
-              name="Edit lineups…"
-              onSelect={() => {
-                setOpen(false);
-                openSettings("lineups");
-              }}
-            />
-          )}
           <MenuItem
             manage
-            checkSlot={<Download size={15} className="menu-check" />}
-            name="Set up a local model…"
-            onSelect={() => {
-              setOpen(false);
-              openSettings("local-models");
-            }}
-          />
-          <MenuItem
-            manage
-            checkSlot={<Cloud size={15} className="menu-check" />}
-            name="Manage cloud models…"
+            checkSlot={<Settings2 size={15} className="menu-check" />}
+            name="Manage models…"
+            title="Add, remove and set up cloud models, local models and model combos"
             onSelect={() => {
               setOpen(false);
               openSettings("cloud-models");
@@ -381,7 +344,6 @@ export function ModelPicker({
           />
         </Menu>
       )}
-      {building && <LineupBuilder onClose={() => setBuilding(false)} />}
     </div>
   );
 }

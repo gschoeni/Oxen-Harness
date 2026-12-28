@@ -6,10 +6,10 @@
 import { vi } from "vitest";
 import type {
   ApprovedPlan,
-  Lineup,
-  LineupEntry,
-  LineupInfo,
-  LineupStage,
+  Combo,
+  ComboEntry,
+  ComboInfo,
+  ComboStage,
   UsageReport,
   UpdateStatus,
   CatalogModel,
@@ -659,8 +659,8 @@ const swapTier = async (session: string, tier: string | null) => ({
 });
 export const setServiceTier = vi.fn(swapTier);
 
-// Lineups: named sets of stage models.
-export const sampleLineup: LineupEntry = {
+// Combos: named sets of stage models.
+export const sampleCombo: ComboEntry = {
   name: "frugal",
   scope: "user",
   stages: [
@@ -669,8 +669,8 @@ export const sampleLineup: LineupEntry = {
     { stage: "review", model: "finder" },
   ],
 };
-/** A chat on `sampleLineup`, at `stage`: what the backend reports. */
-export const lineupInfo = (stage: LineupStage = "implement"): LineupInfo => ({
+/** A chat on `sampleCombo`, at `stage`: what the backend reports. */
+export const comboInfo = (stage: ComboStage = "implement"): ComboInfo => ({
   name: "frugal",
   stage,
   seats: [
@@ -681,33 +681,33 @@ export const lineupInfo = (stage: LineupStage = "implement"): LineupInfo => ({
     { stage: "fix", model: "coder", own: false },
   ],
 });
-const modelAt = (stage: LineupStage) =>
-  lineupInfo().seats.find((s) => s.stage === stage)?.model ?? "coder";
-const onLineup = async (session: string, name: string | null) => ({
+const modelAt = (stage: ComboStage) =>
+  comboInfo().seats.find((s) => s.stage === stage)?.model ?? "coder";
+const onCombo = async (session: string, name: string | null) => ({
   ...sampleSession,
   session_id: session,
   model: name ? "coder" : sampleSession.model,
-  lineup: name ? { ...lineupInfo(), name } : null,
+  combo: name ? { ...comboInfo(), name } : null,
 });
-const atStage = async (session: string, stage: LineupStage) => ({
+const atStage = async (session: string, stage: ComboStage) => ({
   ...sampleSession,
   session_id: session,
   model: modelAt(stage),
-  lineup: lineupInfo(stage),
+  combo: comboInfo(stage),
 });
 const planMode = async (session: string, on: boolean) => ({
   ...sampleSession,
   session_id: session,
   plan_mode: on,
 });
-export const listLineups = vi.fn(async (_session: string): Promise<LineupEntry[]> => []);
-export const saveLineup = vi.fn(
-  async (_session: string, lineup: Lineup, scope: "user" | "project" = "user"): Promise<LineupEntry[]> => [
-    { ...lineup, scope },
+export const listCombos = vi.fn(async (_session: string): Promise<ComboEntry[]> => []);
+export const saveCombo = vi.fn(
+  async (_session: string, combo: Combo, scope: "user" | "project" = "user"): Promise<ComboEntry[]> => [
+    { ...combo, scope },
   ],
 );
-export const deleteLineup = vi.fn(async (_session: string, _name: string): Promise<LineupEntry[]> => []);
-export const setSessionLineup = vi.fn(onLineup);
+export const deleteCombo = vi.fn(async (_session: string, _name: string): Promise<ComboEntry[]> => []);
+export const setSessionCombo = vi.fn(onCombo);
 export const setSessionStage = vi.fn(atStage);
 export const setPlanMode = vi.fn(planMode);
 export const approvePlan = vi.fn(
@@ -957,12 +957,12 @@ export function resetIpc() {
   setModel.mockReset().mockImplementation(swapModel);
   setLocalModel.mockReset().mockImplementation(async (session: string, id: string) => swapModel(id, session));
   setServiceTier.mockReset().mockImplementation(swapTier);
-  listLineups.mockReset().mockResolvedValue([]);
-  saveLineup
+  listCombos.mockReset().mockResolvedValue([]);
+  saveCombo
     .mockReset()
-    .mockImplementation(async (_session, lineup, scope = "user") => [{ ...lineup, scope }]);
-  deleteLineup.mockReset().mockResolvedValue([]);
-  setSessionLineup.mockReset().mockImplementation(onLineup);
+    .mockImplementation(async (_session, combo, scope = "user") => [{ ...combo, scope }]);
+  deleteCombo.mockReset().mockResolvedValue([]);
+  setSessionCombo.mockReset().mockImplementation(onCombo);
   setSessionStage.mockReset().mockImplementation(atStage);
   setPlanMode.mockReset().mockImplementation(planMode);
   approvePlan.mockReset().mockImplementation(async (_session, path) => ({

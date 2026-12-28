@@ -8,12 +8,10 @@
 // marked, each a one-line definition and a way to get there.
 
 import { GraduationCap, Radar, Wrench } from "lucide-react";
-import type { ReactNode } from "react";
-import { useStore } from "../../lib/store";
 import type { SettingsPage } from "../../lib/types";
-import "./teaching.css";
+import { PageNav, type PageLink } from "./PageNav";
 
-const WAYS: { page: SettingsPage; icon: ReactNode; label: string; is: string }[] = [
+const WAYS: PageLink[] = [
   { page: "tools", icon: <Wrench size={14} />, label: "Tools", is: "what it can do" },
   {
     page: "skills",
@@ -25,27 +23,5 @@ const WAYS: { page: SettingsPage; icon: ReactNode; label: string; is: string }[]
 ];
 
 export function TeachingNav({ current }: { current: SettingsPage }) {
-  const setPage = useStore((s) => s.setSettingsPage);
-  return (
-    <nav className="teaching-nav" aria-label="Ways to teach the agent">
-      {WAYS.map((way) => {
-        const here = way.page === current;
-        return (
-          <button
-            key={way.page}
-            type="button"
-            className={`teaching-way ${here ? "here" : ""}`}
-            onClick={() => !here && setPage(way.page)}
-            aria-current={here ? "page" : undefined}
-          >
-            <span className="teaching-way-head">
-              {way.icon}
-              {way.label}
-            </span>
-            <span className="teaching-way-is">{way.is}</span>
-          </button>
-        );
-      })}
-    </nav>
-  );
+  return <PageNav label="Ways to teach the agent" links={WAYS} current={current} />;
 }

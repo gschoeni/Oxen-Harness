@@ -2,42 +2,44 @@ import { useEffect, useState } from "react";
 import { Layers, Pencil, Plus, Trash2 } from "lucide-react";
 import { Button, IconButton } from "../../components/ui";
 import { usageReport } from "../../lib/ipc";
-import { lineupSummary } from "../../lib/lineups";
+import { comboSummary } from "../../lib/combos";
 import { useStore } from "../../lib/store";
-import type { LineupEntry, UsageReport } from "../../lib/types";
-import { LineupBuilder } from "../lineups/LineupBuilder";
-import { SpendTable } from "../lineups/SpendTable";
-import "../lineups/lineups.css";
+import type { ComboEntry, UsageReport } from "../../lib/types";
+import { ComboBuilder } from "../combos/ComboBuilder";
+import { SpendTable } from "../combos/SpendTable";
+import "../combos/combos.css";
 
-/** Settings → Lineups: the saved lineups (make, edit, delete, or put the
- *  open chat on one) and what they have cost, by lineup and by stage, so a
- *  lineup's saving is a number you can check. */
-export function LineupsPage() {
+/** Settings → Models → Model combos: the saved combos (make, edit, delete, or put the
+ *  open chat on one) and what they have cost, by combo and by stage, so a
+ *  combo's saving is a number you can check. */
+export function CombosPage() {
   const session = useStore((s) => s.session?.session_id);
-  const current = useStore((s) => s.session?.lineup?.name);
-  const lineups = useStore((s) => s.lineups);
-  const lineupsError = useStore((s) => s.lineupsError);
-  const loadLineups = useStore((s) => s.loadLineups);
-  const removeLineup = useStore((s) => s.removeLineup);
-  const changeLineup = useStore((s) => s.changeLineup);
+  const cloudModels = useStore((s) => s.cloudModels);
+  const modelName = (id: string) => cloudModels.find((m) => m.id === id)?.name || id;
+  const current = useStore((s) => s.session?.combo?.name);
+  const combos = useStore((s) => s.combos);
+  const combosError = useStore((s) => s.combosError);
+  const loadCombos = useStore((s) => s.loadCombos);
+  const removeCombo = useStore((s) => s.removeCombo);
+  const changeCombo = useStore((s) => s.changeCombo);
 
-  // `null` = closed, `"new"` = a blank builder, otherwise the lineup to edit.
-  const [editing, setEditing] = useState<LineupEntry | "new" | null>(null);
+  // `null` = closed, `"new"` = a blank builder, otherwise the combo to edit.
+  const [editing, setEditing] = useState<ComboEntry | "new" | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [byLineup, setByLineup] = useState<UsageReport | null>(null);
+  const [byCombo, setByCombo] = useState<UsageReport | null>(null);
   const [byStage, setByStage] = useState<UsageReport | null>(null);
 
   useEffect(() => {
-    void loadLineups();
+    void loadCombos();
     // The reports are a convenience here: a ledger that can't be read just
     // leaves the tables out, and Settings → Usage still shows spend.
-    usageReport("lineup")
-      .then(setByLineup)
-      .catch(() => setByLineup(null));
+    usageReport("combo")
+      .then(setByCombo)
+      .catch(() => setByCombo(null));
     usageReport("stage")
       .then(setByStage)
       .catch(() => setByStage(null));
-  }, [loadLineups]);
+  }, [loadCombos]);
 
   async function run(what: string, action: () => Promise<void>) {
     setError(null);
@@ -48,53 +50,53 @@ export function LineupsPage() {
     }
   }
 
-  // Calls outside any lineup are the empty key: only show a table once some
-  // lineup has actually run.
+  // Calls outside any combo are the empty key: only show a table once some
+  // combo has actually run.
   const ranOne = (report: UsageReport | null) => !!report?.rows.some((row) => row.key !== "");
 
   return (
     <div className="settings-page">
       <section className="settings-section">
-        <div className="settings-label">Lineups</div>
+        <div className="settings-label">Model combos</div>
         <p className="hint">
-          A lineup puts a different model on each stage of the work: one to <strong>plan</strong>,
+          A model combo puts a different model on each stage of the work: one to <strong>plan</strong>,
           one to <strong>implement</strong>, one to <strong>review</strong>, one to{" "}
           <strong>verify</strong> the review's findings and one to <strong>fix</strong> them. Pay
           for a strong model where its judgement matters and a fast, cheap one everywhere else.
-          Pick a lineup from the model picker in any chat, or with <code>/lineup</code> in the
+          Pick a combo from the model picker in any chat, or with <code>/combo</code> in the
           terminal.
         </p>
         {error && <span className="save-status err">{error}</span>}
-        {lineupsError && (
+        {combosError && (
           <span className="save-status err" role="alert">
-            Lineups couldn't be read: {lineupsError}
+            Model combos couldn't be read: {combosError}
           </span>
         )}
 
         {!session ? (
-          <p className="hint">Open a chat to see the lineups for its project.</p>
+          <p className="hint">Open a chat to see the combos for its project.</p>
         ) : (
           <>
-            <ul className="lineup-list">
-              {lineups.map((l) => (
-                <li className="lineup-row" key={`${l.scope}:${l.name}`}>
+            <ul className="combo-list">
+              {combos.map((l) => (
+                <li className="combo-row" key={`${l.scope}:${l.name}`}>
                   <Layers size={15} aria-hidden="true" />
-                  <div className="lineup-row-what">
-                    <span className="lineup-row-name">
+                  <div className="combo-row-what">
+                    <span className="combo-row-name">
                       {l.name}
                       {l.scope === "project" && <small> · saved with this project</small>}
                       {l.auto && <small> · runs without stopping</small>}
                       {l.max_usd != null && <small> · stops at ${l.max_usd.toFixed(2)}</small>}
                     </span>
-                    <span className="lineup-row-summary">{lineupSummary(l)}</span>
+                    <span className="combo-row-summary">{comboSummary(l, modelName)}</span>
                   </div>
                   {current === l.name ? (
-                    <span className="lineup-row-current">this chat</span>
+                    <span className="combo-row-current">this chat</span>
                   ) : (
                     <Button
                       size="sm"
                       variant="outline"
-                      onClick={() => run(`use ${l.name}`, () => changeLineup(l.name))}
+                      onClick={() => run(`use ${l.name}`, () => changeCombo(l.name))}
                     >
                       Use in this chat
                     </Button>
@@ -105,14 +107,14 @@ export function LineupsPage() {
                   <IconButton
                     size="sm"
                     aria-label={`Delete ${l.name}`}
-                    onClick={() => run(`delete ${l.name}`, () => removeLineup(l.name, l.scope))}
+                    onClick={() => run(`delete ${l.name}`, () => removeCombo(l.name, l.scope))}
                   >
                     <Trash2 size={14} />
                   </IconButton>
                 </li>
               ))}
             </ul>
-            {lineups.length === 0 && (
+            {combos.length === 0 && (
               <p className="hint">
                 None yet. A good first one: your strongest model to plan and review, a fast one to
                 implement.
@@ -120,21 +122,21 @@ export function LineupsPage() {
             )}
             <div>
               <Button variant="primary" onClick={() => setEditing("new")}>
-                <Plus size={15} /> New lineup
+                <Plus size={15} /> New model combo
               </Button>
             </div>
           </>
         )}
       </section>
 
-      {ranOne(byLineup) && byLineup && (
+      {ranOne(byCombo) && byCombo && (
         <section className="settings-section">
-          <div className="settings-label">Spend by lineup</div>
+          <div className="settings-label">Spend by combo</div>
           <p className="hint">
-            Every model call is recorded with the lineup and stage that made it, at the price in
+            Every model call is recorded with the combo and stage that made it, at the price in
             force when it ran. Subagents count toward the chat that started them.
           </p>
-          <SpendTable report={byLineup} caption="Spend by lineup" />
+          <SpendTable report={byCombo} caption="Spend by combo" />
         </section>
       )}
       {ranOne(byStage) && byStage && (
@@ -145,7 +147,7 @@ export function LineupsPage() {
       )}
 
       {editing && (
-        <LineupBuilder
+        <ComboBuilder
           editing={editing === "new" ? undefined : editing}
           useIt={editing === "new" && !!session}
           onClose={() => setEditing(null)}

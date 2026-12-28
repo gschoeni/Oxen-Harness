@@ -240,14 +240,14 @@ pub enum ProtocolEvent {
     /// The turn ended in an error (auth failure, exhausted retries, …).
     #[serde(rename = "turn.failed")]
     TurnFailed { session: String, error: String },
-    /// A chat with a lineup moved to another stage, and so (usually) to
+    /// A chat with a combo moved to another stage, and so (usually) to
     /// another model. Sent when the user picks a stage, when plan mode turns
     /// on or a plan is approved, and when the harness advances a stage by
     /// itself. `reason` says which, in a few words a client can show.
     #[serde(rename = "session.stage")]
     StageChanged {
         session: String,
-        lineup: String,
+        combo: String,
         stage: String,
         model: String,
         reason: String,

@@ -122,8 +122,8 @@ pub struct Agent {
     /// the last one run): what every usage row of the turn is filed under,
     /// however many messages the turn has persisted since.
     pub(crate) turn_seq: Option<i64>,
-    /// The session's own reasoning effort, kept while a lineup stage
-    /// overrides it so stages that name none (and leaving the lineup) get
+    /// The session's own reasoning effort, kept while a combo stage
+    /// overrides it so stages that name none (and leaving the combo) get
     /// it back.
     base_effort: Option<Option<String>>,
     /// Model rounds the most recent turn took (see [`Agent::rounds_last_turn`]).
@@ -747,12 +747,12 @@ impl Agent {
         self.config.accepts_images = accepts;
     }
 
-    /// Move the session onto a lineup stage: later calls think at the
-    /// stage's effort, run on its tier, and are ledgered under `lineup` and
+    /// Move the session onto a combo stage: later calls think at the
+    /// stage's effort, run on its tier, and are ledgered under `combo` and
     /// the stage. The model itself is the host's to swap first
     /// ([`Self::set_client`], [`Self::set_model`] and the limit setters),
     /// since only the host knows where a model is served.
-    pub fn enter_stage(&mut self, lineup: &str, stage: &StageModel) {
+    pub fn enter_stage(&mut self, combo: &str, stage: &StageModel) {
         let own = self
             .base_effort
             .get_or_insert_with(|| self.config.reasoning_effort.clone())
@@ -761,14 +761,14 @@ impl Agent {
         self.config.reasoning_effort = stage.effort.clone().or(own);
         self.set_service_tier(stage.tier.clone());
         self.config.usage_tags = UsageTags {
-            lineup: lineup.to_owned(),
+            combo: combo.to_owned(),
             stage: stage.stage.clone(),
         };
     }
 
-    /// Leave any lineup: later calls are ledgered under no stage, think at
+    /// Leave any combo: later calls are ledgered under no stage, think at
     /// the session's own effort again, and run on the model's default tier.
-    pub fn leave_lineup(&mut self) {
+    pub fn leave_combo(&mut self) {
         if let Some(own) = self.base_effort.take() {
             self.config.reasoning_effort = own;
         }
@@ -783,7 +783,7 @@ impl Agent {
         self.cancel.is_cancelled() || self.stop.is_some()
     }
 
-    /// The lineup and stage this agent's calls are ledgered under.
+    /// The combo and stage this agent's calls are ledgered under.
     pub fn usage_tags(&self) -> &UsageTags {
         &self.config.usage_tags
     }
@@ -1235,7 +1235,7 @@ impl Agent {
         self.side_agent_with(self.config.for_subagent())
     }
 
-    /// [`Self::side_agent`] for one stage of a lineup: the detached agent
+    /// [`Self::side_agent`] for one stage of a combo: the detached agent
     /// runs on the stage's model (through that model's own endpoint), effort
     /// and tier, and its spend is ledgered under the stage.
     pub fn side_agent_for(&self, stage: &StageModel) -> Result<Agent, AgentError> {
@@ -1294,7 +1294,7 @@ impl Agent {
                 cache_write_tokens: outcome.cache_write_tokens,
                 latency_ms: outcome.latency_ms,
                 retries: outcome.retries,
-                lineup: &self.config.usage_tags.lineup,
+                combo: &self.config.usage_tags.combo,
                 stage: &self.config.usage_tags.stage,
                 requested_model: outcome
                     .requested_model
@@ -1351,7 +1351,7 @@ impl Agent {
                 "session": self.usage_session(),
                 "model": model,
                 "kind": kind,
-                "lineup": self.config.usage_tags.lineup,
+                "combo": self.config.usage_tags.combo,
                 "stage": self.config.usage_tags.stage,
                 "prompt_tokens": prompt_tokens,
                 "completion_tokens": completion_tokens,

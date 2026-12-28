@@ -64,7 +64,7 @@ describe("ModelPicker", () => {
     expect(screen.getByText(/first run · one-time/i)).toBeInTheDocument();
   });
 
-  it("offers both local setup and cloud-model configuration in the menu", () => {
+  it("ends in one way to manage models, whatever kind", () => {
     useStore.setState({
       session: {
         model: "claude-opus-4-8",
@@ -81,8 +81,8 @@ describe("ModelPicker", () => {
     });
     render(<ModelPicker disabled={false} />);
     fireEvent.click(screen.getByText("Claude Opus 4.8"));
-    expect(screen.getByText("Set up a local model…")).toBeInTheDocument();
-    expect(screen.getByText("Manage cloud models…")).toBeInTheDocument();
+    const rows = [...document.querySelectorAll(".picker-scroll ~ .menu-item")];
+    expect(rows.map((row) => row.textContent)).toEqual(["Manage models…"]);
   });
 
   describe("picking a local model", () => {
@@ -181,7 +181,7 @@ describe("ModelPicker", () => {
     expect(screen.getByText("not in catalog")).toHaveClass("menu-rate-note");
   });
 
-  it("jumps to the cloud-models settings page from the configure button", () => {
+  it("jumps to the models settings from the footer", () => {
     useStore.setState({
       session: {
         model: "claude-opus-4-8",
@@ -198,7 +198,7 @@ describe("ModelPicker", () => {
     });
     render(<ModelPicker disabled={false} />);
     fireEvent.click(screen.getByText("Claude Opus 4.8"));
-    fireEvent.click(screen.getByText("Manage cloud models…"));
+    fireEvent.click(screen.getByText("Manage models…"));
     const s = useStore.getState();
     expect(s.settingsOpen).toBe(true);
     expect(s.settingsPage).toBe("cloud-models");

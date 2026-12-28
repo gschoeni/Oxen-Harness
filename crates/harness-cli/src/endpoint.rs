@@ -515,7 +515,7 @@ pub(crate) fn update_fleet_endpoint(client: Option<&OxenClient>, model: Option<&
 }
 
 /// Bring the fleet spawner in line with `agent` as it is now (its client,
-/// model, limits, roles and lineup stage), after anything that moves it.
+/// model, limits, roles and combo stage), after anything that moves it.
 pub(crate) fn follow_fleet(agent: &harness_agent::Agent) {
     if let Some(spawner) = FLEET_SPAWNER.get() {
         spawner.follow(agent);
@@ -645,9 +645,9 @@ pub(crate) fn agent_config(
         price_book: Some(harness_agent::PriceBook::new(
             harness_local::rates::for_ledger,
         )),
-        // A subagent on another model (a role, a lineup stage) gets that
+        // A subagent on another model (a role, a combo stage) gets that
         // model's limits, and its own endpoint when it has one.
-        endpoints: Some(crate::lineup::endpoints()),
+        endpoints: Some(crate::combo::endpoints()),
         ..AgentConfig::default()
     }
 }

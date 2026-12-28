@@ -49,42 +49,42 @@ export interface SessionInfo {
    *  catalog — the composer shows a speed picker only when there are some.
    *  Absent from hosts that predate tiers. */
   service_tiers?: string[];
-  /** The lineup this chat runs and the stage it is in; absent for a chat on
+  /** The combo this chat runs and the stage it is in; absent for a chat on
    *  a single model. */
-  lineup?: LineupInfo | null;
+  combo?: ComboInfo | null;
   /** Whether the working tree is held read-only for planning. */
   plan_mode?: boolean;
 }
 
-/** A stage of work a lineup assigns a model to, in running order. */
-export const LINEUP_STAGES = ["plan", "implement", "review", "verify", "fix"] as const;
-export type LineupStage = (typeof LINEUP_STAGES)[number];
+/** A stage of work a combo assigns a model to, in running order. */
+export const COMBO_STAGES = ["plan", "implement", "review", "verify", "fix"] as const;
+export type ComboStage = (typeof COMBO_STAGES)[number];
 
-/** One stage of a chat's lineup and the model it resolves to. */
-export interface LineupSeat {
-  stage: LineupStage;
+/** One stage of a chat's combo and the model it resolves to. */
+export interface ComboSeat {
+  stage: ComboStage;
   model: string;
   effort?: string | null;
   tier?: string | null;
-  /** Whether the lineup names this model for the stage itself; false means
+  /** Whether the combo names this model for the stage itself; false means
    *  it inherits the model from another stage or from the chat. */
   own: boolean;
 }
 
-/** A chat's lineup as shown: its name, the current stage, and every stage's
+/** A chat's combo as shown: its name, the current stage, and every stage's
  *  model once inheritance is settled. */
-export interface LineupInfo {
+export interface ComboInfo {
   name: string;
-  stage: LineupStage;
+  stage: ComboStage;
   /** Stages advance without waiting for approval. */
   auto?: boolean;
-  seats: LineupSeat[];
+  seats: ComboSeat[];
 }
 
-/** One stage as written in a lineup file. A stage with no model inherits one:
+/** One stage as written in a combo file. A stage with no model inherits one:
  *  plan, review and fix from implement, verify from review, and implement
  *  from the chat's own model. */
-export interface LineupStageSpec {
+export interface ComboStageSpec {
   stage: string;
   model?: string | null;
   effort?: string | null;
@@ -93,25 +93,25 @@ export interface LineupStageSpec {
 }
 
 /** A named set of stage models, as saved. */
-export interface Lineup {
+export interface Combo {
   name: string;
   description?: string;
   /** Run every stage without stopping for approval. */
   auto?: boolean;
   /** Stop an auto run once the chat has spent this many dollars. */
   max_usd?: number | null;
-  stages: LineupStageSpec[];
+  stages: ComboStageSpec[];
   utility?: { smol?: string | null; summary?: string | null };
 }
 
-/** A saved lineup and where it lives: the user's config, or the project. */
-export type LineupEntry = Lineup & { scope: "user" | "project" };
+/** A saved combo and where it lives: the user's config, or the project. */
+export type ComboEntry = Combo & { scope: "user" | "project" };
 
-/** `session://stage` payload: a chat on a lineup moved to another stage. */
+/** `session://stage` payload: a chat on a combo moved to another stage. */
 export interface StageChangedEvent {
   session: string;
-  lineup: string;
-  stage: LineupStage;
+  combo: string;
+  stage: ComboStage;
   model: string;
   /** Why, in a few words ("plan approved", "review found problems"). */
   reason: string;
@@ -889,7 +889,7 @@ export type RunStatus = "running" | "unread";
 export type SettingsPage =
   | "connection"
   | "cloud-models"
-  | "lineups"
+  | "combos"
   | "local-models"
   | "tools"
   | "permissions"

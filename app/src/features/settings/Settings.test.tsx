@@ -107,15 +107,33 @@ describe("Settings", () => {
 
   it("navigates between subpages via the rail", async () => {
     render(<Settings />);
-    // Jump to Cloud models — the catalog renders the built-in model ids.
-    await userEvent.click(screen.getByRole("button", { name: /cloud models/i }));
+    // Jump to Models, which opens on cloud models — the catalog renders the built-in model ids.
+    await userEvent.click(screen.getByRole("button", { name: /^Models/ }));
     expect((await screen.findAllByText("Claude Sonnet 4.6")).length).toBeGreaterThan(0);
+  });
+
+  it("keeps cloud models, local models and combos behind one Models entry", async () => {
+    render(<Settings />);
+    const rail = document.querySelector<HTMLElement>(".settings-rail-nav")!;
+    expect(within(rail).queryByRole("button", { name: /^(Cloud|Local) models|^Model combos/ })).toBeNull();
+    const models = within(rail).getByRole("button", { name: /^Models/ });
+    await userEvent.click(models);
+
+    const kinds = screen.getByRole("navigation", { name: "Kinds of models" });
+    expect(within(kinds).getByRole("button", { current: "page" })).toHaveTextContent("Cloud models");
+    await userEvent.click(within(kinds).getByRole("button", { name: /Model combos/ }));
+    expect(await screen.findByRole("button", { name: "New model combo" })).toBeInTheDocument();
+    // The rail still says where you are.
+    expect(models).toHaveAttribute("aria-current", "true");
+    await userEvent.click(screen.getByRole("button", { name: /Local models/ }));
+    expect(useStore.getState().settingsPage).toBe("local-models");
+    expect(models).toHaveAttribute("aria-current", "true");
   });
 
   it("assigns and clears model roles from the Cloud models page", async () => {
     ipc.getModelRoles.mockResolvedValue({ study: null, smol: "legacy-model", summary: null });
     render(<Settings />);
-    await userEvent.click(screen.getByRole("button", { name: /cloud models/i }));
+    await userEvent.click(screen.getByRole("button", { name: /^Models/ }));
 
     const study = await screen.findByRole("combobox", { name: "Study game" });
     await waitFor(() => expect(study).not.toBeDisabled());
@@ -137,7 +155,7 @@ describe("Settings", () => {
 
   it("lists the endpoint's hosted chat models with rates on the Cloud models page", async () => {
     render(<Settings />);
-    await userEvent.click(screen.getByRole("button", { name: /cloud models/i }));
+    await userEvent.click(screen.getByRole("button", { name: /^Models/ }));
 
     // Chat models from the endpoint's catalog appear with per-million rates…
     expect(await screen.findByText("Muse Spark 1.1")).toBeInTheDocument();
@@ -156,7 +174,7 @@ describe("Settings", () => {
   it("explains an empty list, with the endpoint's catalog still addable", async () => {
     ipc.listCloudModels.mockResolvedValue([]);
     render(<Settings />);
-    await userEvent.click(screen.getByRole("button", { name: /cloud models/i }));
+    await userEvent.click(screen.getByRole("button", { name: /^Models/ }));
 
     // The guidance card renders in place of the list…
     expect(await screen.findByText("No models yet")).toBeInTheDocument();
@@ -168,7 +186,7 @@ describe("Settings", () => {
 
   it("removes a model the user added, after confirming, but not a hosted one", async () => {
     render(<Settings />);
-    await userEvent.click(screen.getByRole("button", { name: /cloud models/i }));
+    await userEvent.click(screen.getByRole("button", { name: /^Models/ }));
     await screen.findByText("Claude Opus 4.8");
     expect(screen.queryByRole("button", { name: /remove claude sonnet 4.6/i })).toBeNull();
 
@@ -198,7 +216,7 @@ describe("Settings", () => {
 
   it("starring a default changes what new chats start on, not the open chat", async () => {
     render(<Settings />);
-    await userEvent.click(screen.getByRole("button", { name: /cloud models/i }));
+    await userEvent.click(screen.getByRole("button", { name: /^Models/ }));
 
     await userEvent.click(await screen.findByRole("button", { name: "Make default model" }));
     expect(ipc.selectCloudModelForNewChats).toHaveBeenCalledWith("claude-sonnet-4-6");
@@ -207,7 +225,7 @@ describe("Settings", () => {
 
   it("searches the catalog and adds a hit to the saved models", async () => {
     render(<Settings />);
-    await userEvent.click(screen.getByRole("button", { name: /cloud models/i }));
+    await userEvent.click(screen.getByRole("button", { name: /^Models/ }));
     await screen.findByText("Muse Spark 1.1");
 
     // Filtering by developer narrows the list client-side.

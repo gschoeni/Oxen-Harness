@@ -6,14 +6,14 @@ import { useStore } from "../../lib/store";
 
 /** The composer's plan mode switch. Off, one click turns it on: the working
  *  tree goes read-only and the model researches and writes a plan to
- *  approve; a chat on a lineup moves to its planning model. On, it opens the
+ *  approve; a chat on a combo moves to its planning model. On, it opens the
  *  two ways out: approve the newest plan and run it, or leave without
  *  approving. The approve entry is also how a plan is run when its card is
  *  gone (the app was reloaded, or the card was put away). */
 export function PlanModeButton({ disabled }: { disabled: boolean }) {
   const session = useStore((s) => s.session?.session_id);
   const on = useStore((s) => !!s.session?.plan_mode);
-  const planner = useStore((s) => s.session?.lineup?.seats.find((seat) => seat.stage === "plan")?.model);
+  const planner = useStore((s) => s.session?.combo?.seats.find((seat) => seat.stage === "plan")?.model);
   const changePlanMode = useStore((s) => s.changePlanMode);
   const approvePlan = useStore((s) => s.approvePlan);
   const ingestNotice = useStore((s) => s.ingestNotice);

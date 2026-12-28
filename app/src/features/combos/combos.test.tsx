@@ -10,7 +10,7 @@ import { ModelPicker } from "../chat/ModelPicker";
 import { useStore } from "../../lib/store";
 import { resetAll } from "../../test/utils";
 import { ChatSpend } from "./ChatSpend";
-import { LineupBuilder } from "./LineupBuilder";
+import { ComboBuilder } from "./ComboBuilder";
 import { PlanCard } from "./PlanCard";
 import { PlanModeButton } from "./PlanModeButton";
 import { SpendTable } from "./SpendTable";
@@ -19,7 +19,7 @@ import type { SessionInfo, UsageReport } from "../../lib/types";
 
 const SESSION = "s1";
 
-/** Put a chat in view, on `sampleLineup` at `stage` unless `lineup` is false. */
+/** Put a chat in view, on `sampleCombo` at `stage` unless `combo` is false. */
 function open(overrides: Partial<SessionInfo> = {}) {
   const session: SessionInfo = { ...ipc.sampleSession, session_id: SESSION, ...overrides };
   useStore.setState({ session, infos: { [SESSION]: session }, threads: { [SESSION]: [] } });
@@ -28,32 +28,37 @@ function open(overrides: Partial<SessionInfo> = {}) {
 
 beforeEach(() => resetAll());
 
-describe("ModelPicker: lineups", () => {
-  it("lists saved lineups above the models and puts the chat on the one picked", async () => {
-    ipc.listLineups.mockResolvedValue([ipc.sampleLineup]);
+describe("ModelPicker: combos", () => {
+  it("lists saved combos above the models and puts the chat on the one picked", async () => {
+    ipc.listCombos.mockResolvedValue([ipc.sampleCombo]);
     open();
-    useStore.setState({ cloudModels: [{ id: "claude-opus-4-8", name: "Claude Opus 4.8", selected: true, hosted: true, custom: false }] });
+    const cloudModels = [
+      { id: "claude-opus-4-8", name: "Claude Opus 4.8", selected: true, hosted: true, custom: false },
+      { id: "planner", name: "Big Planner", selected: false, hosted: true, custom: false },
+    ];
+    ipc.listCloudModels.mockResolvedValue(cloudModels);
+    useStore.setState({ cloudModels });
     render(<ModelPicker disabled={false} />);
     await userEvent.click(screen.getByText("Claude Opus 4.8"));
 
     const row = await screen.findByText("frugal");
-    // The row says which model each stage runs on.
-    expect(screen.getByText("plan planner · implement coder · review finder")).toBeInTheDocument();
+    // The row says which model each stage runs on, by name where it has one.
+    expect(screen.getByText("plan Big Planner · implement coder · review finder")).toBeInTheDocument();
     const options = screen.getAllByRole("option").map((o) => o.textContent ?? "");
     expect(options[0]).toContain("frugal");
     await userEvent.click(row);
 
-    expect(ipc.setSessionLineup).toHaveBeenCalledWith(SESSION, "frugal");
+    expect(ipc.setSessionCombo).toHaveBeenCalledWith(SESSION, "frugal");
     const state = useStore.getState();
-    expect(state.session?.lineup?.name).toBe("frugal");
+    expect(state.session?.combo?.name).toBe("frugal");
     expect(state.session?.model).toBe("coder");
-    // The button now names the lineup, not whichever stage's model is running.
+    // The button now names the combo, not whichever stage's model is running.
     expect(await screen.findByText("frugal")).toBeInTheDocument();
-    expect(screen.getByTitle("frugal lineup: implement stage on coder")).toBeInTheDocument();
+    expect(screen.getByTitle("frugal combo: implement stage on coder")).toBeInTheDocument();
   });
 
-  it("picking a model leaves the lineup, even the model the stage is already on", async () => {
-    open({ model: "coder", lineup: ipc.lineupInfo() });
+  it("picking a model leaves the combo, even the model the stage is already on", async () => {
+    open({ model: "coder", combo: ipc.comboInfo() });
     // The menu reloads the saved models when it opens.
     ipc.listCloudModels.mockResolvedValue([{ id: "coder", name: "Coder", selected: false, hosted: true, custom: false }]);
     render(<ModelPicker disabled={false} />);
@@ -61,43 +66,37 @@ describe("ModelPicker: lineups", () => {
     await userEvent.click(await screen.findByText("Coder"));
 
     expect(ipc.setModel).toHaveBeenCalledWith("coder", SESSION);
-    expect(useStore.getState().session?.lineup ?? null).toBeNull();
+    expect(useStore.getState().session?.combo ?? null).toBeNull();
   });
 
-  it("offers to make a lineup from the menu's footer and never while staging a model", async () => {
-    open();
-    const { unmount } = render(<ModelPicker disabled={false} />);
-    await userEvent.click(screen.getByTitle("Switch model or lineup"));
-    await userEvent.click(await screen.findByText("New lineup…"));
-    expect(await screen.findByRole("dialog")).toHaveTextContent("New lineup");
-    unmount();
-
+  it("leaves combos out while staging a model", async () => {
+    ipc.listCombos.mockResolvedValue([ipc.sampleCombo]);
     render(<ModelPicker disabled={false} startupChoice={null} onStartupChoice={() => {}} />);
     await userEvent.click(screen.getByTitle("Choose the starting model"));
-    expect(screen.queryByText("New lineup…")).not.toBeInTheDocument();
-    expect(ipc.listLineups).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText("Model combos")).not.toBeInTheDocument();
+    expect(ipc.listCombos).not.toHaveBeenCalled();
   });
 });
 
-describe("ModelPicker: an unreadable lineups file", () => {
-  it("says why the lineups are missing instead of showing none", async () => {
-    ipc.listLineups.mockRejectedValue("/repo/.oxen-harness/lineups.json isn't a valid lineups file");
+describe("ModelPicker: an unreadable combos file", () => {
+  it("says why the combos are missing instead of showing none", async () => {
+    ipc.listCombos.mockRejectedValue("/repo/.oxen-harness/combos.json isn't a valid combos file");
     open();
     render(<ModelPicker disabled={false} />);
-    await userEvent.click(screen.getByTitle("Switch model or lineup"));
-    expect(await screen.findByRole("alert")).toHaveTextContent("isn't a valid lineups file");
+    await userEvent.click(screen.getByTitle("Switch model or combo"));
+    expect(await screen.findByRole("alert")).toHaveTextContent("isn't a valid combos file");
   });
 });
 
-describe("LineupBuilder", () => {
-  it("says what is missing instead of saving a lineup with no name or models", async () => {
+describe("ComboBuilder", () => {
+  it("says what is missing instead of saving a combo with no name or models", async () => {
     open();
-    render(<LineupBuilder onClose={() => {}} />);
+    render(<ComboBuilder onClose={() => {}} />);
     await userEvent.click(screen.getByText("Save and use"));
     const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent("Give the lineup a name.");
+    expect(alert).toHaveTextContent("Give the combo a name.");
     expect(alert).toHaveTextContent("Pick a model for at least one stage.");
-    expect(ipc.saveLineup).not.toHaveBeenCalled();
+    expect(ipc.saveCombo).not.toHaveBeenCalled();
   });
 
   it("saves the stages you picked, leaves the rest inheriting, and puts the chat on it", async () => {
@@ -107,7 +106,7 @@ describe("LineupBuilder", () => {
       { id: "coder", name: "Coder", selected: true, hosted: true, custom: false },
     ]);
     const onClose = vi.fn();
-    render(<LineupBuilder onClose={onClose} />);
+    render(<ComboBuilder onClose={onClose} />);
     await userEvent.type(screen.getByPlaceholderText("frugal"), "night shift");
     await userEvent.click(screen.getByRole("combobox", { name: "Plan model" }));
     await userEvent.click(await screen.findByRole("option", { name: /Planner/ }));
@@ -116,33 +115,33 @@ describe("LineupBuilder", () => {
     await userEvent.click(screen.getByText("Save and use"));
 
     await waitFor(() => expect(onClose).toHaveBeenCalled());
-    const [session, lineup, scope] = ipc.saveLineup.mock.calls[0];
+    const [session, combo, scope] = ipc.saveCombo.mock.calls[0];
     expect([session, scope]).toEqual([SESSION, "user"]);
-    expect(lineup.name).toBe("night shift");
-    expect(lineup.auto).toBe(true);
-    expect(lineup.max_usd).toBe(5);
-    expect(lineup.stages.find((s) => s.stage === "plan")?.model).toBe("planner");
-    expect(lineup.stages.find((s) => s.stage === "implement")?.model ?? null).toBeNull();
-    expect(ipc.setSessionLineup).toHaveBeenCalledWith(SESSION, "night shift");
+    expect(combo.name).toBe("night shift");
+    expect(combo.auto).toBe(true);
+    expect(combo.max_usd).toBe(5);
+    expect(combo.stages.find((s) => s.stage === "plan")?.model).toBe("planner");
+    expect(combo.stages.find((s) => s.stage === "implement")?.model ?? null).toBeNull();
+    expect(ipc.setSessionCombo).toHaveBeenCalledWith(SESSION, "night shift");
   });
 
-  it("refuses a name another lineup already has, and keeps the dialog open on a failed save", async () => {
+  it("refuses a name another combo already has, and keeps the dialog open on a failed save", async () => {
     open();
-    useStore.setState({ lineups: [ipc.sampleLineup] });
+    useStore.setState({ combos: [ipc.sampleCombo] });
     ipc.listCloudModels.mockResolvedValue([{ id: "coder", name: "Coder", selected: true, hosted: true, custom: false }]);
     const onClose = vi.fn();
-    render(<LineupBuilder onClose={onClose} />);
+    render(<ComboBuilder onClose={onClose} />);
     await userEvent.type(screen.getByPlaceholderText("frugal"), "Frugal");
     await userEvent.click(screen.getByRole("combobox", { name: "Implement model" }));
     await userEvent.click(await screen.findByRole("option", { name: /Coder/ }));
     await userEvent.click(screen.getByText("Save and use"));
-    expect(await screen.findByRole("alert")).toHaveTextContent("already a lineup called Frugal");
+    expect(await screen.findByRole("alert")).toHaveTextContent("already a combo called Frugal");
 
     await userEvent.clear(screen.getByPlaceholderText("frugal"));
     await userEvent.type(screen.getByPlaceholderText("frugal"), "other");
-    ipc.saveLineup.mockRejectedValueOnce("disk full");
+    ipc.saveCombo.mockRejectedValueOnce("disk full");
     await userEvent.click(screen.getByText("Save and use"));
-    expect(await screen.findByText(/Couldn't save the lineup: disk full/)).toBeInTheDocument();
+    expect(await screen.findByText(/Couldn't save the combo: disk full/)).toBeInTheDocument();
     expect(onClose).not.toHaveBeenCalled();
   });
 });
@@ -155,7 +154,7 @@ describe("StagePicker", () => {
   });
 
   it("shows the stage, lists every stage with its model, and moves the chat by hand", async () => {
-    open({ model: "coder", lineup: ipc.lineupInfo() });
+    open({ model: "coder", combo: ipc.comboInfo() });
     render(<StagePicker disabled={false} />);
     await userEvent.click(screen.getByText("Implement"));
     // Only the stages a chat can sit in are choices; review and verify are
@@ -172,18 +171,18 @@ describe("StagePicker", () => {
 
     expect(ipc.setSessionStage).toHaveBeenCalledWith(SESSION, "fix");
     const state = useStore.getState();
-    expect(state.session?.lineup?.stage).toBe("fix");
+    expect(state.session?.combo?.stage).toBe("fix");
     expect(state.session?.model).toBe("coder");
   });
 
   it("says so when the switch is refused", async () => {
-    open({ model: "coder", lineup: ipc.lineupInfo() });
+    open({ model: "coder", combo: ipc.comboInfo() });
     ipc.setSessionStage.mockRejectedValueOnce("finish the current turn to switch models");
     render(<StagePicker disabled={false} />);
     await userEvent.click(screen.getByText("Implement"));
     await userEvent.click(screen.getByRole("option", { name: /Plan/ }));
     expect(await screen.findByRole("alert")).toHaveTextContent("finish the current turn");
-    expect(useStore.getState().session?.lineup?.stage).toBe("implement");
+    expect(useStore.getState().session?.combo?.stage).toBe("implement");
   });
 });
 
@@ -220,8 +219,8 @@ describe("PlanModeButton", () => {
     );
   });
 
-  it("names the planning model for a chat on a lineup, and reports a refusal in the chat", async () => {
-    open({ lineup: ipc.lineupInfo() });
+  it("names the planning model for a chat on a combo, and reports a refusal in the chat", async () => {
+    open({ combo: ipc.comboInfo() });
     ipc.setPlanMode.mockRejectedValueOnce("plan mode needs the permission gate");
     render(<PlanModeButton disabled={false} />);
     const button = screen.getByRole("button", { name: "Plan" });
@@ -246,7 +245,7 @@ describe("PlanCard", () => {
   });
 
   it("approving runs the plan as the next turn and shows what the user did, not the prompt", async () => {
-    open({ plan_mode: true, lineup: ipc.lineupInfo("plan") });
+    open({ plan_mode: true, combo: ipc.comboInfo("plan") });
     useStore.getState().ingestPlanReady(ready);
     render(<PlanCard busy={false} />);
     expect(screen.getByText("Add the cache.")).toBeInTheDocument();
@@ -306,17 +305,17 @@ describe("PlanCard", () => {
 
 describe("store: stage and plan events", () => {
   it("a stage change moves the chat's model and stage and leaves a line in the thread", () => {
-    open({ model: "coder", lineup: ipc.lineupInfo() });
+    open({ model: "coder", combo: ipc.comboInfo() });
     useStore.getState().ingestStageChanged({
       session: SESSION,
-      lineup: "frugal",
+      combo: "frugal",
       stage: "plan",
       model: "planner",
       reason: "this looks worth planning first",
     });
     const state = useStore.getState();
     expect(state.session?.model).toBe("planner");
-    expect(state.session?.lineup?.stage).toBe("plan");
+    expect(state.session?.combo?.stage).toBe("plan");
     expect(state.infos[SESSION].model).toBe("planner");
     expect(state.threads[SESSION][state.threads[SESSION].length - 1]).toMatchObject({
       kind: "notice",
@@ -325,19 +324,19 @@ describe("store: stage and plan events", () => {
   });
 
   it("a stage change in a background chat leaves the chat in view alone", () => {
-    open({ model: "coder", lineup: ipc.lineupInfo() });
-    const other = { ...ipc.sampleSession, session_id: "s2", model: "coder", lineup: ipc.lineupInfo() };
+    open({ model: "coder", combo: ipc.comboInfo() });
+    const other = { ...ipc.sampleSession, session_id: "s2", model: "coder", combo: ipc.comboInfo() };
     useStore.setState((s) => ({ infos: { ...s.infos, s2: other } }));
     useStore.getState().ingestStageChanged({
       session: "s2",
-      lineup: "frugal",
+      combo: "frugal",
       stage: "fix",
       model: "coder",
       reason: "review found problems",
     });
     const state = useStore.getState();
-    expect(state.infos.s2.lineup?.stage).toBe("fix");
-    expect(state.session?.lineup?.stage).toBe("implement");
+    expect(state.infos.s2.combo?.stage).toBe("fix");
+    expect(state.session?.combo?.stage).toBe("implement");
   });
 
   it("plan mode turning off drops the waiting plan", () => {
@@ -368,7 +367,7 @@ describe("thread: plan-mode messages", () => {
 });
 
 describe("ChatSpend", () => {
-  it("opens where the chat's money went, by stage first on a lineup, and switches the cut", async () => {
+  it("opens where the chat's money went, by stage first on a combo, and switches the cut", async () => {
     const stage = (key: string, usd: number) => ({
       key,
       models: ["m"],
@@ -432,8 +431,8 @@ describe("SpendTable", () => {
     expect(rows[1]).toHaveTextContent("$0.06");
     // Nothing priced is a dash, never $0.
     expect(within(rows[2]).getByText("—")).toBeInTheDocument();
-    // Calls outside any lineup are named as such.
-    expect(rows[3]).toHaveTextContent("(no lineup)");
+    // Calls outside any combo are named as such.
+    expect(rows[3]).toHaveTextContent("(no combo)");
     expect(rows[4]).toHaveTextContent("total");
     expect(rows[4]).toHaveTextContent("$0.06+");
     expect(screen.getByText(/no rate is on record for mystery/)).toBeInTheDocument();

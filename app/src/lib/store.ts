@@ -56,10 +56,10 @@ import {
   setLocalModel,
   setModel,
   setServiceTier,
-  listLineups,
-  saveLineup as saveLineupIpc,
-  deleteLineup as deleteLineupIpc,
-  setSessionLineup,
+  listCombos,
+  saveCombo as saveComboIpc,
+  deleteCombo as deleteComboIpc,
+  setSessionCombo,
   setSessionStage,
   setPlanMode,
   approvePlan as approvePlanIpc,
@@ -137,9 +137,9 @@ import type {
   ReviewStatus,
   RunStatus,
   SessionInfo,
-  Lineup,
-  LineupEntry,
-  LineupStage,
+  Combo,
+  ComboEntry,
+  ComboStage,
   PlanModeEvent,
   PlanReadyEvent,
   StageChangedEvent,
@@ -791,20 +791,20 @@ interface AppState {
   /** Run the chat in view on a service tier (e.g. `ultrafast`), or back on
    *  its model's default with null. Its own; other tabs are untouched. */
   changeServiceTier: (tier: string | null) => Promise<void>;
-  /** The saved lineups the chat in view can pick (the user's, then its
+  /** The saved combos the chat in view can pick (the user's, then its
    *  project's). Refreshed when a picker opens. */
-  lineups: LineupEntry[];
-  /** Why the lineups couldn't be listed (a lineups file that won't parse),
-   *  or null. The last good list stays in `lineups`. */
-  lineupsError: string | null;
-  loadLineups: () => Promise<void>;
-  /** Save a lineup, and with `use` put the chat in view on it. */
-  saveLineup: (lineup: Lineup, scope?: "user" | "project", use?: boolean) => Promise<void>;
-  removeLineup: (name: string, scope: "user" | "project") => Promise<void>;
-  /** Put the chat in view on a saved lineup, or back on one model with null. */
-  changeLineup: (name: string | null) => Promise<void>;
-  /** Move the chat in view to a stage of its lineup by hand. */
-  changeStage: (stage: LineupStage) => Promise<void>;
+  combos: ComboEntry[];
+  /** Why the combos couldn't be listed (a combos file that won't parse),
+   *  or null. The last good list stays in `combos`. */
+  combosError: string | null;
+  loadCombos: () => Promise<void>;
+  /** Save a combo, and with `use` put the chat in view on it. */
+  saveCombo: (combo: Combo, scope?: "user" | "project", use?: boolean) => Promise<void>;
+  removeCombo: (name: string, scope: "user" | "project") => Promise<void>;
+  /** Put the chat in view on a saved combo, or back on one model with null. */
+  changeCombo: (name: string | null) => Promise<void>;
+  /** Move the chat in view to a stage of its combo by hand. */
+  changeStage: (stage: ComboStage) => Promise<void>;
   /** Turn plan mode on or off for the chat in view. */
   changePlanMode: (on: boolean) => Promise<void>;
   /** Plans waiting for approval, by session. */
@@ -1568,8 +1568,8 @@ export const useStore = create<AppState>((rawSet, get) => {
     historyError: null,
     projects: [],
     cloudModels: [],
-    lineups: [],
-    lineupsError: null,
+    combos: [],
+    combosError: null,
     plans: {},
     localSwitch: null,
     downloads: {},
@@ -1989,35 +1989,35 @@ export const useStore = create<AppState>((rawSet, get) => {
       }));
     },
 
-    loadLineups: async () => {
+    loadCombos: async () => {
       const session = get().session?.session_id;
       if (!session) return;
       // A failed read leaves the last list showing rather than emptying it,
-      // and says why: a file that won't parse must not look like no lineups.
+      // and says why: a file that won't parse must not look like no combos.
       try {
-        set({ lineups: await listLineups(session), lineupsError: null });
+        set({ combos: await listCombos(session), combosError: null });
       } catch (e) {
-        set({ lineupsError: String(e) });
+        set({ combosError: String(e) });
       }
     },
 
-    saveLineup: async (lineup, scope = "user", use = false) => {
+    saveCombo: async (combo, scope = "user", use = false) => {
       const session = get().session?.session_id;
       if (!session) return;
-      set({ lineups: await saveLineupIpc(session, lineup, scope) });
-      if (use) applyModelSwap(await setSessionLineup(session, lineup.name));
+      set({ combos: await saveComboIpc(session, combo, scope) });
+      if (use) applyModelSwap(await setSessionCombo(session, combo.name));
     },
 
-    removeLineup: async (name, scope) => {
+    removeCombo: async (name, scope) => {
       const session = get().session?.session_id;
       if (!session) return;
-      set({ lineups: await deleteLineupIpc(session, name, scope) });
+      set({ combos: await deleteComboIpc(session, name, scope) });
     },
 
-    changeLineup: async (name) => {
+    changeCombo: async (name) => {
       const session = get().session?.session_id;
       if (!session) return;
-      applyModelSwap(await setSessionLineup(session, name));
+      applyModelSwap(await setSessionCombo(session, name));
     },
 
     changeStage: async (stage) => {
@@ -2071,7 +2071,7 @@ export const useStore = create<AppState>((rawSet, get) => {
         const move = (info: SessionInfo): SessionInfo => ({
           ...info,
           model: e.model,
-          lineup: info.lineup?.name === e.lineup ? { ...info.lineup, stage: e.stage } : info.lineup,
+          combo: info.combo?.name === e.combo ? { ...info.combo, stage: e.stage } : info.combo,
         });
         const info = s.infos[e.session];
         const thread = s.threads[e.session];
@@ -2082,7 +2082,7 @@ export const useStore = create<AppState>((rawSet, get) => {
             thread !== undefined
               ? {
                   ...s.threads,
-                  [e.session]: appendNotice(thread, `${e.lineup}: ${e.stage} on ${e.model} (${e.reason})`),
+                  [e.session]: appendNotice(thread, `${e.combo}: ${e.stage} on ${e.model} (${e.reason})`),
                 }
               : s.threads,
         };

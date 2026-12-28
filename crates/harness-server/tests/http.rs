@@ -935,7 +935,7 @@ async fn memory_and_local_media_status_answer() {
 }
 
 #[tokio::test]
-async fn lineups_stages_plan_mode_and_usage_over_http() {
+async fn combos_stages_plan_mode_and_usage_over_http() {
     let mut llm = mockito::Server::new_async().await;
     let workspace = tempfile::tempdir().unwrap();
     let server = boot(llm.url(), workspace.path()).await;
@@ -957,13 +957,13 @@ async fn lineups_stages_plan_mode_and_usage_over_http() {
     let session = info["session_id"].as_str().unwrap().to_string();
     let at = |tail: &str| format!("{base}/v1/sessions/{session}/{tail}");
 
-    // Save a lineup for the project, list it, delete it.
+    // Save a combo for the project, list it, delete it.
     let saved: Value = client()
-        .put(at("lineups"))
+        .put(at("combos"))
         .bearer_auth(TOKEN)
         .json(&json!({
             "scope": "project",
-            "lineup": {"name": "team", "stages": [{"stage": "plan", "model": "planner"}]},
+            "combo": {"name": "team", "stages": [{"stage": "plan", "model": "planner"}]},
         }))
         .send()
         .await
@@ -973,21 +973,18 @@ async fn lineups_stages_plan_mode_and_usage_over_http() {
         .unwrap();
     assert_eq!(saved[0]["name"], "team");
     assert_eq!(saved[0]["scope"], "project");
-    assert!(workspace
-        .path()
-        .join(".oxen-harness/lineups.json")
-        .is_file());
+    assert!(workspace.path().join(".oxen-harness/combos.json").is_file());
     let invalid = client()
-        .put(at("lineups"))
+        .put(at("combos"))
         .bearer_auth(TOKEN)
-        .json(&json!({"lineup": {"name": " ", "stages": []}}))
+        .json(&json!({"combo": {"name": " ", "stages": []}}))
         .send()
         .await
         .unwrap();
     assert!(!invalid.status().is_success());
     assert!(invalid.text().await.unwrap().contains("needs a name"));
     let left: Value = client()
-        .delete(at("lineups/team?scope=project"))
+        .delete(at("combos/team?scope=project"))
         .bearer_auth(TOKEN)
         .send()
         .await
@@ -997,22 +994,22 @@ async fn lineups_stages_plan_mode_and_usage_over_http() {
         .unwrap();
     assert_eq!(left.as_array().unwrap().len(), 0);
 
-    // Put the chat on an unsaved lineup: it moves to the implementing model.
-    let lineup = json!({
+    // Put the chat on an unsaved combo: it moves to the implementing model.
+    let combo = json!({
         "name": "http-inline",
         "stages": [
             {"stage": "plan", "model": "planner", "effort": "high"},
             {"stage": "implement", "model": "coder"},
         ],
     });
-    let info: Value = post(at("lineup"), json!({"lineup": lineup}))
+    let info: Value = post(at("combo"), json!({"combo": combo}))
         .await
         .json()
         .await
         .unwrap();
     assert_eq!(info["model"], "coder");
-    assert_eq!(info["lineup"]["stage"], "implement");
-    assert_eq!(info["lineup"]["seats"][0]["effort"], "high");
+    assert_eq!(info["combo"]["stage"], "implement");
+    assert_eq!(info["combo"]["seats"][0]["effort"], "high");
 
     // Plan mode moves it to the planner; the turn is ledgered on that stage.
     let info: Value = post(at("plan-mode"), json!({"on": true}))
@@ -1066,7 +1063,7 @@ async fn lineups_stages_plan_mode_and_usage_over_http() {
         .json()
         .await
         .unwrap();
-    assert_eq!(info["lineup"]["stage"], "fix");
+    assert_eq!(info["combo"]["stage"], "fix");
     let review = post(at("stage"), json!({"stage": "review"})).await;
     assert!(!review.status().is_success());
     assert!(review.text().await.unwrap().contains("/code-review"));
@@ -1092,14 +1089,14 @@ async fn lineups_stages_plan_mode_and_usage_over_http() {
         (&json!(false), &json!("coder"))
     );
 
-    // A lineups file that can't be parsed is named, not shown as empty.
+    // A combos file that can't be parsed is named, not shown as empty.
     std::fs::write(
-        workspace.path().join(".oxen-harness/lineups.json"),
+        workspace.path().join(".oxen-harness/combos.json"),
         "{ not json",
     )
     .unwrap();
     let broken = client()
-        .get(at("lineups"))
+        .get(at("combos"))
         .bearer_auth(TOKEN)
         .send()
         .await
@@ -1109,8 +1106,8 @@ async fn lineups_stages_plan_mode_and_usage_over_http() {
         .text()
         .await
         .unwrap()
-        .contains("isn't a valid lineups file"));
-    std::fs::remove_file(workspace.path().join(".oxen-harness/lineups.json")).unwrap();
+        .contains("isn't a valid combos file"));
+    std::fs::remove_file(workspace.path().join(".oxen-harness/combos.json")).unwrap();
 
     // The chat's spend by stage: one planning call, and the rows sum to the
     // total.
@@ -1149,8 +1146,8 @@ async fn lineups_stages_plan_mode_and_usage_over_http() {
         .unwrap();
     assert!(bad.text().await.unwrap().contains("can't group by"));
 
-    // Turning the lineup off returns the chat to the model it started on.
-    let info: Value = post(at("lineup"), json!({})).await.json().await.unwrap();
+    // Turning the combo off returns the chat to the model it started on.
+    let info: Value = post(at("combo"), json!({})).await.json().await.unwrap();
     assert_eq!(info["model"], "claude-opus-4-8");
-    assert!(info.get("lineup").is_none());
+    assert!(info.get("combo").is_none());
 }

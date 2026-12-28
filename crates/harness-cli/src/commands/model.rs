@@ -232,14 +232,14 @@ pub(crate) async fn handle_repl(rest: Option<String>, agent: &mut Agent, ui: &Ui
     // place: stop the running local model, start this one, and point the
     // agent at its server. Sending a local model's name to the hub instead
     // only earns a 404.
-    // Picking one model is choosing to leave the lineup.
-    if crate::lineup::chat(agent).is_some() {
-        crate::lineup::forget(agent)?;
-        println!("  {}", ui.dim("lineup off: this chat is on one model now"));
+    // Picking one model is choosing to leave the combo.
+    if crate::combo::chat(agent).is_some() {
+        crate::combo::forget(agent)?;
+        println!("  {}", ui.dim("combo off: this chat is on one model now"));
     }
     // A model pick is the latest choice for new chats too, whether or not
-    // this chat was the one on a lineup.
-    crate::lineup::forget_default(ui);
+    // this chat was the one on a combo.
+    crate::combo::forget_default(ui);
     if let Some(local_id) = crate::local::installed_local(id) {
         return switch_to_local(agent, &local_id, ui).await;
     }
@@ -754,7 +754,7 @@ async fn switch_to_local(agent: &mut Agent, id: &str, ui: &Ui) -> Result<()> {
 /// model, start this one, point the agent at its server, and record the move
 /// on the session row. Returns the model's alias and context size, or `None`
 /// (having said why) when it couldn't be started. Remembers nothing as a
-/// default: a `/model` pick does that, a lineup's stage change must not.
+/// default: a `/model` pick does that, a combo's stage change must not.
 pub(crate) async fn move_to_local(
     agent: &mut Agent,
     id: &str,

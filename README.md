@@ -800,9 +800,9 @@ brief, and `/plan off` just unlatches. The meter reads `plan` while it is on.
 Piped / non-interactive sessions fall back to explicit commands: `/queue add
 <msg>`, `/queue` to list, `/queue edit|up|down|rm <n>`, and `/queue run`.
 
-### Lineups: a model for each stage
+### Model combos: a model for each stage
 
-One model doing everything is the expensive default. A **lineup** puts a
+One model doing everything is the expensive default. A **model combo** puts a
 different model on each stage of the work, so the strong one is paid only
 where its judgement matters:
 
@@ -817,21 +817,22 @@ where its judgement matters:
 Make one in a line, or pick one like a model:
 
 ```
-/lineup new frugal plan=claude-fable-5-2 implement=deepseek-4.1-flash review=gpt-6.3-astra
-/lineup                 pick a saved lineup, or build one stage by stage
-/lineup show            this chat's lineup: each stage, its model and its rate
-/lineup stage fix       move by hand: plan (locks the tree), implement or fix
-/lineup auto on         run every stage without stopping for approval
-/lineup cap 5           stop an auto run once the chat has spent $5 (or its spend can't be priced)
-/lineup off             back to one model (so does /model)
+/combo new frugal plan=claude-fable-5-2 implement=deepseek-4.1-flash review=gpt-6.3-astra
+/combo                 pick a saved combo, or build one stage by stage
+/combo show            this chat's combo: each stage, its model and its rate
+/combo stage fix       move by hand: plan (locks the tree), implement or fix
+/combo auto on         run every stage without stopping for approval
+/combo cap 5           stop an auto run once the chat has spent $5 (or its spend can't be priced)
+/combo off             back to one model (so does /model)
 ```
 
-In the desktop app, lineups sit above the models in the composer's model
-picker, with **New lineup…** at the bottom of the same menu.
+In the desktop app, combos sit above the models in the composer's model
+picker. **Manage models…** at the bottom of that menu opens Settings → Models,
+where you make and edit combos, set up local models and choose cloud ones.
 
-A chat on a lineup moves between stages by itself:
+A chat on a combo moves between stages by itself:
 
-- **Plan.** Before each new prompt, the lineup's utility model (`smol=`, else
+- **Plan.** Before each new prompt, the combo's utility model (`smol=`, else
   the chat's model) makes one small call to decide whether the task is worth
   planning. If so, plan mode turns on and the planning model takes the turn;
   `/plan off` skips it. The check is skipped when plan and implement are the
@@ -848,22 +849,22 @@ With `auto`, none of that waits for you: the plan is approved as written, the
 changes are reviewed once, and confirmed findings are fixed. Stopping a turn
 stops the run: nothing follows a turn you interrupted, or one a budget ended. A headless run
 is always unattended, and ends with what each stage cost. It exits non-zero
-when its changes couldn't be reviewed, or when the lineup's dollar cap stopped
+when its changes couldn't be reviewed, or when the combo's dollar cap stopped
 it before the work was done. The cap is checked between stages, so one stage can
 overshoot it. Add `--ignore-cap` to finish whatever it costs:
 
 ```sh
-oxen-harness --lineup frugal -p 'Add rate limiting to the upload endpoint'
-oxen-harness --lineup 'plan=claude-fable-5-2,implement=deepseek-4.1-flash,max=3' -p '…'
-oxen-harness --lineup frugal --ignore-cap -p '…'
+oxen-harness --combo frugal -p 'Add rate limiting to the upload endpoint'
+oxen-harness --combo 'plan=claude-fable-5-2,implement=deepseek-4.1-flash,max=3' -p '…'
+oxen-harness --combo frugal --ignore-cap -p '…'
 ```
 
-Lineups are saved in `~/.oxen-harness/lineups.json`. `/lineup new … --project`
-saves one in `<project>/.oxen-harness/lineups.json` so it travels with the
+Combos are saved in `~/.oxen-harness/combos.json`. `/combo new … --project`
+saves one in `<project>/.oxen-harness/combos.json` so it travels with the
 repository; a name in both resolves to the project's.
 
 ```json
-{ "lineups": [{
+{ "combos": [{
   "name": "frugal",
   "stages": [
     { "stage": "plan", "model": "claude-fable-5-2", "effort": "high" },
@@ -879,23 +880,23 @@ What to know before relying on one:
 - Each move to a stage on a different model re-reads the conversation
   uncached, once. Reasoning never crosses models, so a plan has to be in the
   plan file to reach the implementer.
-- One local model loads at a time. A lineup that alternates two local models
+- One local model loads at a time. A combo that alternates two local models
   pays a reload at every move, and in the terminal a review can use a local
   model only when the chat is already on it.
 - Whether the automatic plan check pays for itself has not been measured
-  against always planning or never planning. Compare lineups on your own
-  work with `usage --by lineup`.
+  against always planning or never planning. Compare combos on your own
+  work with `usage --by combo`.
 
 ### What it cost, by stage
 
-Every model call is recorded with the lineup and stage that made it and its
+Every model call is recorded with the combo and stage that made it and its
 cost at the rate in force when it ran, so a later price change never re-prices
 history. A model with no rate on record makes a total a floor (`$1.20+`),
 never free.
 
 ```sh
-oxen-harness usage --by stage             # or model, lineup, session, day, kind
-oxen-harness usage --by lineup --since 7d --json
+oxen-harness usage --by stage             # or model, combo, session, day, kind
+oxen-harness usage --by combo --since 7d --json
 oxen-harness usage --session <id> --by stage --csv
 oxen-harness usage explain <id>           # every call: stage, model, tokens, rates, cost
 ```

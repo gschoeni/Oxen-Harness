@@ -1,12 +1,12 @@
-//! Lineups on the host: putting a chat on a named set of stage models and
+//! Combos on the host: putting a chat on a named set of stage models and
 //! moving it from stage to stage.
 //!
 //! The file format and the rule for which model a stage runs on belong to
-//! [`harness_runtime::lineups`]. This module does what only a host can: swap
+//! [`harness_runtime::combos`]. This module does what only a host can: swap
 //! the chat's client and model, keep its session row and fleet spawner in
 //! step, and tell clients what changed.
 //!
-//! A chat's lineup lives in its `session_state`, so a chat that is rebuilt
+//! A chat's combo lives in its `session_state`, so a chat that is rebuilt
 //! (its agent evicted while idle, the app restarted) comes back at the stage
 //! it left. The session row always names the model the chat is on *now*,
 //! which is what lets every existing path (cold resume, dormant local
@@ -15,26 +15,26 @@
 use std::path::Path;
 
 use harness_agent::{Agent, ModelRoles, PlanVerdict, StageModel};
-use harness_protocol::{LineupInfo, LineupSeat, ProtocolEvent, SessionInfo};
-use harness_runtime::lineups::{
-    follow_up, ChatLineup, Entry, Files, Follow, Lineup, Scope, Stage, TurnEnd, AUTO_FIX_PROMPT,
+use harness_protocol::{ComboInfo, ComboSeat, ProtocolEvent, SessionInfo};
+use harness_runtime::combos::{
+    follow_up, ChatCombo, Combo, Entry, Files, Follow, Scope, Stage, TurnEnd, AUTO_FIX_PROMPT,
 };
-use harness_store::{LINEUP_STATE, MODE_CLOUD, MODE_LOCAL, PLAN_MODE_STATE};
+use harness_store::{COMBO_STATE, MODE_CLOUD, MODE_LOCAL, PLAN_MODE_STATE};
 
 use crate::service::{installed_local_id, lock_between_turns, SessionService};
 
 /// What to put a chat on.
 #[derive(Debug, Clone)]
-pub enum LineupChoice {
-    /// A saved lineup, by name.
+pub enum ComboChoice {
+    /// A saved combo, by name.
     Saved(String),
-    /// A lineup that isn't saved anywhere (`--lineup plan=…`).
-    Inline(Lineup),
-    /// No lineup: back to the single model the chat had before.
+    /// A combo that isn't saved anywhere (`--combo plan=…`).
+    Inline(Combo),
+    /// No combo: back to the single model the chat had before.
     Off,
 }
 
-/// What a lineup wants to happen once a turn has finished.
+/// What a combo wants to happen once a turn has finished.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum AfterTurn {
     /// Nothing: wait for the user.
@@ -45,11 +45,11 @@ pub(crate) enum AfterTurn {
     Review,
 }
 
-/// The prompt of an auto lineup's fix turn.
+/// The prompt of an auto combo's fix turn.
 pub(crate) const FIX_PROMPT: &str = AUTO_FIX_PROMPT;
 
 /// The stage as an agent runs it.
-fn stage_model(chat: &ChatLineup, stage: Stage) -> StageModel {
+fn stage_model(chat: &ChatCombo, stage: Stage) -> StageModel {
     let seat = chat.seat(stage);
     StageModel {
         stage: stage.name().to_string(),
@@ -59,23 +59,23 @@ fn stage_model(chat: &ChatLineup, stage: Stage) -> StageModel {
     }
 }
 
-/// A chat's lineup as clients show it.
-pub(crate) fn lineup_info(chat: &ChatLineup) -> LineupInfo {
-    LineupInfo {
-        name: chat.lineup.name.clone(),
+/// A chat's combo as clients show it.
+pub(crate) fn combo_info(chat: &ChatCombo) -> ComboInfo {
+    ComboInfo {
+        name: chat.combo.name.clone(),
         stage: chat.stage.name().to_string(),
-        auto: chat.lineup.auto,
+        auto: chat.combo.auto,
         seats: Stage::ALL
             .into_iter()
             .map(|stage| {
                 let seat = chat.seat(stage);
-                LineupSeat {
+                ComboSeat {
                     stage: stage.name().to_string(),
                     model: seat.model,
                     effort: seat.effort,
                     tier: seat.tier,
                     own: chat
-                        .lineup
+                        .combo
                         .spec(stage)
                         .is_some_and(|spec| spec.model.is_some()),
                 }
@@ -85,16 +85,16 @@ pub(crate) fn lineup_info(chat: &ChatLineup) -> LineupInfo {
 }
 
 impl SessionService {
-    /// The lineup files for `session`'s workspace.
-    pub fn lineup_files(&self, session: &str) -> Files {
+    /// The combo files for `session`'s workspace.
+    pub fn combo_files(&self, session: &str) -> Files {
         Files::for_workspace(Some(&self.session_workspace(session)))
     }
 
-    /// Every lineup `session` can pick: the user's, then its project's.
+    /// Every combo `session` can pick: the user's, then its project's.
     /// Fails, naming the file, when one of them can't be parsed: a picker
-    /// that quietly listed nothing would look like the lineups were gone.
-    pub fn lineups(&self, session: &str) -> Result<Vec<Entry>, String> {
-        let files = self.lineup_files(session);
+    /// that quietly listed nothing would look like the combos were gone.
+    pub fn combos(&self, session: &str) -> Result<Vec<Entry>, String> {
+        let files = self.combo_files(session);
         let problems = files.problems();
         if problems.is_empty() {
             Ok(files.list())
@@ -103,42 +103,42 @@ impl SessionService {
         }
     }
 
-    /// Save a lineup and return the refreshed list.
-    pub fn save_lineup(
+    /// Save a combo and return the refreshed list.
+    pub fn save_combo(
         &self,
         session: &str,
         scope: Scope,
-        lineup: &Lineup,
+        combo: &Combo,
     ) -> Result<Vec<Entry>, String> {
-        let files = self.lineup_files(session);
-        files.save(scope, lineup).map_err(|e| e.to_string())?;
+        let files = self.combo_files(session);
+        files.save(scope, combo).map_err(|e| e.to_string())?;
         Ok(files.list())
     }
 
-    /// Delete a lineup and return the refreshed list. Chats already running
+    /// Delete a combo and return the refreshed list. Chats already running
     /// it keep their own copy.
-    pub fn delete_lineup(
+    pub fn delete_combo(
         &self,
         session: &str,
         scope: Scope,
         name: &str,
     ) -> Result<Vec<Entry>, String> {
-        let files = self.lineup_files(session);
+        let files = self.combo_files(session);
         files.remove(scope, name).map_err(|e| e.to_string())?;
         Ok(files.list())
     }
 
-    /// The lineup `session` runs, if any.
-    pub fn chat_lineup(&self, session: &str) -> Result<Option<ChatLineup>, String> {
+    /// The combo `session` runs, if any.
+    pub fn chat_combo(&self, session: &str) -> Result<Option<ChatCombo>, String> {
         self.store()?
-            .session_state(session, LINEUP_STATE)
-            .map_err(|e| format!("reading the lineup of session {session}: {e}"))
+            .session_state(session, COMBO_STATE)
+            .map_err(|e| format!("reading the combo of session {session}: {e}"))
     }
 
-    fn save_chat_lineup(&self, session: &str, chat: &ChatLineup) -> Result<(), String> {
+    fn save_chat_combo(&self, session: &str, chat: &ChatCombo) -> Result<(), String> {
         self.store()?
-            .save_session_state(session, LINEUP_STATE, chat)
-            .map_err(|e| format!("recording the lineup of session {session}: {e}"))
+            .save_session_state(session, COMBO_STATE, chat)
+            .map_err(|e| format!("recording the combo of session {session}: {e}"))
     }
 
     /// Whether `session` is held in plan mode, as recorded: the truth for a
@@ -165,11 +165,11 @@ impl SessionService {
         Ok(())
     }
 
-    /// The utility roles for a chat on `lineup`: its own where it names
+    /// The utility roles for a chat on `combo`: its own where it names
     /// them, `limits.json`'s otherwise.
-    fn roles_for(&self, lineup: Option<&Lineup>) -> ModelRoles {
+    fn roles_for(&self, combo: Option<&Combo>) -> ModelRoles {
         let limits = harness_runtime::limits::load();
-        let utility = lineup.map(|l| l.utility.clone()).unwrap_or_default();
+        let utility = combo.map(|l| l.utility.clone()).unwrap_or_default();
         ModelRoles {
             smol: utility.smol.or(limits.smol_model),
             summary: utility.summary.or(limits.summary_model),
@@ -177,98 +177,94 @@ impl SessionService {
         }
     }
 
-    /// Put `session` on a lineup, or take it off one. The chat keeps its
-    /// conversation; a lineup starts at the implement stage (the plan stage
+    /// Put `session` on a combo, or take it off one. The chat keeps its
+    /// conversation; a combo starts at the implement stage (the plan stage
     /// when the chat is in plan mode). As the user's latest pick, a saved
-    /// lineup is also what new chats start on.
-    pub async fn set_session_lineup(
+    /// combo is also what new chats start on.
+    pub async fn set_session_combo(
         &self,
         session: &str,
-        choice: LineupChoice,
+        choice: ComboChoice,
     ) -> Result<SessionInfo, String> {
         let arc = self.agent_or_build(session).await?;
         let mut agent = lock_between_turns(&arc)?;
-        self.restore_lineup(session, &mut agent)?;
-        let current = self.chat_lineup(session)?;
-        let (lineup, saved) = match choice {
-            LineupChoice::Off => {
-                self.leave_lineup(&mut agent, current).await?;
-                self.remember_lineup(session, None);
+        self.restore_combo(session, &mut agent)?;
+        let current = self.chat_combo(session)?;
+        let (combo, saved) = match choice {
+            ComboChoice::Off => {
+                self.leave_combo(&mut agent, current).await?;
+                self.remember_combo(session, None);
                 return Ok(self.info_for(&agent));
             }
-            LineupChoice::Saved(name) => {
-                let lineup = self
-                    .lineup_files(session)
+            ComboChoice::Saved(name) => {
+                let combo = self
+                    .combo_files(session)
                     .find(&name)
-                    .ok_or_else(|| format!("there is no lineup called `{}`", name.trim()))?;
-                (lineup, true)
+                    .ok_or_else(|| format!("there is no combo called `{}`", name.trim()))?;
+                (combo, true)
             }
-            LineupChoice::Inline(lineup) => {
-                lineup.check().map_err(|e| e.to_string())?;
-                (lineup, false)
+            ComboChoice::Inline(combo) => {
+                combo.check().map_err(|e| e.to_string())?;
+                (combo, false)
             }
         };
-        // Switching lineups keeps the model the chat had before any lineup.
+        // Switching combos keeps the model the chat had before any combo.
         let base_model = current
             .map(|chat| chat.base_model)
             .unwrap_or_else(|| agent.model().to_string());
-        let mut chat = ChatLineup::new(lineup, base_model, saved);
+        let mut chat = ChatCombo::new(combo, base_model, saved);
         let stage = if agent.plan_mode() {
             Stage::Plan
         } else {
             Stage::Implement
         };
-        self.enter_stage(&mut agent, &mut chat, stage, "lineup chosen")
+        self.enter_stage(&mut agent, &mut chat, stage, "combo chosen")
             .await?;
         if saved {
-            self.remember_lineup(session, Some(&chat.lineup.name));
+            self.remember_combo(session, Some(&chat.combo.name));
         }
         Ok(self.info_for(&agent))
     }
 
-    /// Take a chat off its lineup: back onto the model it had before, with
+    /// Take a chat off its combo: back onto the model it had before, with
     /// no stage on its spend.
-    async fn leave_lineup(
-        &self,
-        agent: &mut Agent,
-        chat: Option<ChatLineup>,
-    ) -> Result<(), String> {
+    async fn leave_combo(&self, agent: &mut Agent, chat: Option<ChatCombo>) -> Result<(), String> {
         let Some(chat) = chat else {
             return Ok(());
         };
         if agent.model() != chat.base_model {
             self.seat_agent(agent, &chat.base_model).await?;
         }
-        self.forget_lineup(agent)
+        self.forget_combo(agent)
     }
 
-    /// Drop the chat's lineup without moving its model: the caller is about
+    /// Drop the chat's combo without moving its model: the caller is about
     /// to put the chat on a model of the user's choosing.
-    pub(crate) fn forget_lineup(&self, agent: &mut Agent) -> Result<(), String> {
+    pub(crate) fn forget_combo(&self, agent: &mut Agent) -> Result<(), String> {
         let session = agent.session_id().to_string();
-        if self.chat_lineup(&session)?.is_none() {
+        if self.chat_combo(&session)?.is_none() {
             return Ok(());
         }
         self.store()?
-            .clear_session_state(&session, LINEUP_STATE)
-            .map_err(|e| format!("clearing the lineup of session {session}: {e}"))?;
-        agent.leave_lineup();
+            .clear_session_state(&session, COMBO_STATE)
+            .map_err(|e| format!("clearing the combo of session {session}: {e}"))?;
+        agent.leave_combo();
         agent.set_roles(self.roles_for(None));
         if let Some(spawner) = self.fleet_spawner_for(&session) {
             spawner.follow(agent);
         }
-        self.remember_lineup(&session, None);
+        self.remember_combo(&session, None);
         Ok(())
     }
 
     /// Remember the user's latest pick for new chats. A failed write keeps
     /// the pick for this chat and says so, as a model pick does.
-    pub(crate) fn remember_lineup(&self, session: &str, name: Option<&str>) {
-        if let Err(e) = harness_runtime::models::set_selected_lineup(name) {
+    pub(crate) fn remember_combo(&self, session: &str, name: Option<&str>) {
+        if let Err(e) = harness_runtime::models::set_selected_combo(name) {
             self.sink.emit(ProtocolEvent::Notice {
                 session: session.to_string(),
-                kind: "default_lineup_unsaved".into(),
-                text: format!("Saving your lineup choice for new chats failed: {e}"),
+                kind: "default_combo_unsaved".into(),
+                text: format!("Saving your combo choice for new chats failed: {e}"),
             });
         }
     }
@@ -299,10 +295,10 @@ impl SessionService {
         }
         let arc = self.agent_or_build(session).await?;
         let mut agent = lock_between_turns(&arc)?;
-        self.restore_lineup(session, &mut agent)?;
+        self.restore_combo(session, &mut agent)?;
         let mut chat = self
-            .chat_lineup(session)?
-            .ok_or_else(|| "this chat has no lineup; pick one first".to_string())?;
+            .chat_combo(session)?
+            .ok_or_else(|| "this chat has no combo; pick one first".to_string())?;
         if agent.plan_mode() {
             agent.leave_plan_mode().map_err(|e| e.to_string())?;
             self.record_plan_mode(session, false)?;
@@ -314,12 +310,12 @@ impl SessionService {
     }
 
     /// Turn plan mode on or off for a chat. On, the tree is read-only and
-    /// the chat's lineup (if it has one) moves to its plan stage; off, it
+    /// the chat's combo (if it has one) moves to its plan stage; off, it
     /// returns to implement without approving anything.
     pub async fn set_plan_mode(&self, session: &str, on: bool) -> Result<SessionInfo, String> {
         let arc = self.agent_or_build(session).await?;
         let mut agent = lock_between_turns(&arc)?;
-        self.restore_lineup(session, &mut agent)?;
+        self.restore_combo(session, &mut agent)?;
         if on {
             agent.enter_plan_mode()
         } else {
@@ -327,7 +323,7 @@ impl SessionService {
         }
         .map_err(|e| e.to_string())?;
         self.record_plan_mode(session, on)?;
-        if let Some(mut chat) = self.chat_lineup(session)? {
+        if let Some(mut chat) = self.chat_combo(session)? {
             let (stage, reason) = if on {
                 (Stage::Plan, "plan mode on")
             } else {
@@ -340,7 +336,7 @@ impl SessionService {
     }
 
     /// Approve a chat's plan (the newest on disk, or the one at `path`):
-    /// unlock the tree, move the chat's lineup to implement, and return the
+    /// unlock the tree, move the chat's combo to implement, and return the
     /// prompt that runs the plan. The caller sends it as the next turn.
     ///
     /// `path` comes from a client, so it must name a file in the chat's
@@ -356,7 +352,7 @@ impl SessionService {
     ) -> Result<harness_protocol::ApprovedPlan, String> {
         let arc = self.agent_or_build(session).await?;
         let mut agent = lock_between_turns(&arc)?;
-        self.restore_lineup(session, &mut agent)?;
+        self.restore_combo(session, &mut agent)?;
         let root = self.session_workspace(session);
         let plan = match path {
             Some(path) => harness_agent::plan_mode::confined_plan(&root, path),
@@ -395,7 +391,7 @@ impl SessionService {
             .approve_plan(&root, plan.to_str())
             .map_err(|e| e.to_string())?;
         self.record_plan_mode(&session, false)?;
-        if let Some(mut chat) = self.chat_lineup(&session)? {
+        if let Some(mut chat) = self.chat_combo(&session)? {
             chat.plan_approved = true;
             self.enter_stage(agent, &mut chat, Stage::Implement, "plan approved")
                 .await?;
@@ -422,36 +418,36 @@ impl SessionService {
         }
     }
 
-    /// Put `agent` on `stage` of `chat`'s lineup: the stage's model (a swap
-    /// only when it differs), its effort and tier, the lineup's utility
+    /// Put `agent` on `stage` of `chat`'s combo: the stage's model (a swap
+    /// only when it differs), its effort and tier, the combo's utility
     /// roles, and the stage on every later usage row. Records the stage and
     /// tells clients when anything changed.
     pub(crate) async fn enter_stage(
         &self,
         agent: &mut Agent,
-        chat: &mut ChatLineup,
+        chat: &mut ChatCombo,
         stage: Stage,
         reason: &str,
     ) -> Result<(), String> {
         let session = agent.session_id().to_string();
-        chat.refresh(&self.lineup_files(&session));
+        chat.refresh(&self.combo_files(&session));
         let target = stage_model(chat, stage);
         let moved = agent.model() != target.model;
         if moved {
             self.seat_agent(agent, &target.model).await?;
         }
-        agent.enter_stage(&chat.lineup.name, &target);
-        agent.set_roles(self.roles_for(Some(&chat.lineup)));
+        agent.enter_stage(&chat.combo.name, &target);
+        agent.set_roles(self.roles_for(Some(&chat.combo)));
         if let Some(spawner) = self.fleet_spawner_for(&session) {
             spawner.follow(agent);
         }
         let changed = chat.stage != stage;
         chat.stage = stage;
-        self.save_chat_lineup(&session, chat)?;
-        if moved || changed || reason == "lineup chosen" {
+        self.save_chat_combo(&session, chat)?;
+        if moved || changed || reason == "combo chosen" {
             self.sink.emit(ProtocolEvent::StageChanged {
                 session,
-                lineup: chat.lineup.name.clone(),
+                combo: chat.combo.name.clone(),
                 stage: stage.name().to_string(),
                 model: agent.model().to_string(),
                 reason: reason.to_string(),
@@ -461,54 +457,54 @@ impl SessionService {
     }
 
     /// Bring a rebuilt agent back to what its chat recorded: the plan-mode
-    /// latch, and its lineup's stage on its spend. The model is already
+    /// latch, and its combo's stage on its spend. The model is already
     /// right, since the session row names it.
     ///
     /// Run it before reading `agent.plan_mode()`: an agent built for a chat
     /// that was only opened has no latch yet, and a command that took it at
     /// its word would leave the recorded lock to come back at the next turn.
-    pub(crate) fn restore_lineup(&self, session: &str, agent: &mut Agent) -> Result<(), String> {
+    pub(crate) fn restore_combo(&self, session: &str, agent: &mut Agent) -> Result<(), String> {
         // A read that fails must not unlock a tree the chat left locked.
         if self.recorded_plan_mode(session)? && !agent.plan_mode() {
             if let Some(gate) = agent.permission_gate() {
                 gate.set_plan_mode(true);
             }
         }
-        let Some(chat) = self.chat_lineup(session)? else {
+        let Some(chat) = self.chat_combo(session)? else {
             return Ok(());
         };
         let tags = agent.usage_tags();
-        if tags.lineup == chat.lineup.name && tags.stage == chat.stage.name() {
+        if tags.combo == chat.combo.name && tags.stage == chat.stage.name() {
             return Ok(());
         }
-        agent.enter_stage(&chat.lineup.name, &stage_model(&chat, chat.stage));
-        agent.set_roles(self.roles_for(Some(&chat.lineup)));
+        agent.enter_stage(&chat.combo.name, &stage_model(&chat, chat.stage));
+        agent.set_roles(self.roles_for(Some(&chat.combo)));
         if let Some(spawner) = self.fleet_spawner_for(session) {
             spawner.follow(agent);
         }
         Ok(())
     }
 
-    /// Start a new chat on the lineup the user last picked, if they last
-    /// picked one and it still exists. A lineup that fails to apply leaves
+    /// Start a new chat on the combo the user last picked, if they last
+    /// picked one and it still exists. A combo that fails to apply leaves
     /// the chat on its single model and says why.
-    pub(crate) async fn adopt_default_lineup(&self, agent: &mut Agent) {
-        let Some(name) = harness_runtime::models::selected_lineup() else {
+    pub(crate) async fn adopt_default_combo(&self, agent: &mut Agent) {
+        let Some(name) = harness_runtime::models::selected_combo() else {
             return;
         };
         let session = agent.session_id().to_string();
-        let Some(lineup) = self.lineup_files(&session).find(&name) else {
+        let Some(combo) = self.combo_files(&session).find(&name) else {
             return;
         };
-        let mut chat = ChatLineup::new(lineup, agent.model().to_string(), true);
+        let mut chat = ChatCombo::new(combo, agent.model().to_string(), true);
         if let Err(e) = self
-            .enter_stage(agent, &mut chat, Stage::Implement, "lineup chosen")
+            .enter_stage(agent, &mut chat, Stage::Implement, "combo chosen")
             .await
         {
             self.sink.emit(ProtocolEvent::Notice {
                 session,
-                kind: "lineup_unavailable".into(),
-                text: format!("Couldn't start this chat on the {name} lineup: {e}"),
+                kind: "combo_unavailable".into(),
+                text: format!("Couldn't start this chat on the {name} combo: {e}"),
             });
         }
     }
@@ -522,7 +518,7 @@ impl SessionService {
         cancel: &tokio_util::sync::CancellationToken,
     ) -> Result<(), String> {
         let session = agent.session_id().to_string();
-        let Some(mut chat) = self.chat_lineup(&session)? else {
+        let Some(mut chat) = self.chat_combo(&session)? else {
             return Ok(());
         };
         let turn = chat.next_turn(agent.plan_mode());
@@ -533,8 +529,8 @@ impl SessionService {
             _ => "back to implementing",
         };
         if let (true, Some(prompt)) = (turn.check_for_plan, prompt) {
-            // The check runs on the lineup's utility model.
-            agent.set_roles(self.roles_for(Some(&chat.lineup)));
+            // The check runs on the combo's utility model.
+            agent.set_roles(self.roles_for(Some(&chat.combo)));
             if agent.plan_check(prompt, cancel).await == PlanVerdict::Plan {
                 agent.enter_plan_mode().map_err(|e| e.to_string())?;
                 self.record_plan_mode(&session, true)?;
@@ -563,14 +559,14 @@ impl SessionService {
         entered
     }
 
-    /// The review and verify models for a chat's lineup, when it has one.
+    /// The review and verify models for a chat's combo, when it has one.
     /// Loads a local review model's server first, since the reviewers reach
     /// it through the endpoint directory, which starts nothing.
     pub(crate) async fn review_models(
         &self,
         session: &str,
     ) -> Result<Option<harness_review::ReviewModels>, String> {
-        let Some(chat) = self.chat_lineup(session)? else {
+        let Some(chat) = self.chat_combo(session)? else {
             return Ok(None);
         };
         let models = harness_review::ReviewModels {
@@ -590,16 +586,16 @@ impl SessionService {
             }
             _ => {
                 return Err(format!(
-                    "the {} lineup reviews on {} and verifies on {}, and only one local model \
+                    "the {} combo reviews on {} and verifies on {}, and only one local model \
                      can be loaded at a time; put one of the two stages on a cloud model",
-                    chat.lineup.name, models.review.model, models.verify.model
+                    chat.combo.name, models.review.model, models.verify.model
                 ))
             }
         }
         Ok(Some(models))
     }
 
-    /// A review of `session` came back with `findings`: its lineup moves to
+    /// A review of `session` came back with `findings`: its combo moves to
     /// the fix stage for the next turn.
     pub(crate) async fn after_review(
         &self,
@@ -607,7 +603,7 @@ impl SessionService {
         findings: usize,
     ) -> Result<(), String> {
         let session = agent.session_id().to_string();
-        let Some(mut chat) = self.chat_lineup(&session)? else {
+        let Some(mut chat) = self.chat_combo(&session)? else {
             return Ok(());
         };
         if findings == 0 {
@@ -629,13 +625,13 @@ impl SessionService {
         Ok(harness_store::spend::price_rows(&rows, true, harness_local::rates::lookup).price)
     }
 
-    /// Whether an auto run must stop before `next` because of its lineup's
+    /// Whether an auto run must stop before `next` because of its combo's
     /// dollar cap, saying why in the chat. Only a complete figure under the
     /// cap lets the run go on (see `Price::under_cap`): spend that can't be
     /// read, that is only a floor, or that is missing a row this process
     /// failed to record stops it.
-    fn over_cap(&self, session: &str, chat: &ChatLineup, next: &str) -> bool {
-        let Some(cap) = chat.lineup.max_usd else {
+    fn over_cap(&self, session: &str, chat: &ChatCombo, next: &str) -> bool {
+        let Some(cap) = chat.combo.max_usd else {
             return false;
         };
         let lost = self
@@ -653,11 +649,11 @@ impl SessionService {
         };
         self.sink.emit(ProtocolEvent::Notice {
             session: session.to_string(),
-            kind: "lineup_cap".into(),
+            kind: "combo_cap".into(),
             text: format!(
-                "Stopped before {next} ({} lineup): {why}. Continue by hand, or change the \
-                 lineup's max_usd.",
-                chat.lineup.name
+                "Stopped before {next} ({} combo): {why}. Continue by hand, or change the \
+                 combo's max_usd.",
+                chat.combo.name
             ),
         });
         true
@@ -667,8 +663,8 @@ impl SessionService {
     /// [`follow_up`]; this is the host acting on it).
     ///
     /// A plan-mode turn that left a plan on disk announces it (`plan.ready`)
-    /// so a client can offer to approve it; an auto lineup approves it and
-    /// runs it. An auto lineup's implementing turn that changed the tree is
+    /// so a client can offer to approve it; an auto combo approves it and
+    /// runs it. An auto combo's implementing turn that changed the tree is
     /// followed by a review, once per user message (`reviewed`). A turn that
     /// was `cut_short` is followed by nothing.
     pub(crate) async fn after_turn(
@@ -689,10 +685,10 @@ impl SessionService {
         let Ok(mut agent) = arc.try_lock() else {
             return AfterTurn::Wait;
         };
-        if self.restore_lineup(session, &mut agent).is_err() {
+        if self.restore_combo(session, &mut agent).is_err() {
             return AfterTurn::Wait;
         }
-        let chat = self.chat_lineup(session).ok().flatten();
+        let chat = self.chat_combo(session).ok().flatten();
         let root = self.session_workspace(session);
         // The plan this turn's own tool calls wrote: never another chat's,
         // however recently that one was saved in the same workspace.
@@ -763,7 +759,7 @@ impl SessionService {
         }
     }
 
-    /// Spend from the usage ledger, grouped `by` (`stage`, `model`, `lineup`,
+    /// Spend from the usage ledger, grouped `by` (`stage`, `model`, `combo`,
     /// `session`, `day`, `kind`): one chat and its subagents when `session`
     /// is given, everything on record otherwise. Calls with a frozen cost
     /// need no catalog; the rest are priced from the rates on hand.
@@ -818,9 +814,9 @@ impl SessionService {
     /// Whether an auto run should make its fix turn after a review: only
     /// when the chat really is on its fix stage (the move there can fail,
     /// and a fix on the wrong model is not the run that was asked for) and
-    /// the lineup's cap allows the spend.
+    /// the combo's cap allows the spend.
     pub(crate) fn may_fix(&self, session: &str) -> bool {
-        match self.chat_lineup(session) {
+        match self.chat_combo(session) {
             Ok(Some(chat)) => {
                 chat.stage == Stage::Fix
                     && chat.fix_next

@@ -6,44 +6,44 @@ import { installedLocalModels, searchOxenModels } from "../../lib/ipc";
 import {
   STAGE_BLURB,
   STAGE_PARENT,
-  blankLineup,
-  lineupProblems,
+  blankCombo,
+  comboProblems,
   ownModel,
   stageModel,
   stageName,
   withStageModel,
-} from "../../lib/lineups";
+} from "../../lib/combos";
 import { ratesById } from "../../lib/rates";
 import { useStore } from "../../lib/store";
-import { LINEUP_STAGES } from "../../lib/types";
-import type { Lineup, LineupEntry, LineupStage, ModelRef } from "../../lib/types";
-import "./lineups.css";
+import { COMBO_STAGES } from "../../lib/types";
+import type { Combo, ComboEntry, ComboStage, ModelRef } from "../../lib/types";
+import "./combos.css";
 
 /** The option that leaves a stage with no model of its own. */
 const INHERIT = "";
 
-/** Build or edit a lineup: a name, then one model per stage. Every stage but
+/** Build or edit a combo: a name, then one model per stage. Every stage but
  *  the ones you set inherits (plan, review and fix from implement, verify
- *  from review, implement from the chat), so the smallest useful lineup is
+ *  from review, implement from the chat), so the smallest useful combo is
  *  a name and one pick. Saving puts the chat in view on it unless `useIt`
  *  is off (editing from Settings). */
-export function LineupBuilder({
+export function ComboBuilder({
   editing,
   useIt = true,
   onClose,
 }: {
-  /** The saved lineup being edited; absent when making a new one. */
-  editing?: LineupEntry;
+  /** The saved combo being edited; absent when making a new one. */
+  editing?: ComboEntry;
   useIt?: boolean;
   onClose: () => void;
 }) {
-  const chatModel = useStore((s) => s.session?.lineup ? null : s.session?.model) ?? "the chat's model";
+  const chatModel = useStore((s) => s.session?.combo ? null : s.session?.model) ?? "the chat's model";
   const cloudModels = useStore((s) => s.cloudModels);
   const loadCloudModels = useStore((s) => s.loadCloudModels);
-  const lineups = useStore((s) => s.lineups);
-  const saveLineup = useStore((s) => s.saveLineup);
+  const combos = useStore((s) => s.combos);
+  const saveCombo = useStore((s) => s.saveCombo);
 
-  const [lineup, setLineup] = useState<Lineup>(() => editing ?? blankLineup());
+  const [combo, setCombo] = useState<Combo>(() => editing ?? blankCombo());
   const [scope, setScope] = useState<"user" | "project">(editing?.scope ?? "user");
   const [localModels, setLocalModels] = useState<ModelRef[]>([]);
   const [rates, setRates] = useState<Map<string, string>>(new Map());
@@ -76,12 +76,12 @@ export function LineupBuilder({
     [cloudModels, localModels, rates],
   );
 
-  // A model the lineup already names stays selectable even when it has left
-  // the saved list, so opening an old lineup never blanks a stage.
-  const optionsFor = (stage: LineupStage): SelectOption[] => {
+  // A model the combo already names stays selectable even when it has left
+  // the saved list, so opening an old combo never blanks a stage.
+  const optionsFor = (stage: ComboStage): SelectOption[] => {
     const parent = STAGE_PARENT[stage];
-    const inherited = parent ? stageModel(lineup, parent, chatModel) : chatModel;
-    const own = ownModel(lineup, stage);
+    const inherited = parent ? stageModel(combo, parent, chatModel) : chatModel;
+    const own = ownModel(combo, stage);
     const missing = own && !models.some((m) => m.value === own) ? [{ value: own, label: own }] : [];
     return [
       {
@@ -94,8 +94,8 @@ export function LineupBuilder({
     ];
   };
 
-  const taken = lineups.filter((l) => l.name !== editing?.name).map((l) => l.name);
-  const problems = lineupProblems(lineup, taken);
+  const taken = combos.filter((l) => l.name !== editing?.name).map((l) => l.name);
+  const problems = comboProblems(combo, taken);
 
   async function save() {
     setTried(true);
@@ -103,26 +103,26 @@ export function LineupBuilder({
     setSaving(true);
     setError(null);
     try {
-      await saveLineup({ ...lineup, name: lineup.name.trim() }, scope, useIt);
+      await saveCombo({ ...combo, name: combo.name.trim() }, scope, useIt);
       onClose();
     } catch (e) {
-      setError(`Couldn't save the lineup: ${String(e)}`);
+      setError(`Couldn't save the combo: ${String(e)}`);
     } finally {
       setSaving(false);
     }
   }
 
   return (
-    <Modal title={editing ? `Edit ${editing.name}` : "New lineup"} onClose={onClose} wide>
+    <Modal title={editing ? `Edit ${editing.name}` : "New model combo"} onClose={onClose} wide>
       <form
-        className="lineup-builder"
+        className="combo-builder"
         onSubmit={(e) => {
           e.preventDefault();
           void save();
         }}
       >
-        <p className="lineup-lede">
-          A lineup puts a different model on each stage of the work, so the expensive one is only
+        <p className="combo-lede">
+          A model combo puts a different model on each stage of the work, so the expensive one is only
           paid where it matters. Pick as few or as many as you like.
         </p>
         <label className="field">
@@ -130,39 +130,39 @@ export function LineupBuilder({
           <input
             className="field-input"
             autoFocus
-            value={lineup.name}
+            value={combo.name}
             placeholder="frugal"
             maxLength={40}
             disabled={!!editing}
-            onChange={(e) => setLineup({ ...lineup, name: e.target.value })}
+            onChange={(e) => setCombo({ ...combo, name: e.target.value })}
           />
         </label>
 
-        <div className="lineup-stages" role="group" aria-label="Stage models">
-          {LINEUP_STAGES.map((stage) => (
-            <div className="lineup-stage" key={stage}>
-              <div className="lineup-stage-what">
-                <span className="lineup-stage-name">{stageName(stage)}</span>
-                <span className="lineup-stage-blurb">{STAGE_BLURB[stage]}</span>
+        <div className="combo-stages" role="group" aria-label="Stage models">
+          {COMBO_STAGES.map((stage) => (
+            <div className="combo-stage" key={stage}>
+              <div className="combo-stage-what">
+                <span className="combo-stage-name">{stageName(stage)}</span>
+                <span className="combo-stage-blurb">{STAGE_BLURB[stage]}</span>
               </div>
               <Select
                 label={`${stageName(stage)} model`}
-                value={ownModel(lineup, stage) ?? INHERIT}
+                value={ownModel(combo, stage) ?? INHERIT}
                 options={optionsFor(stage)}
-                onValueChange={(value) => setLineup(withStageModel(lineup, stage, value || null))}
+                onValueChange={(value) => setCombo(withStageModel(combo, stage, value || null))}
                 searchable
-                className="lineup-stage-select"
+                className="combo-stage-select"
               />
             </div>
           ))}
         </div>
 
-        <div className="lineup-options">
-          <label className="lineup-check">
+        <div className="combo-options">
+          <label className="combo-check">
             <input
               type="checkbox"
-              checked={!!lineup.auto}
-              onChange={(e) => setLineup({ ...lineup, auto: e.target.checked })}
+              checked={!!combo.auto}
+              onChange={(e) => setCombo({ ...combo, auto: e.target.checked })}
             />
             <span>
               <b>Run without stopping</b>
@@ -172,8 +172,8 @@ export function LineupBuilder({
               </small>
             </span>
           </label>
-          {lineup.auto && (
-            <label className="field lineup-cap">
+          {combo.auto && (
+            <label className="field combo-cap">
               <span className="field-name">Stop at ($)</span>
               <input
                 className="field-input"
@@ -181,14 +181,14 @@ export function LineupBuilder({
                 min="0"
                 step="0.5"
                 placeholder="no cap"
-                value={lineup.max_usd ?? ""}
+                value={combo.max_usd ?? ""}
                 onChange={(e) =>
-                  setLineup({ ...lineup, max_usd: e.target.value === "" ? null : Number(e.target.value) })
+                  setCombo({ ...combo, max_usd: e.target.value === "" ? null : Number(e.target.value) })
                 }
               />
             </label>
           )}
-          <label className="lineup-check">
+          <label className="combo-check">
             <input
               type="checkbox"
               checked={scope === "project"}
@@ -203,19 +203,19 @@ export function LineupBuilder({
         </div>
 
         {tried && problems.length > 0 && (
-          <ul className="lineup-problems" role="alert">
+          <ul className="combo-problems" role="alert">
             {problems.map((p) => (
               <li key={p}>{p}</li>
             ))}
           </ul>
         )}
         {error && (
-          <p className="lineup-problems" role="alert">
+          <p className="combo-problems" role="alert">
             {error}
           </p>
         )}
 
-        <div className="lineup-actions">
+        <div className="combo-actions">
           <Button type="button" variant="ghost" onClick={onClose}>
             Cancel
           </Button>

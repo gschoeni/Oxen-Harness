@@ -17,8 +17,8 @@ mod dto;
 mod event;
 
 pub use dto::{
-    AgentSummary, ApprovalAnswer, ApprovedPlan, Choice, InterjectRequest, InterjectResponse,
-    LineupInfo, LineupSeat, LocalMediaModel, LocalMediaStatus, LocalModelProcess, MediaDestination,
+    AgentSummary, ApprovalAnswer, ApprovedPlan, Choice, ComboInfo, ComboSeat, InterjectRequest,
+    InterjectResponse, LocalMediaModel, LocalMediaStatus, LocalModelProcess, MediaDestination,
     MediaItem, MediaModelSummary, MediaNamespace, MediaProgress, MediaSource, MediaUpload,
     MemoryHog, MemoryNotice, MemoryStatus, MemorySystem, Question, QuestionAnswer, RenameRequest,
     ReviewResult, RewindFileAction, RewindFileChange, RewindOutcome, RewindPlan, RewindPoint,

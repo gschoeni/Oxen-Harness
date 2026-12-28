@@ -1,4 +1,4 @@
-//! Reports over the usage ledger: the same rows cut by stage, model, lineup,
+//! Reports over the usage ledger: the same rows cut by stage, model, combo,
 //! session, day, or call kind, and the call-by-call listing behind them.
 //!
 //! Every report is a `GROUP BY` over one filtered set of `usage_events`
@@ -14,7 +14,7 @@ use crate::store::{HistoryError, HistoryStore, ModelUsage};
 pub enum UsageGroup {
     Stage,
     Model,
-    Lineup,
+    Combo,
     Session,
     Day,
     Kind,
@@ -25,7 +25,7 @@ impl UsageGroup {
     pub const ALL: [UsageGroup; 6] = [
         UsageGroup::Stage,
         UsageGroup::Model,
-        UsageGroup::Lineup,
+        UsageGroup::Combo,
         UsageGroup::Session,
         UsageGroup::Day,
         UsageGroup::Kind,
@@ -35,7 +35,7 @@ impl UsageGroup {
         match self {
             UsageGroup::Stage => "stage",
             UsageGroup::Model => "model",
-            UsageGroup::Lineup => "lineup",
+            UsageGroup::Combo => "combo",
             UsageGroup::Session => "session",
             UsageGroup::Day => "day",
             UsageGroup::Kind => "kind",
@@ -52,7 +52,7 @@ impl UsageGroup {
         match self {
             UsageGroup::Stage => "stage",
             UsageGroup::Model => "model",
-            UsageGroup::Lineup => "lineup",
+            UsageGroup::Combo => "combo",
             UsageGroup::Session => "session_id",
             UsageGroup::Day => "date(created_at, 'unixepoch', 'localtime')",
             UsageGroup::Kind => "kind",
@@ -100,7 +100,7 @@ impl UsageFilter<'_> {
 pub struct UsageSlice {
     /// The group this slice belongs to: a stage name, a day, a session id.
     /// Empty for rows the grouping doesn't apply to (a call outside any
-    /// lineup has no stage).
+    /// combo has no stage).
     pub key: String,
     pub usage: ModelUsage,
 }
@@ -114,7 +114,7 @@ pub struct UsageCall {
     pub created_at: i64,
     pub session_id: String,
     pub turn_seq: Option<i64>,
-    pub lineup: String,
+    pub combo: String,
     pub stage: String,
     pub kind: String,
     /// The model (and service tier) that answered and was billed.
@@ -199,7 +199,7 @@ impl HistoryStore {
         let conn = self.lock()?;
         let mut stmt = conn.prepare(&format!(
             "{prelude}
-             SELECT id, created_at, session_id, turn_seq, lineup, stage, kind, model,
+             SELECT id, created_at, session_id, turn_seq, combo, stage, kind, model,
                     requested_model, source, prompt_tokens, completion_tokens,
                     cached_prompt_tokens, cache_write_tokens, cost_nanos, input_rate,
                     cached_rate, output_rate, latency_ms, retries, request_id
@@ -212,7 +212,7 @@ impl HistoryStore {
                 created_at: row.get(1)?,
                 session_id: row.get(2)?,
                 turn_seq: row.get(3)?,
-                lineup: row.get(4)?,
+                combo: row.get(4)?,
                 stage: row.get(5)?,
                 kind: row.get(6)?,
                 model: row.get(7)?,
@@ -295,7 +295,7 @@ mod tests {
                         session_id: session,
                         kind,
                         cached_prompt_tokens: 400,
-                        lineup: if stage.is_empty() { "" } else { "frugal" },
+                        combo: if stage.is_empty() { "" } else { "frugal" },
                         stage,
                         requested_model: model,
                         request_id: "r1",
@@ -336,7 +336,7 @@ mod tests {
         assert_eq!(plan.cached_rate, Some(0.000_000_3));
         assert_eq!(plan.output_rate, Some(0.000_015));
         assert_eq!(
-            (plan.stage.as_str(), plan.lineup.as_str(), plan.turn_seq),
+            (plan.stage.as_str(), plan.combo.as_str(), plan.turn_seq),
             ("plan", "frugal", Some(2))
         );
         assert_eq!(plan.request_id, "r1");

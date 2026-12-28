@@ -64,8 +64,8 @@ pub enum Command {
     Plan(Option<String>),
     /// Show all-time input/output tokens and estimated spend by model.
     Usage(Option<String>),
-    /// `/lineup …`: pick, build or leave a named set of stage models.
-    Lineup(Option<String>),
+    /// `/combo …`: pick, build or leave a named set of stage models.
+    Combo(Option<String>),
     /// The agents hub: `/agents` lists this chat's subagent lanes, running
     /// and finished; `/agents read <n|id>` prints one's full reply;
     /// `/agents show <n|id>` prints its whole transcript.
@@ -305,31 +305,31 @@ pub(crate) const SLASH_COMMANDS: &[SlashSpec] = &[
         ]),
     },
     SlashSpec {
-        name: "/lineup",
-        aliases: &["/lineups"],
-        description: "a model for each stage: plan, implement, review, verify, fix",
-        build: Command::Lineup,
+        name: "/combo",
+        aliases: &["/combos"],
+        description: "model combos, a model for each stage: plan, implement, review, verify, fix",
+        build: Command::Combo,
         completer: ArgCompleter::Static(&[
-            ("new", "build one: /lineup new NAME plan=MODEL implement=MODEL …"),
-            ("show", "this chat's lineup, stage by stage, with rates"),
-            ("list", "every saved lineup"),
+            ("new", "build one: /combo new NAME plan=MODEL implement=MODEL …"),
+            ("show", "this chat's combo, stage by stage, with rates"),
+            ("list", "every saved combo"),
             ("off", "back to one model"),
             ("stage", "move to a stage by hand: plan, implement, review, verify, fix"),
             ("auto", "on|off: run every stage without stopping for approval"),
             ("cap", "DOLLARS|off: stop an auto run at this spend"),
-            ("rm", "delete a saved lineup"),
+            ("rm", "delete a saved combo"),
         ]),
     },
     SlashSpec {
         name: "/usage",
         aliases: &[],
-        description: "show tokens and spend by model, stage, lineup, session or day",
+        description: "show tokens and spend by model, stage, combo, session or day",
         build: Command::Usage,
         completer: ArgCompleter::Static(&[
             ("here", "this chat and its subagents, by stage"),
             ("explain", "every model call of this chat, with rates and cost"),
-            ("stage", "all-time spend by lineup stage"),
-            ("lineup", "all-time spend by lineup"),
+            ("stage", "all-time spend by combo stage"),
+            ("combo", "all-time spend by combo"),
             ("session", "all-time spend by session"),
             ("day", "all-time spend by day"),
             ("kind", "all-time spend by call kind (turn, summary, …)"),

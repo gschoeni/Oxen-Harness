@@ -75,14 +75,14 @@ pub struct ReviewStep {
     /// the step's output.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub agents: Vec<StepAgent>,
-    /// Which lineup stage's model runs this step: `"review"` or `"verify"`.
+    /// Which combo stage's model runs this step: `"review"` or `"verify"`.
     /// Unset, a step named `verify` runs on the verify model and every other
-    /// step on the review model. Ignored when the chat has no lineup.
+    /// step on the review model. Ignored when the chat has no combo.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stage: Option<String>,
 }
 
-/// The lineup stage whose model checks findings instead of looking for them.
+/// The combo stage whose model checks findings instead of looking for them.
 pub const VERIFY_STAGE: &str = "verify";
 
 impl ReviewStep {

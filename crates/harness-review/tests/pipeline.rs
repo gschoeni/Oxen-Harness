@@ -141,7 +141,7 @@ async fn two_steps_chain_previous_output_and_yield_parsed_findings() {
 }
 
 #[tokio::test]
-async fn a_lineup_puts_finding_and_verifying_on_their_own_models() {
+async fn a_combo_puts_finding_and_verifying_on_their_own_models() {
     let Some((_dir, root)) = dirty_repo() else {
         return;
     };

@@ -160,7 +160,7 @@ fn turn_lifecycle_wire_shapes() {
 fn stage_and_plan_wire_shapes() {
     let stage = ProtocolEvent::StageChanged {
         session: "s1".into(),
-        lineup: "frugal".into(),
+        combo: "frugal".into(),
         stage: "implement".into(),
         model: "small".into(),
         reason: "plan approved".into(),
@@ -170,7 +170,7 @@ fn stage_and_plan_wire_shapes() {
         serde_json::json!({
             "type": "session.stage",
             "session": "s1",
-            "lineup": "frugal",
+            "combo": "frugal",
             "stage": "implement",
             "model": "small",
             "reason": "plan approved",
@@ -970,35 +970,35 @@ fn dto_wire_shapes() {
         permission_mode: "relaxed".into(),
         service_tier: Some("ultrafast".into()),
         service_tiers: vec!["ultrafast".into()],
-        lineup: None,
+        combo: None,
         plan_mode: false,
     };
     let value = serde_json::to_value(&info).unwrap();
     assert_eq!(value["session_id"], "s1");
-    // A single-model chat's info reads as it did before lineups existed.
-    assert!(value.get("lineup").is_none());
+    // A single-model chat's info reads as it did before combos existed.
+    assert!(value.get("combo").is_none());
     let back: SessionInfo = serde_json::from_value(value.clone()).unwrap();
     assert_eq!(back, info);
-    // And an older server's info (no plan_mode, no lineup) still parses.
+    // And an older server's info (no plan_mode, no combo) still parses.
     let mut older = value;
     older.as_object_mut().unwrap().remove("plan_mode");
     assert_eq!(serde_json::from_value::<SessionInfo>(older).unwrap(), info);
 
     let staged = SessionInfo {
         plan_mode: true,
-        lineup: Some(harness_protocol::LineupInfo {
+        combo: Some(harness_protocol::ComboInfo {
             name: "frugal".into(),
             stage: "plan".into(),
             auto: false,
             seats: vec![
-                harness_protocol::LineupSeat {
+                harness_protocol::ComboSeat {
                     stage: "plan".into(),
                     model: "big".into(),
                     effort: Some("high".into()),
                     tier: None,
                     own: true,
                 },
-                harness_protocol::LineupSeat {
+                harness_protocol::ComboSeat {
                     stage: "implement".into(),
                     model: "small".into(),
                     effort: None,
@@ -1010,9 +1010,9 @@ fn dto_wire_shapes() {
         ..info.clone()
     };
     let value = serde_json::to_value(&staged).unwrap();
-    assert_eq!(value["lineup"]["stage"], "plan");
+    assert_eq!(value["combo"]["stage"], "plan");
     assert_eq!(
-        value["lineup"]["seats"][1],
+        value["combo"]["seats"][1],
         serde_json::json!({"stage": "implement", "model": "small", "own": false})
     );
     assert_eq!(

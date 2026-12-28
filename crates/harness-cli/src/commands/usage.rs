@@ -1,5 +1,5 @@
 //! `/usage` and `oxen-harness usage`: what the ledger says was spent, cut
-//! by model, stage, lineup, session, day or call kind, and the call-by-call
+//! by model, stage, combo, session, day or call kind, and the call-by-call
 //! listing behind any figure (`usage explain`).
 //!
 //! Every view reads the same `usage_events` rows and prices them through
@@ -41,7 +41,7 @@ enum UsageAction {
 
 #[derive(Debug, Default, clap::Args)]
 struct ReportArgs {
-    /// Group by: model, stage, lineup, session, day or kind.
+    /// Group by: model, stage, combo, session, day or kind.
     #[arg(long, default_value = "model", value_name = "GROUP")]
     by: String,
     /// Only this session and its subagents.
@@ -154,7 +154,7 @@ fn key_label(by: UsageGroup, key: &str) -> String {
         return key.to_string();
     }
     match by {
-        UsageGroup::Stage | UsageGroup::Lineup => "(no lineup)".into(),
+        UsageGroup::Stage | UsageGroup::Combo => "(no combo)".into(),
         UsageGroup::Session => "(no session)".into(),
         UsageGroup::Kind => "(unknown)".into(),
         UsageGroup::Model | UsageGroup::Day => "—".into(),
@@ -402,7 +402,7 @@ fn render_calls(calls: &[UsageCall], format: impl Into<Format>, ui: &Ui) -> Resu
         }
         Format::Csv => {
             let mut out = String::from(
-                "id,created_at,session,turn_seq,lineup,stage,kind,model,requested_model,\
+                "id,created_at,session,turn_seq,combo,stage,kind,model,requested_model,\
                  prompt_tokens,cached_prompt_tokens,cache_write_tokens,completion_tokens,\
                  input_rate,cached_rate,output_rate,usd,cost_frozen,latency_ms,retries,request_id\n",
             );
@@ -415,7 +415,7 @@ fn render_calls(calls: &[UsageCall], format: impl Into<Format>, ui: &Ui) -> Resu
                     call.created_at,
                     csv_field(&call.session_id),
                     call.turn_seq.map(|s| s.to_string()).unwrap_or_default(),
-                    csv_field(&call.lineup),
+                    csv_field(&call.combo),
                     csv_field(&call.stage),
                     csv_field(&call.kind),
                     csv_field(&call.model),
@@ -617,7 +617,7 @@ pub(crate) async fn handle_repl(
                 .and_then(|r| render_report(&r, by, Format::Table, ui))
         }),
         _ => Err(anyhow::anyhow!(
-            "usage: /usage [here] [model|stage|lineup|session|day|kind], or /usage explain"
+            "usage: /usage [here] [model|stage|combo|session|day|kind], or /usage explain"
         )),
     };
     match rendered {
@@ -656,7 +656,7 @@ mod tests {
                     &UsageDetail {
                         session_id: &session,
                         kind: "turn",
-                        lineup: "frugal",
+                        combo: "frugal",
                         stage,
                         requested_model: model,
                         request_id: "req-test",
@@ -779,7 +779,7 @@ mod tests {
         assert!(parse_age("").is_err());
         let error = parse_group("colour").unwrap_err().to_string();
         assert!(
-            error.contains("stage") && error.contains("lineup"),
+            error.contains("stage") && error.contains("combo"),
             "{error}"
         );
     }

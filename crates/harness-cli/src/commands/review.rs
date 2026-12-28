@@ -92,7 +92,7 @@ pub async fn handle_repl(
     Ok(false)
 }
 
-/// Review the uncommitted changes: what an auto lineup runs after a turn
+/// Review the uncommitted changes: what an auto combo runs after a turn
 /// that changed the tree.
 pub(crate) async fn run_uncommitted(
     agent: &mut Agent,
@@ -151,9 +151,9 @@ async fn run(
     let cancel = CancellationToken::new();
     let mut runner =
         ReviewRunner::new(config, target.clone(), workspace_root).with_cancel(cancel.clone());
-    // On a lineup the finders and the verifier run on its review and verify
+    // On a combo the finders and the verifier run on its review and verify
     // models, not the chat's.
-    if let Some(models) = crate::lineup::review_models(agent)? {
+    if let Some(models) = crate::combo::review_models(agent)? {
         println!(
             "    {} {}",
             ui.brown("models:"),
@@ -187,8 +187,8 @@ async fn run(
             // ("fix 1 and 3") without re-running anything.
             let (user, assistant) = session_exchange(&target, &report);
             agent.inject_exchange(user, assistant)?;
-            // Findings move a lineup to its fix stage for the next turn.
-            crate::lineup::after_review(agent, report.findings.len(), ui).await?;
+            // Findings move a combo to its fix stage for the next turn.
+            crate::combo::after_review(agent, report.findings.len(), ui).await?;
             if tokens_used > 0 {
                 println!(
                     "  {}",

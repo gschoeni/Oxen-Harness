@@ -2,9 +2,8 @@ import {
   ArrowUpCircle,
   ArrowLeft,
   BookOpen,
+  Boxes,
   Check,
-  Cloud,
-  Cpu,
   DollarSign,
   Eye,
   EyeOff,
@@ -22,7 +21,6 @@ import {
   Shrink,
   Sun,
   Wrench,
-  Layers,
 } from "lucide-react";
 import { Fragment, useEffect, useState, type ReactNode } from "react";
 import { Button } from "../../components/ui";
@@ -40,11 +38,12 @@ import { CodeReviewPage } from "./CodeReviewPage";
 import { PermissionsPage } from "./PermissionsPage";
 import { PreviewPage } from "./PreviewPage";
 import { MediaPage } from "./MediaPage";
+import { MODEL_PAGES, ModelsNav } from "./ModelsNav";
 import { ProjectRepositorySection } from "./ProjectRepositorySection";
 import { MemoriesPage } from "./MemoriesPage";
 import { CompressionPage } from "./CompressionPage";
 import { UsagePage } from "./UsagePage";
-import { LineupsPage } from "./LineupsPage";
+import { CombosPage } from "./CombosPage";
 import { LogsPage } from "../logs/LogsPage";
 import { UpdatesPage } from "../update/UpdatesPage";
 import { useUpdate } from "../update/update";
@@ -52,9 +51,10 @@ import "./settings.css";
 
 /** The settings sidebar entries, in display order. Each maps a page key to its
  *  icon, label, and a one-line description shown under the label in the rail.
- *  `group` starts a new labelled block — the twelve pages are otherwise a flat
+ *  `group` starts a new labelled block — the pages are otherwise a flat
  *  list in which Tools, Skills, and Rules read as three unrelated settings
- *  rather than the three ways of teaching the agent something. */
+ *  rather than the three ways of teaching the agent something. "Models" is one
+ *  entry for the three pages in `MODEL_PAGES`, which link to each other. */
 const NAV: {
   page: SettingsPage;
   icon: ReactNode;
@@ -63,9 +63,7 @@ const NAV: {
   group?: string;
 }[] = [
   { page: "connection", icon: <Link2 size={18} />, label: "Connection", blurb: "Oxen endpoint & API keys", group: "The model" },
-  { page: "cloud-models", icon: <Cloud size={18} />, label: "Cloud models", blurb: "Hosted model catalog" },
-  { page: "lineups", icon: <Layers size={18} />, label: "Lineups", blurb: "A model for each stage of the work" },
-  { page: "local-models", icon: <Cpu size={18} />, label: "Local models", blurb: "Download & run on-device" },
+  { page: "cloud-models", icon: <Boxes size={18} />, label: "Models", blurb: "Cloud, local & combos" },
   { page: "tools", icon: <Wrench size={18} />, label: "Tools", blurb: "What it can do", group: "Teaching the agent" },
   { page: "skills", icon: <GraduationCap size={18} />, label: "Skills", blurb: "What it knows how to do" },
   { page: "memories", icon: <BookOpen size={18} />, label: "Memories", blurb: "Learning, saved notes & imports" },
@@ -83,9 +81,9 @@ const NAV: {
 
 const TITLE: Record<SettingsPage, string> = {
   connection: "Connection",
-  "cloud-models": "Cloud models",
-  lineups: "Lineups",
-  "local-models": "Local models",
+  "cloud-models": "Models",
+  combos: "Models",
+  "local-models": "Models",
   tools: "Tools",
   permissions: "Permissions",
   skills: "Skills",
@@ -113,7 +111,8 @@ export function Settings() {
   const requested = useStore((s) => s.settingsPage);
   const nav = advancedSettingsEnabled() ? NAV : NAV.filter((item) => !ADVANCED.includes(item.page));
   // Anything that still asks for a held-back page lands on the first one.
-  const page = nav.some((item) => item.page === requested) ? requested : "connection";
+  const railEntry = (p: SettingsPage) => (MODEL_PAGES.includes(p) ? "cloud-models" : p);
+  const page = nav.some((item) => item.page === railEntry(requested)) ? requested : "connection";
   const setPage = useStore((s) => s.setSettingsPage);
   const updateStatus = useUpdate((s) => s.status);
   const close = useStore((s) => s.setSettingsOpen);
@@ -155,9 +154,9 @@ export function Settings() {
               <Fragment key={item.page}>
                 {item.group && <div className="settings-rail-group">{item.group}</div>}
                 <button
-                  className={`settings-rail-item ${page === item.page ? "active" : ""}`}
+                  className={`settings-rail-item ${railEntry(page) === item.page ? "active" : ""}`}
                   onClick={() => setPage(item.page)}
-                  aria-current={page === item.page}
+                  aria-current={railEntry(page) === item.page}
                 >
                   <span className="settings-rail-icon">{item.icon}</span>
                   <span className="settings-rail-text">
@@ -181,9 +180,10 @@ export function Settings() {
             <h2 className="settings-main-title">{TITLE[page]}</h2>
           </header>
           <div className="settings-main-body">
+            {MODEL_PAGES.includes(page) && <ModelsNav current={page} />}
             {page === "connection" && <ConnectionSettings />}
             {page === "cloud-models" && <CloudModelsPage />}
-            {page === "lineups" && <LineupsPage />}
+            {page === "combos" && <CombosPage />}
             {page === "local-models" && <LocalSetup />}
             {page === "tools" && <ToolsPage />}
             {page === "permissions" && <PermissionsPage />}

@@ -1,19 +1,20 @@
 /* ===========================================================================
-   The Tools / Skills / Rules trio, shown at the top of all three pages.
+   A trio of sibling pages (Tools / Skills / Rules, or the three kinds of
+   models), shown at the top of all three.
 
    Three cards of equal weight, the current one raised: the point is the
    *contrast* between them, so nothing here competes with the page below —
    no accent fills, no icons larger than the label they sit beside.
    =========================================================================== */
 
-.teaching-nav {
+.page-nav {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: var(--space-2);
   margin-bottom: var(--space-4);
 }
 
-.teaching-way {
+.page-nav-link {
   display: flex;
   flex-direction: column;
   gap: 3px;
@@ -25,23 +26,23 @@
   cursor: pointer;
   transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
 }
-.teaching-way:hover:not(.here) {
+.page-nav-link:hover:not(.here) {
   background: var(--surface-hover);
   border-color: var(--separator-strong);
 }
-.teaching-way:focus-visible {
+.page-nav-link:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 /* You are here: raised out of the row rather than coloured in, so the trio
    still reads as three of a kind. */
-.teaching-way.here {
+.page-nav-link.here {
   background: var(--surface-2);
   border-color: var(--separator-strong);
   cursor: default;
 }
 
-.teaching-way-head {
+.page-nav-head {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -50,26 +51,31 @@
   font-size: var(--text-sm);
   font-weight: 600;
 }
-.teaching-way.here .teaching-way-head {
+.page-nav-link.here .page-nav-head {
   color: var(--text);
 }
-.teaching-way-is {
+.page-nav-is {
   color: var(--text-tertiary);
   font-size: var(--text-xs);
   line-height: 1.4;
 }
-.teaching-way.here .teaching-way-is {
+.page-nav-link.here .page-nav-is {
   color: var(--text-secondary);
 }
 
 @media (max-width: 640px) {
-  .teaching-nav {
+  .page-nav {
     grid-template-columns: minmax(0, 1fr);
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .teaching-way {
+  .page-nav-link {
     transition: none;
   }
+}
+
+/* Drawn by the shell rather than inside a .settings-page: hold the same column. */
+.settings-main-body > .page-nav {
+  max-width: 780px;
 }

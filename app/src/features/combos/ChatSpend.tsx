@@ -3,7 +3,7 @@ import { Button, Modal, Spinner } from "../../components/ui";
 import { usageReport } from "../../lib/ipc";
 import type { UsageReport } from "../../lib/types";
 import { SpendTable } from "./SpendTable";
-import "./lineups.css";
+import "./combos.css";
 
 /** The ways a chat's spend can be cut, in the order the tabs show them. */
 const CUTS = [
@@ -14,7 +14,7 @@ const CUTS = [
 type Cut = (typeof CUTS)[number]["by"];
 
 /** The meter's price, as a button that opens where the money went: this
- *  chat's spend (subagents included) by lineup stage, by model, or by kind
+ *  chat's spend (subagents included) by combo stage, by model, or by kind
  *  of call (turns, summaries, the plan check). Every view reads the same
  *  ledger rows, so they sum to the same total. */
 export function ChatSpend({
@@ -25,7 +25,7 @@ export function ChatSpend({
   session: string;
   /** The price as the meter shows it. */
   label: string;
-  /** Whether the chat is on a lineup: stages are then the first view. */
+  /** Whether the chat is on a combo: stages are then the first view. */
   staged: boolean;
 }) {
   const [open, setOpen] = useState(false);
@@ -76,7 +76,7 @@ export function ChatSpend({
             ))}
           </div>
           {error ? (
-            <p className="lineup-problems" role="alert">
+            <p className="combo-problems" role="alert">
               {error}
             </p>
           ) : report ? (

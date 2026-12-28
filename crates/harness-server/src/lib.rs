@@ -215,12 +215,9 @@ pub fn build_router(config: ServerConfig) -> Router {
         .route("/v1/sessions/{id}/review", post(run_review))
         .route("/v1/questions/{id}/answer", post(answer_question))
         .route("/v1/approvals/{id}/answer", post(answer_approval))
-        .route(
-            "/v1/sessions/{id}/lineups",
-            get(list_lineups).put(save_lineup),
-        )
-        .route("/v1/sessions/{id}/lineups/{name}", delete(delete_lineup))
-        .route("/v1/sessions/{id}/lineup", post(set_lineup))
+        .route("/v1/sessions/{id}/combos", get(list_combos).put(save_combo))
+        .route("/v1/sessions/{id}/combos/{name}", delete(delete_combo))
+        .route("/v1/sessions/{id}/combo", post(set_combo))
         .route("/v1/sessions/{id}/stage", post(set_stage))
         .route("/v1/sessions/{id}/plan-mode", post(set_plan_mode))
         .route("/v1/sessions/{id}/plan/approve", post(approve_plan))
@@ -1060,64 +1057,64 @@ async fn set_model(
     Ok(Json(info))
 }
 
-type LineupEntries = Vec<harness_runtime::lineups::Entry>;
+type ComboEntries = Vec<harness_runtime::combos::Entry>;
 
 #[derive(Deserialize)]
-struct LineupScope {
-    /// Where the lineup is saved: `user` (the default) or `project`.
+struct ComboScope {
+    /// Where the combo is saved: `user` (the default) or `project`.
     #[serde(default)]
-    scope: Option<harness_runtime::lineups::Scope>,
+    scope: Option<harness_runtime::combos::Scope>,
 }
 
-impl LineupScope {
-    fn or_user(&self) -> harness_runtime::lineups::Scope {
-        self.scope.unwrap_or(harness_runtime::lineups::Scope::User)
+impl ComboScope {
+    fn or_user(&self) -> harness_runtime::combos::Scope {
+        self.scope.unwrap_or(harness_runtime::combos::Scope::User)
     }
 }
 
-/// The lineups a chat can pick: the user's, then its project's.
-async fn list_lineups(
+/// The combos a chat can pick: the user's, then its project's.
+async fn list_combos(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Path(id): Path<String>,
-) -> ApiResult<Json<LineupEntries>> {
+) -> ApiResult<Json<ComboEntries>> {
     authorize(&state, &headers, None)?;
-    Ok(Json(state.service.lineups(&id)?))
+    Ok(Json(state.service.combos(&id)?))
 }
 
 #[derive(Deserialize)]
-struct SaveLineupRequest {
+struct SaveComboRequest {
     #[serde(default)]
-    scope: Option<harness_runtime::lineups::Scope>,
-    lineup: harness_runtime::lineups::Lineup,
+    scope: Option<harness_runtime::combos::Scope>,
+    combo: harness_runtime::combos::Combo,
 }
 
-async fn save_lineup(
+async fn save_combo(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Path(id): Path<String>,
-    Json(request): Json<SaveLineupRequest>,
-) -> ApiResult<Json<LineupEntries>> {
+    Json(request): Json<SaveComboRequest>,
+) -> ApiResult<Json<ComboEntries>> {
     authorize(&state, &headers, None)?;
-    let scope = LineupScope {
+    let scope = ComboScope {
         scope: request.scope,
     }
     .or_user();
-    Ok(Json(state.service.save_lineup(
+    Ok(Json(state.service.save_combo(
         &id,
         scope,
-        &request.lineup,
+        &request.combo,
     )?))
 }
 
-async fn delete_lineup(
+async fn delete_combo(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Path((id, name)): Path<(String, String)>,
-    Query(scope): Query<LineupScope>,
-) -> ApiResult<Json<LineupEntries>> {
+    Query(scope): Query<ComboScope>,
+) -> ApiResult<Json<ComboEntries>> {
     authorize(&state, &headers, None)?;
-    Ok(Json(state.service.delete_lineup(
+    Ok(Json(state.service.delete_combo(
         &id,
         scope.or_user(),
         &name,
@@ -1125,30 +1122,30 @@ async fn delete_lineup(
 }
 
 #[derive(Deserialize)]
-struct SetLineupRequest {
-    /// A saved lineup's name.
+struct SetComboRequest {
+    /// A saved combo's name.
     #[serde(default)]
     name: Option<String>,
-    /// A lineup to run without saving it.
+    /// A combo to run without saving it.
     #[serde(default)]
-    lineup: Option<harness_runtime::lineups::Lineup>,
+    combo: Option<harness_runtime::combos::Combo>,
 }
 
-/// Put a chat on a lineup (`name` or an unsaved `lineup`), or take it off
+/// Put a chat on a combo (`name` or an unsaved `combo`), or take it off
 /// one (neither).
-async fn set_lineup(
+async fn set_combo(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Path(id): Path<String>,
-    Json(request): Json<SetLineupRequest>,
+    Json(request): Json<SetComboRequest>,
 ) -> ApiResult<Json<harness_protocol::SessionInfo>> {
     authorize(&state, &headers, None)?;
-    let choice = match (request.lineup, request.name) {
-        (Some(lineup), _) => harness_host::lineup::LineupChoice::Inline(lineup),
-        (None, Some(name)) => harness_host::lineup::LineupChoice::Saved(name),
-        (None, None) => harness_host::lineup::LineupChoice::Off,
+    let choice = match (request.combo, request.name) {
+        (Some(combo), _) => harness_host::combo::ComboChoice::Inline(combo),
+        (None, Some(name)) => harness_host::combo::ComboChoice::Saved(name),
+        (None, None) => harness_host::combo::ComboChoice::Off,
     };
-    Ok(Json(state.service.set_session_lineup(&id, choice).await?))
+    Ok(Json(state.service.set_session_combo(&id, choice).await?))
 }
 
 #[derive(Deserialize)]
@@ -1215,13 +1212,13 @@ async fn approve_plan(
 
 #[derive(Deserialize)]
 struct UsageQuery {
-    /// `stage` (the default for one chat), `model`, `lineup`, `session`,
+    /// `stage` (the default for one chat), `model`, `combo`, `session`,
     /// `day` or `kind`.
     #[serde(default)]
     by: Option<String>,
 }
 
-/// What one chat and its subagents spent, by lineup stage unless asked
+/// What one chat and its subagents spent, by combo stage unless asked
 /// otherwise.
 async fn session_usage(
     State(state): State<Arc<AppState>>,

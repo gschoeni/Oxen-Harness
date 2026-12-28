@@ -66,9 +66,9 @@ pub(crate) async fn run(
     root: &Path,
 ) -> i32 {
     let result = execute(agent, ui, prompt, args, root).await;
-    // A lineup run ends with what each stage cost, however it ended: the
+    // A combo run ends with what each stage cost, however it ended: the
     // spend is real either way.
-    crate::lineup::print_run_summary(agent, ui);
+    crate::combo::print_run_summary(agent, ui);
     match result {
         Ok(()) => 0,
         Err(e) => {
@@ -111,24 +111,24 @@ async fn execute(
         agent.set_service_tier(None);
         eprintln!("Trying {draft} first");
     }
-    // On a lineup a headless run is the whole pipeline, with nobody to ask:
+    // On a combo a headless run is the whole pipeline, with nobody to ask:
     // plan when the check says so, run the plan, review what changed, fix
     // what the review confirms.
     let ignore_cap = args.headless.ignore_cap;
-    let mode = crate::lineup::Run::Unattended { ignore_cap };
-    let lineup = crate::lineup::chat(agent).map(|c| c.lineup);
-    if let Some(cap) = lineup
+    let mode = crate::combo::Run::Unattended { ignore_cap };
+    let combo = crate::combo::chat(agent).map(|c| c.combo);
+    if let Some(cap) = combo
         .as_ref()
         .and_then(|l| l.max_usd)
         .filter(|_| ignore_cap)
     {
-        eprintln!("Ignoring the lineup's ${cap:.2} cap (--ignore-cap)");
+        eprintln!("Ignoring the combo's ${cap:.2} cap (--ignore-cap)");
     }
-    let mut lineup_run = lineup
+    let mut combo_run = combo
         .is_some()
-        .then(|| crate::lineup::Unattended::begin(agent, mode));
-    if lineup_run.is_some() {
-        crate::lineup::before_turn(agent, Some(&text), ui).await?;
+        .then(|| crate::combo::Unattended::begin(agent, mode));
+    if combo_run.is_some() {
+        crate::combo::before_turn(agent, Some(&text), ui).await?;
     }
     let mut repairing = false;
     loop {
@@ -145,21 +145,21 @@ async fn execute(
             Some(_) => bail!("Incomplete (budget reached). {reply}"),
             None => {}
         }
-        if let Some(run) = &mut lineup_run {
+        if let Some(run) = &mut combo_run {
             let next = match run.next(agent, ui).await? {
-                crate::lineup::Next::Turn(prompt) => Some(prompt),
-                crate::lineup::Next::Review => {
+                crate::combo::Next::Turn(prompt) => Some(prompt),
+                crate::combo::Next::Review => {
                     // A script reads the exit code, not the screen: work that
                     // was meant to be reviewed and wasn't is not a success.
                     crate::commands::review::run_uncommitted(agent, ui, root)
                         .await?
                         .require_reviewed()?;
-                    crate::lineup::fix_prompt(agent, mode, ui)?
+                    crate::combo::fix_prompt(agent, mode, ui)?
                 }
-                crate::lineup::Next::Wait => None,
+                crate::combo::Next::Wait => None,
             };
             if let Some(prompt) = next {
-                crate::lineup::before_turn(agent, Some(&prompt), ui).await?;
+                crate::combo::before_turn(agent, Some(&prompt), ui).await?;
                 text = prompt;
                 attachments = Vec::new();
                 continue;
@@ -182,7 +182,7 @@ async fn execute(
         if repairing {
             bail!("{diagnostic}");
         }
-        // A repair is one more turn on the lineup's money.
+        // A repair is one more turn on the combo's money.
         if let Err(stop) = mode.may_spend(agent, "the repair", ui) {
             bail!("{diagnostic}\n{stop:#}");
         }

@@ -1,10 +1,10 @@
 //! The plan check: one cheap call that decides whether a prompt should go
-//! through a lineup's plan stage before any code is written.
+//! through a combo's plan stage before any code is written.
 //!
-//! A lineup pays for a strong planning model so that a large task starts
+//! A combo pays for a strong planning model so that a large task starts
 //! from a decided approach. Planning every prompt would waste that model on
 //! one-line fixes, and asking the implementing model to notice it is out of
-//! its depth relies on the judgement the lineup was built to route around.
+//! its depth relies on the judgement the combo was built to route around.
 //! So the utility model reads the prompt first and answers one word.
 //!
 //! The check fails open: a timeout, an error or an unreadable answer means
@@ -230,7 +230,7 @@ mod tests {
             .await;
         let mut config = AgentConfig::default();
         config.roles.smol = Some("tiny".into());
-        config.usage_tags.lineup = "frugal".into();
+        config.usage_tags.combo = "frugal".into();
         let (agent, store) = agent_with(&server, config).await;
 
         assert_eq!(
@@ -248,7 +248,7 @@ mod tests {
             (
                 calls[0].kind.as_str(),
                 calls[0].model.as_str(),
-                calls[0].lineup.as_str()
+                calls[0].combo.as_str()
             ),
             ("plan_check", "tiny", "frugal")
         );

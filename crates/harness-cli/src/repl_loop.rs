@@ -444,9 +444,9 @@ async fn handle_line(
             // An approved plan comes back as the prompt to run, so execution
             // takes exactly the path a typed message would.
             let approved = commands::plan::handle_repl(rest, agent, ui, ctx.workspace_root)?;
-            // A chat on a lineup moves with plan mode: onto its plan stage,
+            // A chat on a combo moves with plan mode: onto its plan stage,
             // or back to implementing.
-            if let Err(e) = crate::lineup::after_plan_command(agent, approved.is_some(), ui).await {
+            if let Err(e) = crate::combo::after_plan_command(agent, approved.is_some(), ui).await {
                 println!("  {} {}", ui.red("✗"), ui.dim(&format!("{e:#}")));
             }
             if let Some(prompt) = approved {
@@ -458,8 +458,8 @@ async fn handle_line(
                 }
             }
         }
-        Command::Lineup(rest) => {
-            if let Err(e) = crate::lineup::handle_repl(rest, agent, ui).await {
+        Command::Combo(rest) => {
+            if let Err(e) = crate::combo::handle_repl(rest, agent, ui).await {
                 println!("  {} {}", ui.red("✗"), ui.dim(&format!("{e:#}")));
             }
         }

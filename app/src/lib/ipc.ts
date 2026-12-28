@@ -32,9 +32,9 @@ import type {
   SessionInfo,
   SessionSummary,
   ApprovedPlan,
-  Lineup,
-  LineupEntry,
-  LineupStage,
+  Combo,
+  ComboEntry,
+  ComboStage,
   PlanModeEvent,
   PlanReadyEvent,
   StageChangedEvent,
@@ -849,22 +849,22 @@ export const onMediaChanged = (handler: (e: MediaChangedEvent) => void) =>
 export const onTasksChanged = (handler: (e: TasksChangedEvent) => void) =>
   listen<TasksChangedEvent>("tasks://changed", (e) => handler(e.payload));
 
-// ---- lineups, stages and plan mode ------------------------------------------
+// ---- combos, stages and plan mode ------------------------------------------
 
-/** Every lineup the chat can pick: the user's, then its project's. */
-export const listLineups = (session: string) => invoke<LineupEntry[]>("list_lineups", { session });
-/** Save a lineup (the user's by default) and get the refreshed list back. */
-export const saveLineup = (session: string, lineup: Lineup, scope: "user" | "project" = "user") =>
-  invoke<LineupEntry[]>("save_lineup", { session, lineup, scope });
-/** Delete a saved lineup. Chats already on it keep their own copy. */
-export const deleteLineup = (session: string, name: string, scope: "user" | "project" = "user") =>
-  invoke<LineupEntry[]>("delete_lineup", { session, name, scope });
-/** Put a chat on a saved lineup, or take it off its lineup with null. Like a
+/** Every combo the chat can pick: the user's, then its project's. */
+export const listCombos = (session: string) => invoke<ComboEntry[]>("list_combos", { session });
+/** Save a combo (the user's by default) and get the refreshed list back. */
+export const saveCombo = (session: string, combo: Combo, scope: "user" | "project" = "user") =>
+  invoke<ComboEntry[]>("save_combo", { session, combo, scope });
+/** Delete a saved combo. Chats already on it keep their own copy. */
+export const deleteCombo = (session: string, name: string, scope: "user" | "project" = "user") =>
+  invoke<ComboEntry[]>("delete_combo", { session, name, scope });
+/** Put a chat on a saved combo, or take it off its combo with null. Like a
  *  model pick, it becomes what new chats start on. */
-export const setSessionLineup = (session: string, name: string | null) =>
-  invoke<SessionInfo>("set_session_lineup", { session, name });
-/** Move a chat to a stage of its lineup by hand. */
-export const setSessionStage = (session: string, stage: LineupStage) =>
+export const setSessionCombo = (session: string, name: string | null) =>
+  invoke<SessionInfo>("set_session_combo", { session, name });
+/** Move a chat to a stage of its combo by hand. */
+export const setSessionStage = (session: string, stage: ComboStage) =>
   invoke<SessionInfo>("set_session_stage", { session, stage });
 /** Turn plan mode on or off: on, the tree is read-only and the model plans. */
 export const setPlanMode = (session: string, on: boolean) =>
@@ -876,7 +876,7 @@ export const setPlanMode = (session: string, on: boolean) =>
  *  next turn to run it. */
 export const approvePlan = (session: string, path?: string, text?: string) =>
   invoke<ApprovedPlan>("approve_plan", { session, path: path ?? null, text: text ?? null });
-/** Spend from the usage ledger grouped by stage, model, lineup, session, day
+/** Spend from the usage ledger grouped by stage, model, combo, session, day
  *  or kind: one chat and its subagents, or everything with no session. */
 export const usageReport = (by: string, session?: string) =>
   invoke<UsageReport>("usage_report", { by, session: session ?? null });

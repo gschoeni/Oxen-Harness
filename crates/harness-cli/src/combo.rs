@@ -1,9 +1,9 @@
-//! Lineups in the terminal: `/lineup`, `--lineup`, and the stage logic around
+//! Combos in the terminal: `/combo`, `--combo`, and the stage logic around
 //! every turn.
 //!
 //! The rules (which model a stage runs on, which stage a turn runs in) come
-//! from [`harness_runtime::lineups`], and the chat's lineup lives in the same
-//! `session_state` slot the desktop uses, so a chat put on a lineup in one
+//! from [`harness_runtime::combos`], and the chat's combo lives in the same
+//! `session_state` slot the desktop uses, so a chat put on a combo in one
 //! front end is on it in the other. What is here is the terminal's side:
 //! swapping this process's one agent between models, and saying so.
 
@@ -11,16 +11,16 @@ use std::path::PathBuf;
 
 use anyhow::{anyhow, bail, Result};
 use harness_agent::{Agent, ModelRoles, PlanVerdict, StageModel};
-use harness_runtime::lineups::{
-    follow_up, parse_inline, ChatLineup, Files, Follow, Lineup, Scope, Stage, TurnEnd,
+use harness_runtime::combos::{
+    follow_up, parse_inline, ChatCombo, Combo, Files, Follow, Scope, Stage, TurnEnd,
     AUTO_FIX_PROMPT, NO_PLAN_PROMPT,
 };
-use harness_store::{LINEUP_STATE, MODE_CLOUD, PLAN_MODE_STATE};
+use harness_store::{COMBO_STATE, MODE_CLOUD, PLAN_MODE_STATE};
 
 use crate::picker::{self, Choice};
 use crate::theme::Ui;
 
-/// The name an unsaved `--lineup plan=…` runs under.
+/// The name an unsaved `--combo plan=…` runs under.
 const INLINE_NAME: &str = "inline";
 
 /// The workspace this chat's agent is rooted in.
@@ -28,8 +28,8 @@ pub(crate) fn workspace_of(agent: &Agent) -> PathBuf {
     workspace(agent)
 }
 
-/// After a review an auto lineup ran: the prompt for its one fix turn, when
-/// the review found problems and the lineup's cap allows spending on them.
+/// After a review an auto combo ran: the prompt for its one fix turn, when
+/// the review found problems and the combo's cap allows spending on them.
 pub(crate) fn fix_prompt(agent: &Agent, run: Run, ui: &Ui) -> Result<Option<String>> {
     let to_fix = chat(agent).is_some_and(|c| c.stage == Stage::Fix && c.fix_next);
     if !to_fix || !run.may_spend(agent, "fixing the findings", ui)? {
@@ -48,30 +48,30 @@ fn workspace(agent: &Agent) -> PathBuf {
 
 fn files(agent: &Agent) -> Files {
     // Tests run against the workspace's own file only: the user's real
-    // `~/.oxen-harness/lineups.json` must never shape (or be shaped by) one.
+    // `~/.oxen-harness/combos.json` must never shape (or be shaped by) one.
     if cfg!(test) {
         return Files {
             user: None,
-            project: Some(workspace(agent).join(harness_runtime::lineups::PROJECT_LINEUPS_FILE)),
+            project: Some(workspace(agent).join(harness_runtime::combos::PROJECT_COMBOS_FILE)),
             snapshot: false,
         };
     }
     Files::for_workspace(Some(&workspace(agent)))
 }
 
-/// The lineup this chat runs, if any. A state row that can't be read is
-/// logged and treated as no lineup: the chat stays usable on its model, and
-/// the developer log says why its lineup went quiet.
-pub(crate) fn chat(agent: &Agent) -> Option<ChatLineup> {
+/// The combo this chat runs, if any. A state row that can't be read is
+/// logged and treated as no combo: the chat stays usable on its model, and
+/// the developer log says why its combo went quiet.
+pub(crate) fn chat(agent: &Agent) -> Option<ChatCombo> {
     match agent
         .usage_store()
-        .session_state(agent.session_id(), LINEUP_STATE)
+        .session_state(agent.session_id(), COMBO_STATE)
     {
         Ok(chat) => chat,
         Err(e) => {
             harness_agent::errlog::record(
                 agent.config().error_log.as_deref(),
-                "lineup_state_unreadable",
+                "combo_state_unreadable",
                 serde_json::json!({ "session": agent.session_id(), "error": e.to_string() }),
             );
             None
@@ -91,14 +91,14 @@ pub(crate) fn record_plan_mode(agent: &Agent) -> Result<()> {
     .map_err(|e| anyhow!("recording plan mode for this chat: {e}"))
 }
 
-fn save(agent: &Agent, chat: &ChatLineup) -> Result<()> {
+fn save(agent: &Agent, chat: &ChatCombo) -> Result<()> {
     agent
         .usage_store()
-        .save_session_state(agent.session_id(), LINEUP_STATE, chat)
-        .map_err(|e| anyhow!("recording this chat's lineup: {e}"))
+        .save_session_state(agent.session_id(), COMBO_STATE, chat)
+        .map_err(|e| anyhow!("recording this chat's combo: {e}"))
 }
 
-fn stage_model(chat: &ChatLineup, stage: Stage) -> StageModel {
+fn stage_model(chat: &ChatCombo, stage: Stage) -> StageModel {
     let seat = chat.seat(stage);
     StageModel {
         stage: stage.name().to_string(),
@@ -108,14 +108,14 @@ fn stage_model(chat: &ChatLineup, stage: Stage) -> StageModel {
     }
 }
 
-fn roles(lineup: Option<&Lineup>) -> ModelRoles {
+fn roles(combo: Option<&Combo>) -> ModelRoles {
     // Tests take no roles from the user's real `limits.json`.
     let limits = if cfg!(test) {
         harness_runtime::limits::Limits::default()
     } else {
         harness_runtime::limits::load()
     };
-    let utility = lineup.map(|l| l.utility.clone()).unwrap_or_default();
+    let utility = combo.map(|l| l.utility.clone()).unwrap_or_default();
     ModelRoles {
         smol: utility.smol.or(limits.smol_model),
         summary: utility.summary.or(limits.summary_model),
@@ -208,11 +208,11 @@ async fn seat(agent: &mut Agent, model: &str, ui: &Ui) -> Result<()> {
 }
 
 /// Put the agent on `stage`: its model (a swap only when it differs), effort
-/// and tier, the lineup's utility roles, and the stage on every later usage
+/// and tier, the combo's utility roles, and the stage on every later usage
 /// row. Prints one line when the stage or the model changed.
 async fn enter_stage(
     agent: &mut Agent,
-    chat: &mut ChatLineup,
+    chat: &mut ChatCombo,
     stage: Stage,
     why: &str,
     ui: &Ui,
@@ -224,8 +224,8 @@ async fn enter_stage(
         seat(agent, &target.model, ui).await?;
         crate::pricing::warm_for(agent.base_url(), &target.model).await;
     }
-    agent.enter_stage(&chat.lineup.name, &target);
-    agent.set_roles(roles(Some(&chat.lineup)));
+    agent.enter_stage(&chat.combo.name, &target);
+    agent.set_roles(roles(Some(&chat.combo)));
     crate::endpoint::follow_fleet(agent);
     let changed = chat.stage != stage;
     chat.stage = stage;
@@ -237,7 +237,7 @@ async fn enter_stage(
             .unwrap_or_default();
         println!(
             "  {} {} {}{}",
-            ui.brown(&format!("🐂 {}:", chat.lineup.name)),
+            ui.brown(&format!("🐂 {}:", chat.combo.name)),
             ui.cream(&format!("{} on {}", stage.name(), agent.model())),
             ui.dim(&format!("({why})")),
             ui.dim(&rate),
@@ -247,7 +247,7 @@ async fn enter_stage(
 }
 
 /// Bring a rebuilt agent back to its chat's recorded stage: the stage on its
-/// spend and the lineup's roles. The model is already right (the session row
+/// spend and the combo's roles. The model is already right (the session row
 /// names it).
 pub(crate) fn restore(agent: &mut Agent) {
     // A chat left in plan mode (here or on the desktop) comes back locked.
@@ -264,14 +264,14 @@ pub(crate) fn restore(agent: &mut Agent) {
     let Some(chat) = chat(agent) else {
         return;
     };
-    agent.enter_stage(&chat.lineup.name, &stage_model(&chat, chat.stage));
-    agent.set_roles(roles(Some(&chat.lineup)));
+    agent.enter_stage(&chat.combo.name, &stage_model(&chat, chat.stage));
+    agent.set_roles(roles(Some(&chat.combo)));
     crate::endpoint::follow_fleet(agent);
 }
 
-/// Resolve what `--lineup` or `/lineup NAME` named: a saved lineup, or a
+/// Resolve what `--combo` or `/combo NAME` named: a saved combo, or a
 /// one-line `plan=…,implement=…` spec.
-fn resolve(agent: &Agent, given: &str) -> Result<(Lineup, bool)> {
+fn resolve(agent: &Agent, given: &str) -> Result<(Combo, bool)> {
     let given = given.trim();
     if let Some(saved) = files(agent).find(given) {
         return Ok((saved, true));
@@ -282,27 +282,27 @@ fn resolve(agent: &Agent, given: &str) -> Result<(Lineup, bool)> {
     let known: Vec<String> = files(agent)
         .list()
         .into_iter()
-        .map(|e| e.lineup.name)
+        .map(|e| e.combo.name)
         .collect();
     if known.is_empty() {
         bail!(
-            "there is no lineup called `{given}`. Make one with \
-             `/lineup new {given} plan=MODEL implement=MODEL review=MODEL`"
+            "there is no combo called `{given}`. Make one with \
+             `/combo new {given} plan=MODEL implement=MODEL review=MODEL`"
         )
     }
     bail!(
-        "there is no lineup called `{given}`. Saved lineups: {}",
+        "there is no combo called `{given}`. Saved combos: {}",
         known.join(", ")
     )
 }
 
-/// Put this chat on a lineup. A saved one is remembered for new chats.
-async fn use_lineup(agent: &mut Agent, lineup: Lineup, saved: bool, ui: &Ui) -> Result<()> {
-    lineup.check()?;
+/// Put this chat on a combo. A saved one is remembered for new chats.
+async fn use_combo(agent: &mut Agent, combo: Combo, saved: bool, ui: &Ui) -> Result<()> {
+    combo.check()?;
     let base_model = chat(agent)
         .map(|c| c.base_model)
         .unwrap_or_else(|| agent.model().to_string());
-    let mut next = ChatLineup::new(lineup, base_model, saved);
+    let mut next = ChatCombo::new(combo, base_model, saved);
     let stage = if agent.plan_mode() {
         Stage::Plan
     } else {
@@ -314,22 +314,22 @@ async fn use_lineup(agent: &mut Agent, lineup: Lineup, saved: bool, ui: &Ui) -> 
     } else {
         Stage::Plan
     };
-    enter_stage(agent, &mut next, stage, "lineup chosen", ui).await?;
+    enter_stage(agent, &mut next, stage, "combo chosen", ui).await?;
     if saved {
-        if let Err(e) = harness_runtime::models::set_selected_lineup(Some(&next.lineup.name)) {
+        if let Err(e) = harness_runtime::models::set_selected_combo(Some(&next.combo.name)) {
             println!(
                 "  {} {e}",
-                ui.dim("couldn't remember this lineup for new chats:")
+                ui.dim("couldn't remember this combo for new chats:")
             );
         }
     }
     Ok(())
 }
 
-/// Take this chat off its lineup, back onto the model it had before.
+/// Take this chat off its combo, back onto the model it had before.
 async fn leave(agent: &mut Agent, ui: &Ui) -> Result<()> {
     let Some(current) = chat(agent) else {
-        println!("  {}", ui.dim("this chat isn't on a lineup"));
+        println!("  {}", ui.dim("this chat isn't on a combo"));
         return Ok(());
     };
     if agent.model() != current.base_model {
@@ -339,13 +339,13 @@ async fn leave(agent: &mut Agent, ui: &Ui) -> Result<()> {
     forget_default(ui);
     println!(
         "  {} {}",
-        ui.brown("🐂 lineup off:"),
+        ui.brown("🐂 combo off:"),
         ui.cream(&format!("every stage on {}", agent.model()))
     );
     Ok(())
 }
 
-/// Drop the chat's lineup without moving its model: the user just picked a
+/// Drop the chat's combo without moving its model: the user just picked a
 /// single model with `/model`.
 pub(crate) fn forget(agent: &mut Agent) -> Result<()> {
     if chat(agent).is_none() {
@@ -353,9 +353,9 @@ pub(crate) fn forget(agent: &mut Agent) -> Result<()> {
     }
     agent
         .usage_store()
-        .clear_session_state(agent.session_id(), LINEUP_STATE)
-        .map_err(|e| anyhow!("clearing this chat's lineup: {e}"))?;
-    agent.leave_lineup();
+        .clear_session_state(agent.session_id(), COMBO_STATE)
+        .map_err(|e| anyhow!("clearing this chat's combo: {e}"))?;
+    agent.leave_combo();
     agent.set_roles(roles(None));
     crate::endpoint::follow_fleet(agent);
     Ok(())
@@ -364,16 +364,16 @@ pub(crate) fn forget(agent: &mut Agent) -> Result<()> {
 /// The user went back to a single model: new chats start on one too.
 /// Best-effort, like remembering a model pick.
 pub(crate) fn forget_default(ui: &Ui) {
-    if let Err(e) = harness_runtime::models::set_selected_lineup(None) {
+    if let Err(e) = harness_runtime::models::set_selected_combo(None) {
         println!(
             "  {} {e}",
-            ui.dim("couldn't save that choice, so new chats may still start on the lineup:")
+            ui.dim("couldn't save that choice, so new chats may still start on the combo:")
         );
     }
 }
 
-/// Apply `--lineup` at startup, or bring a resumed chat back to its stage.
-/// An interactive session started with no `--model` picks up the lineup the
+/// Apply `--combo` at startup, or bring a resumed chat back to its stage.
+/// An interactive session started with no `--model` picks up the combo the
 /// user last chose, as it picks up the last model.
 pub(crate) async fn startup(
     agent: &mut Agent,
@@ -382,20 +382,20 @@ pub(crate) async fn startup(
     ui: &Ui,
 ) -> Result<()> {
     // First, whatever the chat recorded: a chat resumed in plan mode stays
-    // read-only even when `--lineup` then puts it on another lineup.
+    // read-only even when `--combo` then puts it on another combo.
     restore(agent);
     if let Some(given) = given {
-        let (lineup, saved) = resolve(agent, given)?;
-        return use_lineup(agent, lineup, saved, ui).await;
+        let (combo, saved) = resolve(agent, given)?;
+        return use_combo(agent, combo, saved, ui).await;
     }
     if chat(agent).is_some() {
         return Ok(());
     }
     if adopt_default {
-        if let Some(lineup) =
-            harness_runtime::models::selected_lineup().and_then(|name| files(agent).find(&name))
+        if let Some(combo) =
+            harness_runtime::models::selected_combo().and_then(|name| files(agent).find(&name))
         {
-            use_lineup(agent, lineup, true, ui).await?;
+            use_combo(agent, combo, true, ui).await?;
         }
     }
     Ok(())
@@ -415,7 +415,7 @@ pub(crate) async fn before_turn(agent: &mut Agent, prompt: Option<&str>, ui: &Ui
         _ => "back to implementing",
     };
     if let (true, Some(prompt)) = (turn.check_for_plan, prompt) {
-        agent.set_roles(roles(Some(&current.lineup)));
+        agent.set_roles(roles(Some(&current.combo)));
         // The terminal has no stop signal before a turn starts; the check is
         // bounded by its own timeout.
         let never = tokio_util::sync::CancellationToken::new();
@@ -439,7 +439,7 @@ pub(crate) async fn before_turn(agent: &mut Agent, prompt: Option<&str>, ui: &Ui
     entered
 }
 
-/// `/plan` just changed plan mode: move the lineup with it. `approved` marks
+/// `/plan` just changed plan mode: move the combo with it. `approved` marks
 /// the next turn as running an approved plan, so it isn't re-checked.
 pub(crate) async fn after_plan_command(agent: &mut Agent, approved: bool, ui: &Ui) -> Result<()> {
     record_plan_mode(agent)?;
@@ -457,7 +457,7 @@ pub(crate) async fn after_plan_command(agent: &mut Agent, approved: bool, ui: &U
     enter_stage(agent, &mut current, stage, why, ui).await
 }
 
-/// The review and verify models for this chat's lineup, when it has one.
+/// The review and verify models for this chat's combo, when it has one.
 pub(crate) fn review_models(agent: &Agent) -> Result<Option<harness_review::ReviewModels>> {
     let Some(current) = chat(agent) else {
         return Ok(None);
@@ -473,10 +473,10 @@ pub(crate) fn review_models(agent: &Agent) -> Result<Option<harness_review::Revi
         if let Some(local_id) = crate::local::installed_local(model) {
             if serving.as_deref() != Some(local_id.as_str()) {
                 bail!(
-                    "the {} lineup reviews on the local model {model}, which isn't the one \
+                    "the {} combo reviews on the local model {model}, which isn't the one \
                      this chat is running. In the terminal a review can use a local model only \
                      when the chat is on it; put the stage on a cloud model",
-                    current.lineup.name
+                    current.combo.name
                 )
             }
         }
@@ -484,7 +484,7 @@ pub(crate) fn review_models(agent: &Agent) -> Result<Option<harness_review::Revi
     Ok(Some(models))
 }
 
-/// A review came back with `findings`: the lineup moves to its fix stage for
+/// A review came back with `findings`: the combo moves to its fix stage for
 /// the next turn.
 pub(crate) async fn after_review(agent: &mut Agent, findings: usize, ui: &Ui) -> Result<()> {
     let Some(mut current) = chat(agent) else {
@@ -498,11 +498,11 @@ pub(crate) async fn after_review(agent: &mut Agent, findings: usize, ui: &Ui) ->
 }
 
 /// A fingerprint of the workspace's uncommitted changes, for a chat whose
-/// lineup may review them unasked. `None` for every other chat, so they
+/// combo may review them unasked. `None` for every other chat, so they
 /// never pay for the diff.
 pub(crate) fn watch_tree(agent: &Agent, unattended: bool) -> Option<u64> {
     let current = chat(agent)?;
-    if !(current.lineup.auto || unattended) {
+    if !(current.combo.auto || unattended) {
         return None;
     }
     // No repository: one fixed value, so "nothing to review" reads as
@@ -521,7 +521,7 @@ pub(crate) enum Next {
     Review,
 }
 
-/// How a chat's turns are being run, which settles what its lineup may do
+/// How a chat's turns are being run, which settles what its combo may do
 /// without asking and what reaching the dollar cap means.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Run {
@@ -537,7 +537,7 @@ impl Run {
         matches!(self, Run::Unattended { .. })
     }
 
-    /// Whether the chat's lineup may spend on `next`, given its dollar cap.
+    /// Whether the chat's combo may spend on `next`, given its dollar cap.
     pub(crate) fn may_spend(self, agent: &Agent, next: &str, ui: &Ui) -> Result<bool> {
         let Some(current) = chat(agent) else {
             return Ok(true);
@@ -548,7 +548,7 @@ impl Run {
         let Some(why) = over_cap(agent, &current) else {
             return Ok(true);
         };
-        let what = format!("{next} ({} lineup): {why}", current.lineup.name);
+        let what = format!("{next} ({} combo): {why}", current.combo.name);
         if self.unattended() {
             bail!("Incomplete: stopped before {what}. --ignore-cap runs past the cap");
         }
@@ -557,12 +557,12 @@ impl Run {
     }
 }
 
-/// Why this lineup's dollar cap rules out spending more, if it does. A cap is
+/// Why this combo's dollar cap rules out spending more, if it does. A cap is
 /// a promise not to spend past a figure, so it also stops a run whose spend
 /// can't be read or priced at all: carrying on would turn "unknown" into
 /// "under the cap".
-fn over_cap(agent: &Agent, current: &ChatLineup) -> Option<String> {
-    let cap = current.lineup.max_usd?;
+fn over_cap(agent: &Agent, current: &ChatCombo) -> Option<String> {
+    let cap = current.combo.max_usd?;
     // `Ledger::spend` already turns its figure into a floor when a usage row
     // was lost, and `under_cap` refuses to read a floor as "under".
     let spend = crate::spend::Ledger::for_agent(agent)
@@ -586,7 +586,7 @@ fn over_cap(agent: &Agent, current: &ChatLineup) -> Option<String> {
 /// [`follow_up`], shared with the desktop's host; this is the terminal
 /// acting on it).
 ///
-/// A plan-mode turn that left a plan on disk is announced; an auto lineup
+/// A plan-mode turn that left a plan on disk is announced; an auto combo
 /// (or an unattended run, which has nobody to ask) approves it and runs it.
 /// An implementing turn that changed the tree is followed by one review. A
 /// turn that was cut short is followed by nothing.
@@ -667,7 +667,7 @@ pub(crate) async fn after_turn(
     }
 }
 
-/// The per-stage cost table printed when an unattended lineup run ends, so a
+/// The per-stage cost table printed when an unattended combo run ends, so a
 /// script (or an eval) can see what each stage cost. Goes to stderr: stdout
 /// is the reply.
 pub(crate) fn print_run_summary(agent: &Agent, ui: &Ui) {
@@ -697,14 +697,14 @@ pub(crate) fn print_run_summary(agent: &Agent, ui: &Ui) {
     }
 }
 
-// --- /lineup -----------------------------------------------------------------
+// --- /combo -----------------------------------------------------------------
 
 /// One row per stage: what it runs on and what that costs.
-fn print_seats(current: &ChatLineup, ui: &Ui) {
+fn print_seats(current: &ChatCombo, ui: &Ui) {
     println!(
         "  {} {}",
-        ui.brown(&format!("🐂 {}", current.lineup.name)),
-        ui.dim(if current.lineup.auto {
+        ui.brown(&format!("🐂 {}", current.combo.name)),
+        ui.dim(if current.combo.auto {
             "· auto: runs every stage without asking"
         } else {
             "· stops for you to approve the plan and pick findings"
@@ -713,7 +713,7 @@ fn print_seats(current: &ChatLineup, ui: &Ui) {
     for stage in Stage::ALL {
         let seat = current.seat(stage);
         let own = current
-            .lineup
+            .combo
             .spec(stage)
             .is_some_and(|spec| spec.model.is_some());
         let rate = crate::pricing::session_rate(&seat.model)
@@ -740,7 +740,7 @@ fn print_seats(current: &ChatLineup, ui: &Ui) {
             ui.dim(&notes.join(" · ")),
         );
     }
-    if let Some(cap) = current.lineup.max_usd {
+    if let Some(cap) = current.combo.max_usd {
         println!("    {}", ui.dim(&format!("auto runs stop at ${cap:.2}")));
     }
 }
@@ -753,13 +753,13 @@ fn print_list(agent: &Agent, ui: &Ui) {
     if entries.is_empty() {
         println!(
             "  {}",
-            ui.dim("no lineups yet — /lineup new NAME plan=MODEL implement=MODEL review=MODEL")
+            ui.dim("no combos yet — /combo new NAME plan=MODEL implement=MODEL review=MODEL")
         );
         return;
     }
-    let current = chat(agent).map(|c| c.lineup.name);
+    let current = chat(agent).map(|c| c.combo.name);
     for entry in entries {
-        let mark = if current.as_deref() == Some(entry.lineup.name.as_str()) {
+        let mark = if current.as_deref() == Some(entry.combo.name.as_str()) {
             " ← this chat"
         } else {
             ""
@@ -770,28 +770,28 @@ fn print_list(agent: &Agent, ui: &Ui) {
         };
         println!(
             "  {} {}{}",
-            ui.cream(&format!("{:<16}", entry.lineup.name)),
-            ui.dim(&entry.lineup.summary()),
+            ui.cream(&format!("{:<16}", entry.combo.name)),
+            ui.dim(&entry.combo.summary()),
             ui.dim(&format!("{scope}{mark}")),
         );
     }
 }
 
-/// Build a lineup by picking a model for each stage. `None` when cancelled.
-fn build_interactively(agent: &Agent, name: Option<&str>, ui: &Ui) -> Result<Option<Lineup>> {
+/// Build a combo by picking a model for each stage. `None` when cancelled.
+fn build_interactively(agent: &Agent, name: Option<&str>, ui: &Ui) -> Result<Option<Combo>> {
     let name = match name {
         Some(name) => name.to_string(),
         None => {
             let entered = picker::card_input(
                 ui,
                 &picker::CardInputSpec {
-                    header: "Lineup",
-                    title: "Name this lineup",
+                    header: "Model combo",
+                    title: "Name this combo",
                     help: &["A short name you'll pick it by, like `frugal` or `careful`.".into()],
                     prompt: "name ❯",
                     initial: "",
                     mask: false,
-                    collapse_label: "🐂 lineup:",
+                    collapse_label: "🐂 combo:",
                 },
             )?
             .entered();
@@ -801,11 +801,11 @@ fn build_interactively(agent: &Agent, name: Option<&str>, ui: &Ui) -> Result<Opt
             }
         }
     };
-    let mut lineup = Lineup::blank(name);
-    lineup.check()?;
+    let mut combo = Combo::blank(name);
+    combo.check()?;
     let rows = crate::commands::model::model_rows();
     for stage in Stage::ALL {
-        let inherited = lineup.seat(stage, agent.model()).model;
+        let inherited = combo.seat(stage, agent.model()).model;
         let keep = match stage.inherits() {
             Some(parent) => format!("same as {} ({inherited})", parent.name()),
             None => format!("the chat's model ({inherited})"),
@@ -830,16 +830,16 @@ fn build_interactively(agent: &Agent, name: Option<&str>, ui: &Ui) -> Result<Opt
         };
         let picked = picked.into_iter().next().unwrap_or_default();
         if !picked.trim().is_empty() && picked != keep {
-            lineup.set_model(stage, Some(picked));
+            combo.set_model(stage, Some(picked));
         }
     }
-    Ok(Some(lineup))
+    Ok(Some(combo))
 }
 
-const USAGE: &str = "usage: /lineup [NAME | off | list | show | new [NAME] [plan=MODEL …] \
+const USAGE: &str = "usage: /combo [NAME | off | list | show | new [NAME] [plan=MODEL …] \
     | stage STAGE | auto on|off | cap DOLLARS|off | rm NAME]";
 
-/// `/lineup`: pick, build, inspect or leave a lineup.
+/// `/combo`: pick, build, inspect or leave a combo.
 pub(crate) async fn handle_repl(rest: Option<String>, agent: &mut Agent, ui: &Ui) -> Result<()> {
     crate::pricing::seed_from_disk();
     let rest = rest.unwrap_or_default();
@@ -859,12 +859,12 @@ pub(crate) async fn handle_repl(rest: Option<String>, agent: &mut Agent, ui: &Ui
                 Some(current) => print_seats(&current, ui),
                 None => println!(
                     "  {}",
-                    ui.dim("this chat isn't on a lineup — /lineup to pick one")
+                    ui.dim("this chat isn't on a combo — /combo to pick one")
                 ),
             }
             Ok(())
         }
-        ("new", spec) => new_lineup(agent, spec, ui).await,
+        ("new", spec) => new_combo(agent, spec, ui).await,
         ("stage", name) => {
             let stage = Stage::parse(name).ok_or_else(|| {
                 anyhow!("`{name}` isn't a stage; stages are plan, implement, review, verify, fix")
@@ -877,7 +877,7 @@ pub(crate) async fn handle_repl(rest: Option<String>, agent: &mut Agent, ui: &Ui
                 "off" | "no" | "false" => false,
                 _ => bail!("{USAGE}"),
             };
-            edit_current(agent, ui, |lineup| lineup.auto = on)
+            edit_current(agent, ui, |combo| combo.auto = on)
         }
         ("cap", amount) => {
             let cap = match amount.trim_start_matches('$') {
@@ -888,7 +888,7 @@ pub(crate) async fn handle_repl(rest: Option<String>, agent: &mut Agent, ui: &Ui
                         .map_err(|_| anyhow!("`{amount}` isn't a dollar amount"))?,
                 ),
             };
-            edit_current(agent, ui, |lineup| lineup.max_usd = cap)
+            edit_current(agent, ui, |combo| combo.max_usd = cap)
         }
         ("rm" | "remove" | "delete", name) if !name.is_empty() => {
             let files = files(agent);
@@ -898,18 +898,18 @@ pub(crate) async fn handle_repl(rest: Option<String>, agent: &mut Agent, ui: &Ui
             } else {
                 println!(
                     "  {}",
-                    ui.dim(&format!("there is no lineup called `{name}`"))
+                    ui.dim(&format!("there is no combo called `{name}`"))
                 );
             }
             Ok(())
         }
         (_, _) if rest.contains('=') => {
-            let (lineup, saved) = resolve(agent, rest.trim())?;
-            use_lineup(agent, lineup, saved, ui).await
+            let (combo, saved) = resolve(agent, rest.trim())?;
+            use_combo(agent, combo, saved, ui).await
         }
         _ => {
-            let (lineup, saved) = resolve(agent, rest.trim())?;
-            use_lineup(agent, lineup, saved, ui).await
+            let (combo, saved) = resolve(agent, rest.trim())?;
+            use_combo(agent, combo, saved, ui).await
         }
     }
 }
@@ -919,7 +919,7 @@ pub(crate) async fn handle_repl(rest: Option<String>, agent: &mut Agent, ui: &Ui
 /// verify are not places a chat can sit: they run when a review is asked for.
 async fn move_to(agent: &mut Agent, stage: Stage, ui: &Ui) -> Result<()> {
     if chat(agent).is_none() {
-        bail!("this chat isn't on a lineup");
+        bail!("this chat isn't on a combo");
     }
     match stage {
         Stage::Review | Stage::Verify => bail!(
@@ -937,26 +937,26 @@ async fn move_to(agent: &mut Agent, stage: Stage, ui: &Ui) -> Result<()> {
         agent.leave_plan_mode()?;
         record_plan_mode(agent)?;
     }
-    let mut current = chat(agent).ok_or_else(|| anyhow!("this chat isn't on a lineup"))?;
+    let mut current = chat(agent).ok_or_else(|| anyhow!("this chat isn't on a combo"))?;
     current.fix_next = stage == Stage::Fix;
     enter_stage(agent, &mut current, stage, "stage chosen", ui).await
 }
 
-/// Change the chat's lineup in place, and save it where it came from. An
-/// unsaved lineup came from nowhere: a saved one that shares its name is
+/// Change the chat's combo in place, and save it where it came from. An
+/// unsaved combo came from nowhere: a saved one that shares its name is
 /// somebody else's, and stays as it is.
-fn edit_current(agent: &mut Agent, ui: &Ui, change: impl FnOnce(&mut Lineup)) -> Result<()> {
-    let mut current = chat(agent).ok_or_else(|| anyhow!("this chat isn't on a lineup"))?;
-    change(&mut current.lineup);
-    current.lineup.check()?;
+fn edit_current(agent: &mut Agent, ui: &Ui, change: impl FnOnce(&mut Combo)) -> Result<()> {
+    let mut current = chat(agent).ok_or_else(|| anyhow!("this chat isn't on a combo"))?;
+    change(&mut current.combo);
+    current.combo.check()?;
     if current.saved {
         let files = files(agent);
         if let Some(entry) = files
             .list()
             .into_iter()
-            .find(|e| e.lineup.name.eq_ignore_ascii_case(&current.lineup.name))
+            .find(|e| e.combo.name.eq_ignore_ascii_case(&current.combo.name))
         {
-            files.save(entry.scope, &current.lineup)?;
+            files.save(entry.scope, &current.combo)?;
         }
     }
     save(agent, &current)?;
@@ -964,8 +964,8 @@ fn edit_current(agent: &mut Agent, ui: &Ui, change: impl FnOnce(&mut Lineup)) ->
     Ok(())
 }
 
-/// `/lineup new [NAME] [plan=MODEL …] [--project]`.
-async fn new_lineup(agent: &mut Agent, spec: &str, ui: &Ui) -> Result<()> {
+/// `/combo new [NAME] [plan=MODEL …] [--project]`.
+async fn new_combo(agent: &mut Agent, spec: &str, ui: &Ui) -> Result<()> {
     let scope = if spec.split_whitespace().any(|w| w == "--project") {
         Scope::Project
     } else {
@@ -978,31 +978,31 @@ async fn new_lineup(agent: &mut Agent, spec: &str, ui: &Ui) -> Result<()> {
         _ if !spec.is_empty() && !spec.contains('=') => (Some(spec), ""),
         _ => (None, spec),
     };
-    let lineup = if stages.is_empty() {
+    let combo = if stages.is_empty() {
         match build_interactively(agent, name, ui)? {
-            Some(lineup) => lineup,
+            Some(combo) => combo,
             None => {
-                println!("  {}", ui.dim("no lineup made"));
+                println!("  {}", ui.dim("no combo made"));
                 return Ok(());
             }
         }
     } else {
         let name = name.ok_or_else(|| {
-            anyhow!("give the lineup a name: /lineup new NAME plan=MODEL implement=MODEL")
+            anyhow!("give the combo a name: /combo new NAME plan=MODEL implement=MODEL")
         })?;
         parse_inline(name, stages)?
     };
-    files(agent).save(scope, &lineup)?;
+    files(agent).save(scope, &combo)?;
     println!(
         "  {} {} {}",
         ui.brown("🐂 saved:"),
-        ui.cream(&lineup.name),
-        ui.dim(&lineup.summary())
+        ui.cream(&combo.name),
+        ui.dim(&combo.summary())
     );
-    use_lineup(agent, lineup, true, ui).await
+    use_combo(agent, combo, true, ui).await
 }
 
-/// The bare `/lineup` picker: every saved lineup, "off", and "new".
+/// The bare `/combo` picker: every saved combo, "off", and "new".
 async fn pick(agent: &mut Agent, ui: &Ui) -> Result<()> {
     const OFF: &str = "off";
     const NEW: &str = "new…";
@@ -1013,15 +1013,15 @@ async fn pick(agent: &mut Agent, ui: &Ui) -> Result<()> {
         .map(|entry| {
             let mark = if current
                 .as_ref()
-                .is_some_and(|c| c.lineup.name == entry.lineup.name)
+                .is_some_and(|c| c.combo.name == entry.combo.name)
             {
                 " ← this chat"
             } else {
                 ""
             };
             Choice::new(
-                entry.lineup.name.clone(),
-                format!("{}{mark}", entry.lineup.summary()),
+                entry.combo.name.clone(),
+                format!("{}{mark}", entry.combo.summary()),
             )
         })
         .collect();
@@ -1034,13 +1034,13 @@ async fn pick(agent: &mut Agent, ui: &Ui) -> Result<()> {
     }
     let question = match &current {
         Some(c) => format!(
-            "On `{}`, {} stage — switch lineups?",
-            c.lineup.name,
+            "On `{}`, {} stage — switch combos?",
+            c.combo.name,
             c.stage.name()
         ),
-        None => "Put this chat on a lineup: a model for each stage of the work".to_string(),
+        None => "Put this chat on a model combo: a model for each stage of the work".to_string(),
     };
-    let Some(picked) = picker::select(ui, "Lineup", &question, &options, false)? else {
+    let Some(picked) = picker::select(ui, "Model combo", &question, &options, false)? else {
         // Cancelled, or no interactive terminal: report where the chat is.
         match &current {
             Some(current) => print_seats(current, ui),
@@ -1051,15 +1051,15 @@ async fn pick(agent: &mut Agent, ui: &Ui) -> Result<()> {
     match picked.into_iter().next().unwrap_or_default().as_str() {
         "" => Ok(()),
         OFF => leave(agent, ui).await,
-        NEW => new_lineup(agent, "", ui).await,
+        NEW => new_combo(agent, "", ui).await,
         name => {
-            let (lineup, saved) = resolve(agent, name)?;
-            use_lineup(agent, lineup, saved, ui).await
+            let (combo, saved) = resolve(agent, name)?;
+            use_combo(agent, combo, saved, ui).await
         }
     }
 }
 
-/// The lineup run around one headless prompt: plan (when the check says so),
+/// The combo run around one headless prompt: plan (when the check says so),
 /// approve, implement, review, fix. Returns the prompt to run next, or
 /// `None` when the run is over. `review` runs the review pipeline.
 pub(crate) struct Unattended {
@@ -1125,14 +1125,14 @@ mod tests {
         .unwrap()
     }
 
-    fn on_lineup(agent: &Agent, spec: &str) -> ChatLineup {
-        let chat = ChatLineup::new(parse_inline("t", spec).unwrap(), "chat-model", false);
+    fn on_combo(agent: &Agent, spec: &str) -> ChatCombo {
+        let chat = ChatCombo::new(parse_inline("t", spec).unwrap(), "chat-model", false);
         save(agent, &chat).unwrap();
         chat
     }
 
     #[test]
-    fn a_name_resolves_to_a_saved_lineup_or_a_one_line_spec_or_says_what_exists() {
+    fn a_name_resolves_to_a_saved_combo_or_a_one_line_spec_or_says_what_exists() {
         let ws = tempfile::tempdir().unwrap();
         let agent = agent_in(ws.path());
         files(&agent)
@@ -1145,14 +1145,14 @@ mod tests {
         let (inline, saved) = resolve(&agent, "plan=x,implement=y").unwrap();
         assert_eq!((inline.name.as_str(), saved), (INLINE_NAME, false));
         let error = resolve(&agent, "nope").unwrap_err().to_string();
-        assert!(error.contains("no lineup called `nope`"), "{error}");
+        assert!(error.contains("no combo called `nope`"), "{error}");
     }
 
     #[tokio::test]
     async fn an_unattended_run_with_no_plan_file_leaves_plan_mode_and_carries_on() {
         let ws = tempfile::tempdir().unwrap();
         let mut agent = agent_in(ws.path());
-        on_lineup(&agent, "plan=chat-model");
+        on_combo(&agent, "plan=chat-model");
         let mut reviewed = false;
         // Not in plan mode, nothing changed: nothing follows.
         let next = after_turn(&mut agent, false, &mut reviewed, HEADLESS, &Ui::plain())
@@ -1165,7 +1165,7 @@ mod tests {
     async fn a_changed_tree_is_reviewed_once_and_findings_are_fixed_once() {
         let ws = tempfile::tempdir().unwrap();
         let mut agent = agent_in(ws.path());
-        on_lineup(&agent, "implement=chat-model,auto");
+        on_combo(&agent, "implement=chat-model,auto");
         let ui = Ui::plain();
         let mut reviewed = false;
 
@@ -1254,7 +1254,7 @@ mod tests {
     async fn moving_by_hand_goes_where_it_says_or_says_why_not() {
         let ws = tempfile::tempdir().unwrap();
         let mut agent = gated_agent_in(ws.path());
-        on_lineup(&agent, "implement=chat-model");
+        on_combo(&agent, "implement=chat-model");
         let ui = Ui::plain();
 
         // Plan is plan mode: the tree locks, and the lock is recorded where
@@ -1303,14 +1303,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn resuming_with_a_lineup_keeps_a_planning_chat_locked() {
+    async fn resuming_with_a_combo_keeps_a_planning_chat_locked() {
         let ws = tempfile::tempdir().unwrap();
         let mut agent = gated_agent_in(ws.path());
         agent
             .usage_store()
             .save_session_state(agent.session_id(), PLAN_MODE_STATE, &true)
             .unwrap();
-        // `--resume ID --lineup …`: the lineup is applied to a chat that was
+        // `--resume ID --combo …`: the combo is applied to a chat that was
         // left read-only, and must not unlock it on the way.
         startup(
             &mut agent,
@@ -1361,7 +1361,7 @@ mod tests {
 
         // The planner spent, and wrote no plan.
         let mut agent = gated_agent_in(ws.path());
-        on_lineup(&agent, "plan=chat-model,implement=chat-model,max=5");
+        on_combo(&agent, "plan=chat-model,implement=chat-model,max=5");
         agent.enter_plan_mode().unwrap();
         spend_unpriced(&agent);
         let error = after_turn(&mut agent, false, &mut false, HEADLESS, &ui)
@@ -1400,7 +1400,7 @@ mod tests {
     async fn a_run_that_finished_its_work_is_not_failed_by_the_cap() {
         let ws = tempfile::tempdir().unwrap();
         let mut agent = agent_in(ws.path());
-        on_lineup(&agent, "implement=chat-model,max=5");
+        on_combo(&agent, "implement=chat-model,max=5");
         spend_unpriced(&agent);
         // Nothing is left to spend on, so there is nothing to stop.
         let next = after_turn(&mut agent, false, &mut false, HEADLESS, &Ui::plain())
@@ -1413,7 +1413,7 @@ mod tests {
     async fn a_cap_stops_a_run_whose_spend_cant_be_priced() {
         let ws = tempfile::tempdir().unwrap();
         let mut agent = agent_in(ws.path());
-        on_lineup(&agent, "implement=chat-model,auto,max=5");
+        on_combo(&agent, "implement=chat-model,auto,max=5");
         spend_unpriced(&agent);
         let mut reviewed = false;
         let next = after_turn(&mut agent, true, &mut reviewed, Run::Attended, &Ui::plain())
@@ -1425,10 +1425,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_gated_lineup_never_reviews_or_approves_by_itself() {
+    async fn a_gated_combo_never_reviews_or_approves_by_itself() {
         let ws = tempfile::tempdir().unwrap();
         let mut agent = agent_in(ws.path());
-        on_lineup(&agent, "implement=chat-model");
+        on_combo(&agent, "implement=chat-model");
         let mut reviewed = false;
         let next = after_turn(&mut agent, true, &mut reviewed, Run::Attended, &Ui::plain())
             .await
@@ -1465,7 +1465,7 @@ mod tests {
             .await;
         let mut agent = gated_agent_at(&server.url(), ws.path());
         // A review just found problems: one turn on the fix stage, no more.
-        let mut current = on_lineup(&agent, "implement=chat-model");
+        let mut current = on_combo(&agent, "implement=chat-model");
         current.stage = Stage::Fix;
         current.fix_next = true;
         save(&agent, &current).unwrap();
@@ -1493,7 +1493,7 @@ mod tests {
         assert_eq!(stages, ["fix", "implement"]);
     }
 
-    /// Run a task whose check always fails, on a lineup over its cap.
+    /// Run a task whose check always fails, on a combo over its cap.
     async fn run_failing_check(flags: &[&str], expected_turns: usize) {
         use clap::Parser;
         let ws = tempfile::tempdir().unwrap();
@@ -1508,7 +1508,7 @@ mod tests {
             .unwrap()
             .set_session_mode(harness_permissions::PermissionMode::Bypass);
         // Nothing prices this model, so the spend can't be shown to be under.
-        on_lineup(&agent, "implement=chat-model,max=5");
+        on_combo(&agent, "implement=chat-model,max=5");
         let base = ["oxen-harness", "-p", "x", "--coding", "--verify", "exit 3"];
         let args = crate::Args::parse_from(base.iter().chain(flags));
         let code = crate::commands::print::run(
@@ -1531,36 +1531,36 @@ mod tests {
     }
 
     #[test]
-    fn editing_an_unsaved_lineup_leaves_a_saved_one_of_the_same_name_alone() {
+    fn editing_an_unsaved_combo_leaves_a_saved_one_of_the_same_name_alone() {
         let ws = tempfile::tempdir().unwrap();
         let mut agent = agent_in(ws.path());
         let ui = Ui::plain();
         let theirs = parse_inline(INLINE_NAME, "plan=a,implement=b").unwrap();
         files(&agent).save(Scope::Project, &theirs).unwrap();
 
-        // `--lineup implement=…` runs under the same name, from its own copy.
+        // `--combo implement=…` runs under the same name, from its own copy.
         let mine = parse_inline(INLINE_NAME, "implement=chat-model").unwrap();
-        let mut chat_state = ChatLineup::new(mine, "chat-model", false);
+        let mut chat_state = ChatCombo::new(mine, "chat-model", false);
         save(&agent, &chat_state).unwrap();
-        edit_current(&mut agent, &ui, |lineup| lineup.max_usd = Some(5.0)).unwrap();
+        edit_current(&mut agent, &ui, |combo| combo.max_usd = Some(5.0)).unwrap();
         assert_eq!(files(&agent).find(INLINE_NAME), Some(theirs.clone()));
-        assert_eq!(chat(&agent).unwrap().lineup.max_usd, Some(5.0));
+        assert_eq!(chat(&agent).unwrap().combo.max_usd, Some(5.0));
 
         // Picked from the saved ones, the edit does reach the file.
-        chat_state.lineup = theirs;
+        chat_state.combo = theirs;
         chat_state.saved = true;
         save(&agent, &chat_state).unwrap();
-        edit_current(&mut agent, &ui, |lineup| lineup.auto = true).unwrap();
+        edit_current(&mut agent, &ui, |combo| combo.auto = true).unwrap();
         assert!(files(&agent).find(INLINE_NAME).unwrap().auto);
     }
 
     #[tokio::test]
-    async fn picking_one_model_leaves_the_lineup_and_untags_the_spend() {
+    async fn picking_one_model_leaves_the_combo_and_untags_the_spend() {
         let ws = tempfile::tempdir().unwrap();
         let mut agent = agent_in(ws.path());
-        on_lineup(&agent, "implement=chat-model");
+        on_combo(&agent, "implement=chat-model");
         restore(&mut agent);
-        assert_eq!(agent.usage_tags().lineup, "t");
+        assert_eq!(agent.usage_tags().combo, "t");
         forget(&mut agent).unwrap();
         assert!(chat(&agent).is_none());
         assert_eq!(agent.usage_tags(), &harness_agent::UsageTags::default());
