@@ -3,7 +3,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 vi.mock("../../lib/ipc", () => import("../../test/ipcMock"));
 
-import { addCloudModel, sampleOxenHits, searchOxenModels, setLocalModel, setModel, useLocalModel } from "../../test/ipcMock";
+import { listCloudModels, refreshCloudModels, searchOxenModels, setLocalModel, setModel, useLocalModel } from "../../test/ipcMock";
 import { ModelPicker } from "./ModelPicker";
 import { useStore } from "../../lib/store";
 import { resetAll } from "../../test/utils";
@@ -23,7 +23,7 @@ describe("ModelPicker", () => {
       compression_mode: "off",
       permission_mode: "relaxed",
       },
-      cloudModels: [{ id: "claude-opus-4-8", name: "Claude Opus 4.8", selected: true }],
+      cloudModels: [{ id: "claude-opus-4-8", name: "Claude Opus 4.8", selected: true, hosted: true, custom: false }],
     });
     render(<ModelPicker disabled={false} />);
     expect(screen.getByText("Claude Opus 4.8")).toBeInTheDocument();
@@ -76,13 +76,13 @@ describe("ModelPicker", () => {
         compression_mode: "off",
         permission_mode: "relaxed",
       },
-      cloudModels: [{ id: "claude-opus-4-8", name: "Claude Opus 4.8", selected: true }],
+      cloudModels: [{ id: "claude-opus-4-8", name: "Claude Opus 4.8", selected: true, hosted: true, custom: false }],
       localSwitch: null,
     });
     render(<ModelPicker disabled={false} />);
     fireEvent.click(screen.getByText("Claude Opus 4.8"));
     expect(screen.getByText("Set up a local model…")).toBeInTheDocument();
-    expect(screen.getByText("Configure a cloud model…")).toBeInTheDocument();
+    expect(screen.getByText("Manage cloud models…")).toBeInTheDocument();
   });
 
   describe("picking a local model", () => {
@@ -99,7 +99,7 @@ describe("ModelPicker", () => {
           permission_mode: "relaxed",
         },
         threads: { s1: [] },
-        cloudModels: [{ id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6", selected: true }],
+        cloudModels: [{ id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6", selected: true, hosted: true, custom: false }],
         localSwitch: null,
       });
       render(<ModelPicker disabled={false} />);
@@ -137,7 +137,7 @@ describe("ModelPicker", () => {
         compression_mode: "off",
         permission_mode: "relaxed",
       },
-      cloudModels: [{ id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6", selected: true }],
+      cloudModels: [{ id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6", selected: true, hosted: true, custom: false }],
       localSwitch: null,
     });
     render(<ModelPicker disabled={false} />);
@@ -168,8 +168,8 @@ describe("ModelPicker", () => {
         permission_mode: "relaxed",
       },
       cloudModels: [
-        { id: "muse-spark-1-1", name: "Muse Spark 1.1", selected: true },
-        { id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6", selected: false },
+        { id: "muse-spark-1-1", name: "Muse Spark 1.1", selected: true, hosted: true, custom: false },
+        { id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6", selected: false, hosted: true, custom: false },
       ],
       localSwitch: null,
     });
@@ -193,18 +193,18 @@ describe("ModelPicker", () => {
         compression_mode: "off",
         permission_mode: "relaxed",
       },
-      cloudModels: [{ id: "claude-opus-4-8", name: "Claude Opus 4.8", selected: true }],
+      cloudModels: [{ id: "claude-opus-4-8", name: "Claude Opus 4.8", selected: true, hosted: true, custom: false }],
       localSwitch: null,
     });
     render(<ModelPicker disabled={false} />);
     fireEvent.click(screen.getByText("Claude Opus 4.8"));
-    fireEvent.click(screen.getByText("Configure a cloud model…"));
+    fireEvent.click(screen.getByText("Manage cloud models…"));
     const s = useStore.getState();
     expect(s.settingsOpen).toBe(true);
     expect(s.settingsPage).toBe("cloud-models");
   });
 
-  it("lists the active model first, then the rest alphabetically", () => {
+  it("lists the active model first, then the rest in the catalog's order", () => {
     useStore.setState({
       session: {
         model: "zed",
@@ -217,10 +217,10 @@ describe("ModelPicker", () => {
         permission_mode: "relaxed",
       },
       cloudModels: [
-        { id: "mid", name: "mango 10", selected: false },
-        { id: "zed", name: "Zed", selected: true },
-        { id: "mid2", name: "Mango 2", selected: false },
-        { id: "apple", name: "apple", selected: false },
+        { id: "mid", name: "mango 10", selected: false, hosted: true, custom: false },
+        { id: "zed", name: "Zed", selected: true, hosted: true, custom: false },
+        { id: "mid2", name: "Mango 2", selected: false, hosted: true, custom: false },
+        { id: "apple", name: "apple", selected: false, hosted: true, custom: false },
       ],
       localSwitch: null,
     });
@@ -229,9 +229,9 @@ describe("ModelPicker", () => {
     const names = screen.getAllByRole("option").map((o) => o.textContent);
     expect(names.slice(0, 4).map((n) => n?.replace(/\$.*/, "").trim())).toEqual([
       "Zed",
-      "apple",
-      "Mango 2",
       "mango 10",
+      "Mango 2",
+      "apple",
     ]);
   });
 
@@ -248,7 +248,7 @@ describe("ModelPicker", () => {
           compression_mode: "off",
           permission_mode: "relaxed",
         },
-        cloudModels: [{ id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6", selected: true }],
+        cloudModels: [{ id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6", selected: true, hosted: true, custom: false }],
         localSwitch: null,
       });
       render(<ModelPicker disabled={false} />);
@@ -264,59 +264,53 @@ describe("ModelPicker", () => {
       expect(screen.getByText(/No models match/)).toBeInTheDocument();
     });
 
-    it("offers an unsaved catalog model and adds + selects it on click", async () => {
+    it("finds a model by who makes it", async () => {
       const input = setup();
       await screen.findByLabelText("$3 in, $15 out per million tokens");
-      fireEvent.change(input, { target: { value: "muse" } });
-      fireEvent.click(await screen.findByTitle("Add muse-spark-1-1 to your models"));
-      await waitFor(() => expect(addCloudModel).toHaveBeenCalledWith("muse-spark-1-1", "Muse Spark 1.1"));
-      // The switch names the chat the picker sits in.
-      await waitFor(() => expect(setModel).toHaveBeenCalledWith("muse-spark-1-1", "s1"));
+      fireEvent.change(input, { target: { value: "anthropic" } });
+      expect(screen.getByTitle("claude-sonnet-4-6")).toBeInTheDocument();
+    });
+  });
+
+  describe("keeping the list current", () => {
+    const spark = { id: "muse-spark-1-1", name: "Muse Spark 1.1", selected: false, hosted: true, custom: false };
+    const sonnet = { id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6", selected: true, hosted: true, custom: false };
+    const open = async () => {
+      await useStore.getState().loadSession();
+      useStore.setState((s) => ({
+        session: s.session && { ...s.session, model: "claude-sonnet-4-6" },
+        cloudModels: [sonnet],
+      }));
+      render(<ModelPicker disabled={false} />);
+      fireEvent.click(screen.getByText("Claude Sonnet 4.6"));
+    };
+
+    it("shows a model the endpoint just started hosting, ready to pick", async () => {
+      // The backend's list gains the model once the catalog fetch lands.
+      listCloudModels.mockResolvedValueOnce([sonnet]).mockResolvedValue([spark, sonnet]);
+      await open();
+      const session = useStore.getState().session?.session_id;
+      fireEvent.click(await screen.findByTitle("muse-spark-1-1"));
+      await waitFor(() => expect(setModel).toHaveBeenCalledWith("muse-spark-1-1", session));
     });
 
-    it("offers the endpoint's newest unsaved models without a search", async () => {
-      setup();
-      // Muse Spark is in the hub's catalog but not in the saved list: it is
-      // one click away the moment the menu opens.
-      expect(await screen.findByTitle("Add muse-spark-1-1 to your models")).toBeInTheDocument();
-      expect(screen.getByText("Newest agent models on Oxen")).toBeInTheDocument();
-      // Still chat models only, and never one that's already saved.
-      expect(screen.queryByText("Pix Gen")).toBeNull();
-      expect(screen.queryByTitle("Add claude-sonnet-4-6 to your models")).toBeNull();
+    it("keeps the last list and says so when the endpoint can't be reached", async () => {
+      listCloudModels.mockResolvedValue([sonnet]);
+      searchOxenModels.mockRejectedValue("offline");
+      await open();
+      expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't check for new models: offline");
+      expect(screen.getByTitle("claude-sonnet-4-6")).toBeInTheDocument();
     });
 
-    it("offers only tool-capable models once the catalog flags them", async () => {
-      searchOxenModels.mockResolvedValue([
-        { ...sampleOxenHits[1], tools: true, can_run_inference: true },
-        {
-          ...sampleOxenHits[1],
-          id: "chatty-1",
-          name: "Chatty 1",
-          released_at: "2026-11-30",
-          tools: false,
-          can_run_inference: true,
-        },
-      ]);
-      setup();
-      expect(await screen.findByTitle("Add muse-spark-1-1 to your models")).toBeInTheDocument();
-      expect(screen.queryByText("Chatty 1")).toBeNull();
-    });
-
-    it("never offers non-chat models", async () => {
-      const input = setup();
-      await screen.findByLabelText("$3 in, $15 out per million tokens");
-      fireEvent.change(input, { target: { value: "pix" } });
-      expect(screen.queryByText("Pix Gen")).toBeNull();
-    });
-
-    it("reports a failed add and keeps the menu open", async () => {
-      addCloudModel.mockRejectedValueOnce("disk full");
-      const input = setup();
-      await screen.findByLabelText("$3 in, $15 out per million tokens");
-      fireEvent.change(input, { target: { value: "muse" } });
-      fireEvent.click(await screen.findByTitle("Add muse-spark-1-1 to your models"));
-      expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't add muse-spark-1-1: disk full");
-      expect(setModel).not.toHaveBeenCalled();
+    it("shows the cached list at startup before the fetch lands, and keeps it if that fails", async () => {
+      listCloudModels.mockResolvedValue([sonnet]);
+      let fail = (_: string) => {};
+      refreshCloudModels.mockReturnValue(new Promise((_, reject) => (fail = reject)));
+      const refreshed = useStore.getState().refreshCloudModels();
+      await waitFor(() => expect(useStore.getState().cloudModels).toEqual([sonnet]));
+      fail("offline");
+      await refreshed;
+      expect(useStore.getState().cloudModels).toEqual([sonnet]);
     });
   });
 });

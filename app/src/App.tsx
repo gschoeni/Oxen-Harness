@@ -22,7 +22,7 @@ export default function App() {
   const refreshHistory = useStore((s) => s.refreshHistory);
   const pruneTabs = useStore((s) => s.pruneTabs);
   const refreshTotalTokens = useStore((s) => s.refreshTotalTokens);
-  const loadCloudModels = useStore((s) => s.loadCloudModels);
+  const refreshCloudModels = useStore((s) => s.refreshCloudModels);
   const settingsOpen = useStore((s) => s.settingsOpen);
   const homeOpen = useStore((s) => s.homeOpen);
   const historyOpen = useStore((s) => s.historyOpen);
@@ -75,8 +75,8 @@ export default function App() {
       if (loaded) pruneTabs();
     });
     refreshTotalTokens();
-    loadCloudModels();
-  }, [applyTheme, loadSession, refreshHistory, pruneTabs, refreshTotalTokens, loadCloudModels]);
+    refreshCloudModels();
+  }, [applyTheme, loadSession, refreshHistory, pruneTabs, refreshTotalTokens, refreshCloudModels]);
 
   // Agent event subscriptions (tokens, tools, usage, canvas, questions) are set
   // up once in `startAgentEventBridge` (see main.tsx) — outside React's lifecycle

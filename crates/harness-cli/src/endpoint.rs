@@ -160,22 +160,31 @@ fn first_run_capacity() -> usize {
     rows.saturating_sub(12).clamp(4, 10)
 }
 
-/// The endpoint's chat models as picker rows, recommended one first, capped at
-/// `cap` rows.
+/// The endpoint's agent models (`agents`, newest release first) as picker rows
+/// described from its catalog, capped at `cap` rows.
 ///
-/// Image and audio endpoints are dropped (a coding harness can't ride them),
-/// and [`harness_core::DEFAULT_MODEL`] leads the list so the cursor opens on
-/// the model this run would otherwise have used anyway.
-fn first_run_rows(hits: Vec<harness_local::source::OxenModelHit>, cap: usize) -> Vec<Choice> {
-    let mut chat: Vec<harness_local::source::OxenModelHit> = hits
+/// [`harness_core::DEFAULT_MODEL`] leads the list when the endpoint serves it,
+/// so the cursor opens on the model this run would otherwise have used anyway.
+fn first_run_rows(
+    hits: Vec<harness_local::source::OxenModelHit>,
+    agents: &[harness_local::agent_models::AgentModel],
+    cap: usize,
+) -> Vec<Choice> {
+    let mut chat: Vec<(usize, harness_local::source::OxenModelHit)> = hits
         .into_iter()
-        .filter(|h| h.endpoint.is_empty() || h.endpoint.contains("chat/completions"))
-        .filter(|h| h.outputs.is_empty() || h.outputs.iter().any(|o| o == "text"))
+        .filter_map(|h| {
+            let rank = if h.id == harness_core::DEFAULT_MODEL {
+                0
+            } else {
+                1 + agents.iter().position(|a| a.id == h.id)?
+            };
+            Some((rank, h))
+        })
         .collect();
-    chat.sort_by_key(|h| h.id != harness_core::DEFAULT_MODEL);
+    chat.sort_by_key(|(rank, _)| *rank);
     chat.truncate(cap);
     chat.into_iter()
-        .map(|h| {
+        .map(|(_, h)| {
             let recommended = if h.id == harness_core::DEFAULT_MODEL {
                 " ← recommended"
             } else {
@@ -221,7 +230,9 @@ async fn first_run_pick(endpoint: Endpoint, args: &Args, interactive: bool, ui: 
     )
     .await
     .unwrap_or_default();
-    let options = first_run_rows(hits, first_run_capacity());
+    // The search above is what brought this list up to date.
+    let agents = harness_local::agent_models::load(&base_url);
+    let options = first_run_rows(hits, &agents, first_run_capacity());
     let picked = picker::select(
         ui,
         "Model",
@@ -238,16 +249,22 @@ async fn first_run_pick(endpoint: Endpoint, args: &Args, interactive: bool, ui: 
     let Some(model) = picked else {
         return endpoint;
     };
-    // Persist it as the catalog entry *and* the selection, so the next launch
-    // (here and in the desktop dropdown) never asks again.
-    let name = options
+    // Persist the selection so the next launch (here and in the desktop
+    // dropdown) never asks again. A model the endpoint doesn't list as an
+    // agent is saved too, so it stays pickable after a switch away from it.
+    let listed = harness_runtime::models::catalog()
         .iter()
-        .find(|o| o.label == model)
-        .map(|o| o.description.split(" · ").next().unwrap_or_default())
-        .unwrap_or_default()
-        .trim()
-        .to_string();
-    let _ = harness_runtime::models::add(&model, &name);
+        .any(|m| m.id == model && m.hosted);
+    if !listed {
+        let name = options
+            .iter()
+            .find(|o| o.label == model)
+            .map(|o| o.description.split(" · ").next().unwrap_or_default())
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        let _ = harness_runtime::models::add(&model, &name);
+    }
     let _ = harness_runtime::models::set_selected(&model);
     println!("  {} {}", ui.brown("🐂 yoked to"), ui.accent(&model),);
     println!("  {}", ui.dim("change it any time with /model"));
@@ -800,23 +817,42 @@ mod tests {
         ])));
     }
 
+    fn agents(ids: &[&str]) -> Vec<harness_local::agent_models::AgentModel> {
+        ids.iter()
+            .map(|id| harness_local::agent_models::AgentModel {
+                id: id.to_string(),
+                name: id.to_string(),
+                released_at: None,
+            })
+            .collect()
+    }
+
     #[test]
-    fn first_run_rows_lead_with_the_recommended_chat_model() {
+    fn first_run_rows_are_the_agent_models_led_by_the_recommended_one() {
+        let chat = |id| hit(id, "/chat/completions", &["text"]);
         let rows = first_run_rows(
             vec![
-                hit("some-other-model", "/chat/completions", &["text"]),
+                chat("an-older-agent"),
+                chat("cannot-use-tools"),
                 hit("an-image-model", "/images/generate", &["image"]),
-                hit(harness_core::DEFAULT_MODEL, "/chat/completions", &["text"]),
+                chat("the-newest-agent"),
+                chat(harness_core::DEFAULT_MODEL),
             ],
+            &agents(&["the-newest-agent", "an-older-agent"]),
             8,
         );
-        // Image endpoints are dropped — a coding harness can't ride them.
-        assert_eq!(rows.len(), 2);
-        // The cursor opens on the recommended model, which leads and says so.
-        assert_eq!(rows[0].label, harness_core::DEFAULT_MODEL);
+        let ids: Vec<&str> = rows.iter().map(|r| r.label.as_str()).collect();
+        // The cursor opens on the model this run would use anyway.
+        assert_eq!(
+            ids,
+            [
+                harness_core::DEFAULT_MODEL,
+                "the-newest-agent",
+                "an-older-agent"
+            ]
+        );
         assert!(rows[0].description.ends_with(" ← recommended"));
         assert!(rows[0].description.contains("$3/M in"));
-        assert_eq!(rows[1].label, "some-other-model");
         assert!(!rows[1].description.contains("recommended"));
     }
 
@@ -825,25 +861,19 @@ mod tests {
         // Dozens of models would draw a card taller than the terminal, and the
         // picker's redraw counts lines — so the list is capped, recommendation
         // first. `/model` is where the full catalog lives.
-        let mut hits: Vec<OxenModelHit> = (0..40)
-            .map(|i| hit(&format!("model-{i}"), "/chat/completions", &["text"]))
+        let ids: Vec<String> = (0..40).map(|i| format!("model-{i}")).collect();
+        let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+        let mut hits: Vec<OxenModelHit> = ids
+            .iter()
+            .map(|id| hit(id, "/chat/completions", &["text"]))
             .collect();
         hits.push(hit(
             harness_core::DEFAULT_MODEL,
             "/chat/completions",
             &["text"],
         ));
-        let rows = first_run_rows(hits, 6);
+        let rows = first_run_rows(hits, &agents(&ids), 6);
         assert_eq!(rows.len(), 6);
         assert_eq!(rows[0].label, harness_core::DEFAULT_MODEL);
-    }
-
-    #[test]
-    fn a_catalog_that_omits_endpoints_and_modalities_still_lists() {
-        // Self-hosted endpoints may report neither field; assuming "chat" is
-        // the useful default — an empty picker would just be a dead end.
-        let rows = first_run_rows(vec![hit("mystery-model", "", &[])], 8);
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].label, "mystery-model");
     }
 }

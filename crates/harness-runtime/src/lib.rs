@@ -10,7 +10,7 @@
 //!   path both front ends use to build a client.
 //! - [`config_repo`] — opt-in Oxen versioning of `~/.oxen-harness`, snapshotted
 //!   after config changes.
-//! - [`models`] — the cloud-model catalog (built-ins + user additions).
+//! - [`models`] — the cloud-model catalog (what the endpoint hosts + user additions).
 //! - [`tools`] — per-tool preferences (enable/disable, description overrides)
 //!   and user-defined custom HTTP tools.
 //! - [`skills`] — skill discovery (global + per-project `SKILL.md` dirs),
@@ -86,6 +86,8 @@ pub enum RuntimeError {
     OxenUnavailable,
     #[error("could not build client: {0}")]
     Client(String),
+    #[error("could not refresh the model list: {0}")]
+    Catalog(#[from] harness_local::LocalError),
     #[error("{0}")]
     Invalid(String),
     #[error(transparent)]

@@ -157,8 +157,8 @@ export const sampleInstalled: InstalledView = {
 };
 
 export const sampleCloudModels: CloudModel[] = [
-  { id: "claude-opus-4-8", name: "Claude Opus 4.8", selected: true },
-  { id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6", selected: false },
+  { id: "claude-opus-4-8", name: "Claude Opus 4.8", selected: true, hosted: false, custom: true },
+  { id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6", selected: false, hosted: true, custom: false },
 ];
 
 export const sampleOxenHits: OxenModelHit[] = [
@@ -631,6 +631,7 @@ export const onLocalStatus = listener("localStatus");
 
 // ---- cloud models ----------------------------------------------------------
 export const listCloudModels = vi.fn(async () => sampleCloudModels);
+export const refreshCloudModels = vi.fn(async () => sampleCloudModels);
 export const addCloudModel = vi.fn(async () => sampleCloudModels);
 export const removeCloudModel = vi.fn(async () => sampleCloudModels);
 export const searchOxenModels = vi.fn(async () => sampleOxenHits);
@@ -866,6 +867,7 @@ export function resetIpc() {
   removeModel.mockReset().mockResolvedValue(undefined);
   useLocalModel.mockReset().mockResolvedValue({ ...sampleSession, session_id: "local-session" });
   listCloudModels.mockReset().mockResolvedValue(sampleCloudModels);
+  refreshCloudModels.mockReset().mockResolvedValue(sampleCloudModels);
   addCloudModel.mockReset().mockResolvedValue(sampleCloudModels);
   removeCloudModel.mockReset().mockResolvedValue(sampleCloudModels);
   searchOxenModels.mockReset().mockResolvedValue(sampleOxenHits);

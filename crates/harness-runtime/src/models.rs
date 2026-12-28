@@ -1,16 +1,20 @@
 //! The cloud model catalog, shared by the CLI and desktop app.
 //!
-//! The catalog is entirely user-curated: models are added from the configured
-//! endpoint's hosted catalog (or manually by id) and live, along with the
-//! currently selected default, in `~/.oxen-harness/models.json` (versioned,
-//! safe to share — no secrets). Nothing ships pre-seeded; an empty catalog
-//! falls back to [`harness_core::DEFAULT_MODEL`] so a fresh install can still
-//! chat before configuring one.
+//! The catalog is what the configured endpoint hosts: every chat model it
+//! flags as able to use tools, refreshed by each catalog fetch (see
+//! [`harness_local::agent_models`]). Nobody has to add a model to use it, and
+//! one the endpoint retires drops out.
+//!
+//! `~/.oxen-harness/models.json` (versioned, safe to share — no secrets)
+//! holds only the user's own choices: the default model, and models added by
+//! id because the endpoint doesn't list them as agents. A fresh install
+//! starts on [`harness_core::DEFAULT_MODEL`].
 
 use harness_config::paths;
+use harness_local::agent_models::AgentModel;
 use serde::{Deserialize, Serialize};
 
-use crate::RuntimeError;
+use crate::{connection, RuntimeError};
 
 /// Schema version for `models.json`.
 pub const SCHEMA_VERSION: u32 = 1;
@@ -23,17 +27,24 @@ pub struct ModelEntry {
     pub name: String,
 }
 
-/// A catalog entry as rendered in the UI: a model plus whether it's the
-/// currently selected default.
-#[derive(Debug, Clone, Serialize)]
+/// A catalog entry as rendered in the UI.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct CloudModel {
     pub id: String,
     pub name: String,
+    /// Whether new chats start on it.
     pub selected: bool,
+    /// Whether the endpoint lists it as an agent model. These come and go
+    /// with the endpoint's catalog; the user can't remove one.
+    pub hosted: bool,
+    /// Whether it is saved in the user's own list.
+    pub custom: bool,
+    /// Release date (`YYYY-MM-DD`), when the endpoint reports one.
+    pub released_at: Option<String>,
 }
 
-/// Persisted state: the selected default model id (blank = the first built-in)
-/// and the user's custom additions on top of the built-ins.
+/// Persisted state: the selected default model id (blank = see [`selected`])
+/// and the user's additions to what the endpoint hosts.
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct ModelsConfig {
     /// The selected cloud model id (the default for new cloud chats).
@@ -61,7 +72,7 @@ fn write(cfg: &ModelsConfig) -> Result<(), RuntimeError> {
 
 /// The selected default model id: the persisted choice, else the first model
 /// the user added, else the system fallback ([`harness_core::DEFAULT_MODEL`])
-/// so a fresh install can still chat before curating a catalog.
+/// so a fresh install can still chat before picking one.
 pub fn selected() -> String {
     let cfg = load();
     let s = cfg.selected.trim();
@@ -75,23 +86,68 @@ pub fn selected() -> String {
         .unwrap_or_else(|| harness_core::DEFAULT_MODEL.to_string())
 }
 
-/// The full catalog — every model the user has added, in the order added —
-/// with the selected flag set for the UI. Empty until the user adds one.
+/// The full catalog: the agent models the configured endpoint hosts, newest
+/// release first, then the user's own additions, then the default when neither
+/// lists it (so the model in use is never missing). Reads the last fetch, so
+/// it works offline; [`refresh`] brings it up to date.
 pub fn catalog() -> Vec<CloudModel> {
-    let cfg = load();
-    let sel = selected();
-    cfg.custom
-        .into_iter()
-        .map(|c| CloudModel {
-            selected: c.id == sel,
-            id: c.id,
-            name: c.name,
-        })
-        .collect()
+    let base_url = connection::effective_base_url(&connection::load());
+    merge(
+        harness_local::agent_models::load(&base_url),
+        load().custom,
+        &selected(),
+    )
 }
 
-/// Add a model (or rename an existing one). Returns the updated catalog. The
-/// first model added becomes the default via [`selected`]'s fallback.
+fn merge(hosted: Vec<AgentModel>, mut custom: Vec<ModelEntry>, selected: &str) -> Vec<CloudModel> {
+    let mut models: Vec<CloudModel> = hosted
+        .into_iter()
+        .map(|m| {
+            let saved = custom.iter().position(|c| c.id == m.id);
+            let renamed = saved
+                .map(|i| custom.remove(i).name)
+                .filter(|name| *name != m.id);
+            CloudModel {
+                selected: m.id == selected,
+                name: renamed.unwrap_or(m.name),
+                id: m.id,
+                hosted: true,
+                custom: saved.is_some(),
+                released_at: m.released_at,
+            }
+        })
+        .collect();
+    models.extend(custom.into_iter().map(|c| CloudModel {
+        selected: c.id == selected,
+        id: c.id,
+        name: c.name,
+        custom: true,
+        ..Default::default()
+    }));
+    if !models.iter().any(|m| m.selected) {
+        models.push(CloudModel {
+            id: selected.to_string(),
+            name: selected.to_string(),
+            selected: true,
+            ..Default::default()
+        });
+    }
+    models
+}
+
+/// Fetch the configured endpoint's catalog and return the updated list. On an
+/// error the last fetched list still stands.
+pub async fn refresh() -> Result<Vec<CloudModel>, RuntimeError> {
+    let base_url = connection::effective_base_url(&connection::load());
+    let key = connection::effective_api_key(&base_url);
+    let token = (!key.trim().is_empty()).then_some(key);
+    harness_local::source::refresh_catalog(&base_url, token.as_deref()).await?;
+    Ok(catalog())
+}
+
+/// Add a model the endpoint doesn't list as an agent (or rename one it does).
+/// Returns the updated catalog. With no default chosen, the first model added
+/// becomes it via [`selected`]'s fallback.
 pub fn add(id: &str, name: &str) -> Result<Vec<CloudModel>, RuntimeError> {
     let id = id.trim();
     if id.is_empty() {
@@ -115,7 +171,7 @@ pub fn add(id: &str, name: &str) -> Result<Vec<CloudModel>, RuntimeError> {
     Ok(catalog())
 }
 
-/// Remove a model. If it was selected, the selection falls back to the first
+/// Remove a model from the user's own list. If it was selected, the selection falls back to the first
 /// remaining model (or the system default). Returns the updated catalog.
 pub fn remove(id: &str) -> Result<Vec<CloudModel>, RuntimeError> {
     let mut cfg = load();
@@ -156,11 +212,100 @@ mod tests {
     use super::*;
     use crate::with_temp_home;
 
+    fn hosted(id: &str, name: &str) -> AgentModel {
+        AgentModel {
+            id: id.into(),
+            name: name.into(),
+            released_at: Some("2026-12-21".into()),
+        }
+    }
+
+    fn entry(id: &str, name: &str) -> ModelEntry {
+        ModelEntry {
+            id: id.into(),
+            name: name.into(),
+        }
+    }
+
+    fn ids(models: &[CloudModel]) -> Vec<&str> {
+        models.iter().map(|m| m.id.as_str()).collect()
+    }
+
+    #[test]
+    fn hosted_models_lead_and_the_users_own_follow() {
+        let models = merge(
+            vec![
+                hosted("new", "New"),
+                hosted("old", "Old"),
+                hosted("bare", "Bare"),
+            ],
+            vec![
+                entry("mine", "Mine"),
+                entry("old", "Old Faithful"),
+                entry("bare", "bare"),
+            ],
+            "new",
+        );
+        assert_eq!(ids(&models), ["new", "old", "bare", "mine"]);
+        assert!(models[0].selected && models[0].hosted && !models[0].custom);
+        assert_eq!(models[1].name, "Old Faithful", "a rename is kept");
+        assert_eq!(models[2].name, "Bare", "saving a bare id is no rename");
+        assert!(models[3].custom && !models[3].hosted);
+    }
+
+    #[test]
+    fn the_default_stays_listed_once_the_endpoint_retires_it() {
+        let models = merge(vec![hosted("new", "New")], Vec::new(), "retired");
+        assert_eq!(ids(&models), ["new", "retired"]);
+        assert!(models[1].selected && !models[1].hosted);
+    }
+
+    #[test]
+    fn a_refresh_lists_the_endpoints_agent_models_and_a_failed_one_keeps_them() {
+        with_temp_home(|| {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let mut server = mockito::Server::new();
+            connection::set_oxen_host(&format!("{}/api/ai", server.url())).unwrap();
+            set_selected("agent").unwrap();
+            let path = "/api/ai/models";
+            let listing = server
+                .mock("GET", path)
+                .with_body(
+                    r#"{"data":[
+                        {"id":"agent","display_name":"Agent","endpoint":"/chat/completions",
+                         "can_run_inference":true,"capabilities":{"tools":true}},
+                        {"id":"chatty","endpoint":"/chat/completions",
+                         "can_run_inference":true,"capabilities":{"tools":false}},
+                        {"id":"painter","endpoint":"/images/generate",
+                         "can_run_inference":true,"capabilities":{"tools":false}}
+                    ]}"#,
+                )
+                .create();
+            let fresh = runtime.block_on(refresh()).unwrap();
+            assert_eq!(ids(&fresh), ["agent"]);
+            assert!(
+                load().custom.is_empty(),
+                "nothing is written to the user's list"
+            );
+
+            listing.remove();
+            server.mock("GET", path).with_status(404).create();
+            let error = runtime.block_on(refresh()).unwrap_err().to_string();
+            assert!(error.contains("404"), "{error}");
+            assert_eq!(catalog(), fresh);
+        });
+    }
+
     #[test]
     fn empty_catalog_falls_back_to_the_system_default() {
         with_temp_home(|| {
-            assert!(catalog().is_empty());
             assert_eq!(selected(), harness_core::DEFAULT_MODEL);
+            let models = catalog();
+            assert_eq!(ids(&models), [harness_core::DEFAULT_MODEL]);
+            assert!(models[0].selected && !models[0].hosted && !models[0].custom);
         });
     }
 
@@ -211,7 +356,7 @@ mod tests {
             add("my-model", "My Model").unwrap();
             add("my-model", "Renamed").unwrap();
             let cat = catalog();
-            assert_eq!(cat.len(), 1);
+            assert_eq!(ids(&cat), ["my-model"]);
             assert_eq!(cat[0].name, "Renamed");
         });
     }

@@ -665,17 +665,25 @@ async fn fetch_oxen_models(
             },
         )
     }));
-    crate::agent_models::record(crate::agent_models::select(body.data.iter().map(|e| {
-        crate::agent_models::CatalogRow {
+    let agents =
+        crate::agent_models::select(body.data.iter().map(|e| crate::agent_models::CatalogRow {
             id: &e.id,
             name: e.display_name.as_deref().unwrap_or_default(),
             endpoint: e.endpoint.as_deref().unwrap_or_default(),
             tools: e.capabilities.as_ref().and_then(|c| c.tools),
             runnable: e.can_run_inference,
             released_at: e.released_at.as_deref(),
-        }
-    })));
+        }));
+    crate::agent_models::record(base_url, agents);
     Ok(body.data)
+}
+
+/// Fetch `base_url`'s catalog for what the fetch leaves cached: the agent
+/// models it offers, their limits and their rates.
+pub async fn refresh_catalog(base_url: &str, token: Option<&str>) -> Result<(), LocalError> {
+    oxen_model_pricing_catalog_at(base_url, token)
+        .await
+        .map(drop)
 }
 
 /// Fetch `base_url`'s model catalog and filter it to those matching `query`
@@ -1104,7 +1112,7 @@ mod tests {
         let chatty = hits.iter().find(|h| h.id == "chatty").unwrap();
         assert_eq!(chatty.tools, Some(false));
 
-        let cached: Vec<String> = crate::agent_models::load()
+        let cached: Vec<String> = crate::agent_models::load(&format!("{}/api/ai", server.url()))
             .into_iter()
             .map(|m| m.id)
             .collect();

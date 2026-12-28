@@ -3,21 +3,27 @@
 //!
 //! A harness turn is a tool loop, so a model that can't call tools is no use
 //! as the session model. The Oxen catalog flags the ones that can
-//! (`capabilities.tools`), and every model picker leads with that list so a
-//! model the hub started hosting yesterday is one keystroke away without the
-//! user knowing its id.
+//! (`capabilities.tools`), and that list is the cloud catalog every picker
+//! shows (see `harness_runtime::models::catalog`), so a model the hub started
+//! hosting yesterday is there without the user adding it.
 //!
 //! Each catalog fetch (see `source::fetch_oxen_models`) *replaces* the cached
 //! list — unlike the limits and rates caches, which merge — because the point
-//! is what the endpoint offers now: a retired model must drop out. Pickers
-//! that render synchronously (the CLI's `/model` completion) read the file;
+//! is what the endpoint offers now: a retired model must drop out. The list
+//! is kept per endpoint: a session on another server (`--host`, or a local
+//! llama-server) fetches that server's catalog, which must not stand in for
+//! the hub's. Pickers that render synchronously (the CLI's `/model` completion) read the file;
 //! pickers that can await refresh it with a fetch first.
 
 use harness_config::{paths, read_versioned, write_versioned};
 use serde::{Deserialize, Serialize};
 
 /// Schema version for `agent-models.json`.
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
+
+/// How many endpoints' lists are kept, most recently changed first. A local
+/// model server gets a new port, and so a new entry, on every start.
+const MAX_ENDPOINTS: usize = 8;
 
 /// A tool-capable chat model the endpoint hosts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -76,31 +82,56 @@ pub(crate) fn select<'a>(rows: impl IntoIterator<Item = CatalogRow<'a>>) -> Vec<
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct AgentModelsFile {
     #[serde(default)]
+    endpoints: Vec<EndpointModels>,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct EndpointModels {
+    base_url: String,
     models: Vec<AgentModel>,
 }
 
-/// The agent models the last catalog fetch reported. Empty until a fetch has
-/// ever landed.
-pub fn load() -> Vec<AgentModel> {
-    paths::agent_models_file()
-        .map(|p| read_versioned::<AgentModelsFile>(&p).1.models)
+fn endpoint_key(base_url: &str) -> &str {
+    base_url.trim().trim_end_matches('/')
+}
+
+/// The agent models the last catalog fetch from `base_url` reported. Empty
+/// until a fetch from it has ever landed.
+pub fn load(base_url: &str) -> Vec<AgentModel> {
+    let Ok(path) = paths::agent_models_file() else {
+        return Vec::new();
+    };
+    read_versioned::<AgentModelsFile>(&path)
+        .1
+        .endpoints
+        .into_iter()
+        .find(|e| e.base_url == endpoint_key(base_url))
+        .map(|e| e.models)
         .unwrap_or_default()
 }
 
-/// Replace the cached list with a fresh fetch's. Best-effort: a cache write
+/// Replace `base_url`'s cached list with a fresh fetch's. Best-effort: a cache write
 /// must never fail the fetch that fed it. An empty list is not written — a
 /// catalog that briefly returns nothing shouldn't blank every picker.
-pub(crate) fn record(models: Vec<AgentModel>) {
+pub(crate) fn record(base_url: &str, models: Vec<AgentModel>) {
     if models.is_empty() {
         return;
     }
     let Ok(path) = paths::agent_models_file() else {
         return;
     };
-    let file = AgentModelsFile { models };
-    if read_versioned::<AgentModelsFile>(&path).1.models != file.models {
-        let _ = write_versioned(&path, SCHEMA_VERSION, &file);
+    let fresh = EndpointModels {
+        base_url: endpoint_key(base_url).to_string(),
+        models,
+    };
+    let mut file = read_versioned::<AgentModelsFile>(&path).1;
+    if file.endpoints.contains(&fresh) {
+        return;
     }
+    file.endpoints.retain(|e| e.base_url != fresh.base_url);
+    file.endpoints.insert(0, fresh);
+    file.endpoints.truncate(MAX_ENDPOINTS);
+    let _ = write_versioned(&path, SCHEMA_VERSION, &file);
 }
 
 #[cfg(test)]
@@ -125,6 +156,16 @@ mod tests {
 
     fn ids(models: &[AgentModel]) -> Vec<&str> {
         models.iter().map(|m| m.id.as_str()).collect()
+    }
+
+    const HUB: &str = "https://hub.test/api/ai";
+
+    fn model(id: &str) -> AgentModel {
+        AgentModel {
+            id: id.into(),
+            name: id.into(),
+            released_at: None,
+        }
     }
 
     #[test]
@@ -166,16 +207,26 @@ mod tests {
     #[test]
     fn each_fetch_replaces_the_list_but_an_empty_one_is_ignored() {
         let _home = crate::temp_harness_dir();
-        assert!(load().is_empty());
-        let model = |id: &str| AgentModel {
-            id: id.into(),
-            name: id.into(),
-            released_at: None,
-        };
-        record(vec![model("retiring"), model("staying")]);
-        record(vec![model("staying"), model("brand-new")]);
-        assert_eq!(ids(&load()), ["staying", "brand-new"]);
-        record(Vec::new());
-        assert_eq!(ids(&load()), ["staying", "brand-new"]);
+        assert!(load(HUB).is_empty());
+        record(HUB, vec![model("retiring"), model("staying")]);
+        record(HUB, vec![model("staying"), model("brand-new")]);
+        assert_eq!(ids(&load(HUB)), ["staying", "brand-new"]);
+        record(HUB, Vec::new());
+        assert_eq!(ids(&load(HUB)), ["staying", "brand-new"]);
+    }
+
+    #[test]
+    fn another_servers_catalog_leaves_the_hubs_list_alone() {
+        let _home = crate::temp_harness_dir();
+        record(HUB, vec![model("hosted")]);
+        record("http://127.0.0.1:9001/v1", vec![model("on-this-machine")]);
+        assert_eq!(ids(&load(HUB)), ["hosted"]);
+        assert_eq!(ids(&load(&format!("{HUB}/"))), ["hosted"]);
+        assert_eq!(ids(&load("http://127.0.0.1:9001/v1")), ["on-this-machine"]);
+
+        for port in 0..MAX_ENDPOINTS {
+            record(&format!("http://127.0.0.1:{port}/v1"), vec![model("m")]);
+        }
+        assert!(load(HUB).is_empty(), "the oldest lists are dropped");
     }
 }

@@ -247,7 +247,14 @@ export interface ConnectionView {
 export interface CloudModel {
   id: string;
   name: string;
+  /** New chats start on it. */
   selected: boolean;
+  /** The endpoint lists it as an agent model, so it comes and goes with the
+   *  endpoint's catalog rather than with the user's list. */
+  hosted: boolean;
+  /** Saved in the user's own list. */
+  custom: boolean;
+  released_at?: string | null;
 }
 
 /** Per-token USD rates for a token-billed hosted model (per single token —

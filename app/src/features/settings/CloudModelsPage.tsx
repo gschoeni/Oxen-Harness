@@ -16,10 +16,9 @@ import { useStore } from "../../lib/store";
 import type { CloudModel, OxenModelHit } from "../../lib/types";
 import { ModelRolesSection } from "./ModelRoles";
 
-/** Manage the cloud model catalog: browse + search what the configured Oxen
- *  endpoint serves (with per-token pricing and descriptions), add models from
- *  it (or manually by id), remove custom ones, and pick the default. The
- *  default also swaps the current chat, matching the composer picker. */
+/** The cloud models every picker offers. The endpoint's agent models list
+ *  themselves; here the user picks the default, assigns roles, and adds what
+ *  the endpoint doesn't list as an agent (from its full catalog, or by id). */
 export function CloudModelsPage() {
   const cloudModels = useStore((s) => s.cloudModels);
   const loadCloudModels = useStore((s) => s.loadCloudModels);
@@ -50,6 +49,8 @@ export function CloudModelsPage() {
     setCatalogError(null);
     try {
       setCatalog(await searchOxenModels(""));
+      // That fetch updated the list above.
+      await loadCloudModels();
     } catch (err) {
       setCatalog([]);
       setCatalogError(String(err));
@@ -64,12 +65,13 @@ export function CloudModelsPage() {
         .then((listing) => {
           setCatalog(listing);
           setCatalogError(null);
+          return loadCloudModels();
         })
         .catch(() => {});
     };
     window.addEventListener("focus", refresh);
     return () => window.removeEventListener("focus", refresh);
-  }, []);
+  }, [loadCloudModels]);
 
   // The chat-capable slice of the catalog matching the search box, newest
   // release first. Endpoints that don't annotate routes list everything
@@ -79,10 +81,10 @@ export function CloudModelsPage() {
     [catalog, query],
   );
 
-  // Annotate the user's saved models with rates the catalog knows about.
+  // Annotate the cloud models with rates the catalog knows about.
   const rateById = useMemo(() => ratesById(catalog ?? []), [catalog]);
 
-  const savedIds = useMemo(() => new Set(cloudModels.map((m) => m.id)), [cloudModels]);
+  const listedIds = useMemo(() => new Set(cloudModels.map((m) => m.id)), [cloudModels]);
 
   async function add(e: FormEvent) {
     e.preventDefault();
@@ -145,14 +147,13 @@ export function CloudModelsPage() {
   return (
     <div className="settings-page">
       <section className="settings-section">
-        <div className="settings-label">Your models</div>
+        <div className="settings-label">Cloud models</div>
         {cloudModels.length === 0 ? (
           <div className="model-empty">
             <Cloud size={26} aria-hidden />
             <div className="model-empty-title">No models yet</div>
             <p className="model-empty-text">
-              Pick one from the catalog below — the first model you add becomes the default
-              for new chats, and you can switch anytime from the picker beneath the chat box.
+              They appear here once the endpoint's catalog has loaded.
             </p>
           </div>
         ) : (
@@ -175,14 +176,16 @@ export function CloudModelsPage() {
                 {rateById.has(m.id) && (
                   <span className="model-item-rate">{rateById.get(m.id)}</span>
                 )}
-                <button
-                  className="model-remove"
-                  title="Remove model"
-                  aria-label={`Remove ${m.name}`}
-                  onClick={() => setPendingRemove(m)}
-                >
-                  <Trash2 size={15} />
-                </button>
+                {m.custom && !m.hosted && (
+                  <button
+                    className="model-remove"
+                    title="Remove model"
+                    aria-label={`Remove ${m.name}`}
+                    onClick={() => setPendingRemove(m)}
+                  >
+                    <Trash2 size={15} />
+                  </button>
+                )}
               </div>
             ))}
           </div>
@@ -190,8 +193,9 @@ export function CloudModelsPage() {
         {error && <span className="save-status err">{error}</span>}
         {cloudModels.length > 0 && (
           <p className="hint">
-            Switch between models anytime from the picker beneath the chat box. New chats
-            start on the model you used last; the star marks it.
+            Every model {host || "your endpoint"} offers that can use tools, newest first, plus
+            any you add below. The list updates by itself. New chats start on the model you used
+            last; the star marks it.
           </p>
         )}
       </section>
@@ -237,7 +241,7 @@ export function CloudModelsPage() {
 
         <div className="catalog-list">
           {hits.map((h) => {
-            const added = savedIds.has(h.id);
+            const listed = listedIds.has(h.id);
             const rate = formatRate(h.pricing);
             const open = expanded === h.id;
             return (
@@ -269,9 +273,9 @@ export function CloudModelsPage() {
                         {h.released_at}
                       </span>
                     )}
-                    {added ? (
+                    {listed ? (
                       <span className="catalog-item-added">
-                        <Check size={14} /> Added
+                        <Check size={14} /> In your list
                       </span>
                     ) : (
                       <Button size="sm" onClick={() => addHit(h)} aria-label={`Add ${h.name}`}>
@@ -302,7 +306,8 @@ export function CloudModelsPage() {
         </div>
         <p className="hint">
           Everything the configured endpoint serves at <code>/chat/completions</code>, with its
-          price per million tokens. Change the endpoint on the <strong>Connection</strong> page.
+          price per million tokens. Models without an <strong>Add</strong> button are already in
+          your list; the rest aren't marked as able to use tools, so they may not work as agents. Change the endpoint on the <strong>Connection</strong> page.
         </p>
       </section>
 
@@ -342,8 +347,8 @@ export function CloudModelsPage() {
             {pendingRemove.name !== pendingRemove.id && <code>{pendingRemove.id}</code>} from
             your models?
             {pendingRemove.selected &&
-              " It's your current default — the next model in your list takes over."}{" "}
-            You can re-add it from the catalog anytime.
+              " It's your current default, so new chats will start on another model."}{" "}
+            You can add it again anytime.
           </p>
           <div className="delete-confirm-actions">
             <Button variant="ghost" onClick={() => setPendingRemove(null)} disabled={removing}>

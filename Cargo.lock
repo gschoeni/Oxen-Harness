@@ -1184,6 +1184,7 @@ dependencies = [
  "harness-config",
  "harness-core",
  "harness-llm",
+ "harness-local",
  "harness-media",
  "harness-oxen",
  "harness-tools",

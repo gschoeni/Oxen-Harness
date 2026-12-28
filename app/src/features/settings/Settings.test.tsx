@@ -144,7 +144,7 @@ describe("Settings", () => {
     expect(screen.getByText("$0.25/M in · $1/M out")).toBeInTheDocument();
     // …a saved model is annotated with its rate and marked as already added…
     expect(screen.getAllByText("$3/M in · $15/M out").length).toBe(2);
-    expect(screen.getByText("Added")).toBeInTheDocument();
+    expect(screen.getByText("In your list")).toBeInTheDocument();
     // …and non-chat models (image generation) are filtered out.
     expect(screen.queryByText("Pix Gen")).not.toBeInTheDocument();
 
@@ -153,24 +153,24 @@ describe("Settings", () => {
     expect(screen.getByText(/speedy little model/i)).toBeInTheDocument();
   });
 
-  it("shows an empty state that points at the catalog when no models are saved", async () => {
+  it("explains an empty list, with the endpoint's catalog still addable", async () => {
     ipc.listCloudModels.mockResolvedValue([]);
     render(<Settings />);
     await userEvent.click(screen.getByRole("button", { name: /cloud models/i }));
 
-    // The guidance card renders in place of the saved-model list…
+    // The guidance card renders in place of the list…
     expect(await screen.findByText("No models yet")).toBeInTheDocument();
-    expect(screen.getByText(/pick one from the catalog below/i)).toBeInTheDocument();
-    // …and every catalog hit is addable (nothing is pre-seeded as built-in).
+    expect(screen.getByText(/once the endpoint's catalog has loaded/i)).toBeInTheDocument();
+    // …and every catalog hit is addable.
     expect(await screen.findByRole("button", { name: /add claude sonnet 4.6/i })).toBeInTheDocument();
-    expect(screen.queryByText("Added")).not.toBeInTheDocument();
+    expect(screen.queryByText("In your list")).not.toBeInTheDocument();
   });
 
-  it("removes a saved model after confirming in the modal", async () => {
+  it("removes a model the user added, after confirming, but not a hosted one", async () => {
     render(<Settings />);
     await userEvent.click(screen.getByRole("button", { name: /cloud models/i }));
     await screen.findByText("Claude Opus 4.8");
-    expect(screen.queryByText("built-in")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /remove claude sonnet 4.6/i })).toBeNull();
 
     // The trash icon asks first — nothing is removed yet.
     await userEvent.click(screen.getByRole("button", { name: /remove claude opus 4.8/i }));
@@ -184,7 +184,7 @@ describe("Settings", () => {
 
     // Confirming actually deletes and refreshes the list.
     ipc.listCloudModels.mockResolvedValue([
-      { id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6", selected: true },
+      { id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6", selected: true, hosted: true, custom: false },
     ]);
     await userEvent.click(screen.getByRole("button", { name: /remove claude opus 4.8/i }));
     await userEvent.click(screen.getByRole("button", { name: "Remove" }));

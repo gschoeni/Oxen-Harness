@@ -21,6 +21,7 @@ import {
   sessionMarkSeen,
   renameSession as renameSessionIpc,
   listCloudModels,
+  refreshCloudModels,
   listProjects,
   listSessions,
   newSession,
@@ -766,6 +767,10 @@ interface AppState {
   adoptSession: (info: SessionInfo) => void;
   /** Refresh the cloud model catalog from the backend. */
   loadCloudModels: () => Promise<void>;
+  /** Fetch the endpoint's catalog, then update the list. A failed fetch keeps
+   *  the last one: the picker and the settings page fetch again when opened,
+   *  and say so when they can't. */
+  refreshCloudModels: () => Promise<void>;
   /** Swap the chat in view to a cloud model in place, continuing the same
    *  conversation (keeps the thread; only the model changes). Other tabs keep
    *  their own models; new chats start on the model last chosen or used. */
@@ -1878,6 +1883,15 @@ export const useStore = create<AppState>((rawSet, get) => {
         set({ cloudModels: await listCloudModels() });
       } catch {
         /* leave the previous catalog in place on a transient error */
+      }
+    },
+
+    refreshCloudModels: async () => {
+      await get().loadCloudModels();
+      try {
+        set({ cloudModels: await refreshCloudModels() });
+      } catch {
+        /* offline, or no such endpoint: the last fetched list stands */
       }
     },
 

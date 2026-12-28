@@ -67,6 +67,18 @@ fn random_token() -> String {
         .collect()
 }
 
+/// Keep `GET /v1/models` in step with what the endpoint hosts: once at
+/// startup, then hourly for a server left running.
+async fn keep_models_current() {
+    let mut hourly = tokio::time::interval(std::time::Duration::from_secs(60 * 60));
+    loop {
+        hourly.tick().await;
+        if let Err(e) = harness_runtime::models::refresh().await {
+            eprintln!("note: {e}");
+        }
+    }
+}
+
 #[tokio::main]
 async fn main() {
     harness_http::set_client_name("server");
@@ -115,6 +127,8 @@ async fn main() {
             builder
         })),
     };
+
+    tokio::spawn(keep_models_current());
 
     let handle = match harness_server::serve(addr, config).await {
         Ok(handle) => handle,

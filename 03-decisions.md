@@ -2382,3 +2382,25 @@ the empty speed placeholder changed nothing a user would do.
 
 **Limit:** `/usage` is all-time, so the CLI no longer shows this session's
 own input/output split.
+
+## The cloud model list comes from the endpoint, not from the user (2026-12-28)
+
+**Decision:** `harness_runtime::models::catalog()` is the endpoint's agent
+models (chat models it can run and flags `capabilities.tools`), newest first,
+then models the user added by id, then the default if neither lists it. Every
+picker, role, settings page and `GET /v1/models` reads that one list. Picking a
+hosted model no longer copies it into `models.json`, which now holds only the
+default and the user's own additions.
+
+**Why:** the list used to hold only what the user had added, so each new model
+had to be added by hand, and a retired one stayed until it was removed.
+
+**How it stays current:** each catalog fetch replaces the list cached in
+`agent-models.json`. The CLI fetches at startup and when `/model` opens, the
+app at startup and when the picker or Settings → Cloud models opens, the server
+at startup and hourly. A failed fetch keeps the last list. The cache is kept per
+endpoint, because a `--host` or `--local` session fetches its own server's
+catalog, which used to replace the hub's.
+
+**Limit:** the hub sets the tools flag by hand and leaves older models out,
+including `DEFAULT_MODEL` (`claude-opus-4-8`). Those can still be added by id.

@@ -237,6 +237,8 @@ function ConnectionSettings() {
     setStatus(null);
     try {
       const info = await setConnection(host.trim(), apiKey.trim(), braveKey.trim());
+      // Another endpoint hosts other models.
+      void useStore.getState().refreshCloudModels();
       adoptSession(info);
       refreshHistory();
       // A different key or host can write to different repositories.

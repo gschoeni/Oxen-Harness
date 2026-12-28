@@ -1205,10 +1205,6 @@
 .picker-search:focus {
   border-color: var(--accent);
 }
-.menu-item .menu-add {
-  opacity: 1;
-  color: var(--text-tertiary);
-}
 .menu-empty {
   padding: var(--space-2) var(--space-3);
   font-size: var(--text-sm);

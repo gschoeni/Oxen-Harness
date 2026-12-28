@@ -199,7 +199,7 @@ numbers in sequence for `order` questions (`"3142"`), free text otherwise. A mod
 Models and connection:
 
 ```
-GET  /v1/models        cloud-model catalog
+GET  /v1/models        cloud-model catalog: [{id, name, selected, hosted, custom, released_at}] — the tool-capable chat models the endpoint hosts, newest first, then the user's additions
 POST /v1/model         {model, session?} → SessionInfo — swaps that chat (default: the current one) in place; each chat keeps its own model, the new-chat default is untouched, and a chat mid-turn refuses (400)
 POST /v1/service_tier  {session, tier?} → SessionInfo — runs that chat's model on a catalog-listed service tier (e.g. `ultrafast`; null = default). `SessionInfo.service_tiers` lists what the model offers; a model switch resets the tier
 GET  /v1/connection    host + key presence (never the secrets)

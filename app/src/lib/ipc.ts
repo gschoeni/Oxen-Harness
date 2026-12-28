@@ -1001,12 +1001,15 @@ export const useLocalModel = (id: string) => invoke<SessionInfo>("use_local_mode
 
 // ---- cloud models ----------------------------------------------------------
 
-/** The cloud model catalog (built-ins + custom), with the selected one flagged. */
+/** The cloud models as last fetched: the endpoint's agent models, newest
+ *  first, then the user's additions. Never waits on the network. */
 export const listCloudModels = () => invoke<CloudModel[]>("list_cloud_models");
+/** Fetch the endpoint's catalog; resolves with the updated cloud models. */
+export const refreshCloudModels = () => invoke<CloudModel[]>("refresh_cloud_models");
 /** Add (or rename) a custom cloud model; resolves with the updated catalog. */
 export const addCloudModel = (id: string, name: string) =>
   invoke<CloudModel[]>("add_cloud_model", { id, name });
-/** Remove a custom cloud model (built-ins can't be removed); returns the catalog. */
+/** Remove a cloud model the user added; resolves with the updated catalog. */
 export const removeCloudModel = (id: string) =>
   invoke<CloudModel[]>("remove_cloud_model", { id });
 /** Search the configured endpoint's hosted model catalog — pricing and

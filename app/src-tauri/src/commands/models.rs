@@ -392,16 +392,25 @@ pub(crate) async fn set_local_model(
 }
 
 // ===========================================================================
-// Cloud models — a small catalog of built-in models plus any the user adds,
+// Cloud models — the agent models the endpoint hosts plus any the user adds,
 // and the selected default. Switching swaps the live conversation in place
 // (continuing the chat), unlike a local model, which needs a fresh server.
 // ===========================================================================
 
-/// The cloud model catalog (built-ins + custom), with the selected one flagged.
+/// The cloud model catalog as last fetched, with the selected one flagged.
 #[tauri::command]
 pub(crate) async fn list_cloud_models() -> Result<Vec<harness_runtime::models::CloudModel>, String>
 {
     Ok(harness_runtime::models::catalog())
+}
+
+/// Fetch the endpoint's catalog and return the updated cloud models.
+#[tauri::command]
+pub(crate) async fn refresh_cloud_models(
+) -> Result<Vec<harness_runtime::models::CloudModel>, String> {
+    harness_runtime::models::refresh()
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// Add (or rename) a custom cloud model; returns the updated catalog.
@@ -413,7 +422,7 @@ pub(crate) async fn add_cloud_model(
     harness_runtime::models::add(&id, &name).map_err(|e| e.to_string())
 }
 
-/// Remove a custom cloud model (built-ins can't be removed); returns the catalog.
+/// Remove a cloud model the user added; returns the catalog.
 #[tauri::command]
 pub(crate) async fn remove_cloud_model(
     id: String,

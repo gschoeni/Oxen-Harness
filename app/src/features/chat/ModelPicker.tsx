@@ -1,18 +1,12 @@
-import { useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { useEffect, useReducer, useRef, useState } from "react";
 import { Button } from "../../components/ui";
-import { ChevronDown, Cloud, Cpu, Download, Loader, Plus } from "lucide-react";
+import { ChevronDown, Cloud, Cpu, Download, Loader } from "lucide-react";
 import { Menu, MenuHead, MenuItem, MenuSep, useMenuState } from "../../components/ui/Menu";
-import { addCloudModel, installedLocalModels, searchOxenModels } from "../../lib/ipc";
-import { newestFirst, searchAgentModels } from "../../lib/modelSearch";
-import { catalogById, rateParts } from "../../lib/rates";
+import { installedLocalModels, searchOxenModels } from "../../lib/ipc";
+import { catalogById } from "../../lib/rates";
 import type { RateParts } from "../../lib/rates";
 import { useStore } from "../../lib/store";
-import type { ModelRef, OxenModelHit, StartupModelChoice } from "../../lib/types";
-
-/** How many unsaved hub agent models the menu offers: the latest dozen when
- *  idle, a fuller list once a search narrows it. */
-const NEWEST_ADDABLE = 12;
-const SEARCH_ADDABLE = 20;
+import type { ModelRef, StartupModelChoice } from "../../lib/types";
 
 /** A compact model dropdown. In the chat composer it switches the active
  *  session; with `onStartupChoice` it only stages a model for a future chat. */
@@ -53,11 +47,10 @@ export function ModelPicker({
     return () => clearInterval(t);
   }, [localSwitch]);
 
-  // The full catalog listing, searched when the user types: a hit that isn't
-  // saved yet is offered as "add to your list".
-  const [hits, setHits] = useState<OxenModelHit[]>([]);
+  // Who makes each catalog model, so a search for "anthropic" finds Claude.
+  const [developers, setDevelopers] = useState<Map<string, string>>(new Map());
   const [query, setQuery] = useState("");
-  const [addError, setAddError] = useState<string | null>(null);
+  const [refreshError, setRefreshError] = useState<string | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
 
   const priced = [...catalog.values()].some(Boolean);
@@ -89,12 +82,12 @@ export function ModelPicker({
   // A cold first run compiles GPU kernels (one-time) — explain a long first wait.
   const firstRunHint = localSwitch?.phase === "starting" && elapsed >= 4;
 
-  // Refresh the catalog, installed local models, and price tags when the menu
-  // opens.
+  // Show the last known models at once when the menu opens, then again once
+  // the endpoint's catalog has landed: that fetch is what updates the list.
   useEffect(() => {
     if (!open) return;
     setQuery("");
-    setAddError(null);
+    setRefreshError(null);
     loadCloudModels();
     installedLocalModels()
       .then((v) => setLocalModels(v.models))
@@ -102,9 +95,10 @@ export function ModelPicker({
     searchOxenModels("")
       .then((listing) => {
         setCatalog(catalogById(listing));
-        setHits(listing);
+        setDevelopers(new Map(listing.map((h) => [h.id, h.developer])));
+        return loadCloudModels();
       })
-      .catch(() => {});
+      .catch((err) => setRefreshError(String(err)));
   }, [open, loadCloudModels]);
 
   // Run a swap for the chat in view. A refusal (the chat is mid-turn, another
@@ -134,19 +128,6 @@ export function ModelPicker({
     await swap(() => changeModel(id));
   }
 
-  // Save a catalog model to the user's list, then switch to it.
-  async function addAndPick(hit: OxenModelHit) {
-    setAddError(null);
-    try {
-      await addCloudModel(hit.id, hit.name);
-      await loadCloudModels();
-    } catch (err) {
-      setAddError(`Couldn't add ${hit.id}: ${String(err)}`);
-      return;
-    }
-    await pickCloud(hit.id, hit.name);
-  }
-
   async function pickLocal(local: ModelRef) {
     setOpen(false);
     if (local.id === model) return;
@@ -160,44 +141,28 @@ export function ModelPicker({
   const needle = query.trim().toLowerCase();
   const matches = (...fields: string[]) =>
     !needle || fields.some((f) => f.toLowerCase().includes(needle));
-  // The active model leads each list; the rest run alphabetically by name.
-  const byActiveThenName = <T,>(items: T[], id: (t: T) => string, name: (t: T) => string) =>
-    [...items].sort(
+  // The active model leads each list. Cloud models keep the catalog's order
+  // (newest release first); local ones run alphabetically by name.
+  const shownCloud = cloudModels
+    .filter((m) => matches(m.id, m.name, developers.get(m.id) ?? ""))
+    .sort((a, b) => Number(b.id === model) - Number(a.id === model));
+  const shownLocal = localModels
+    .filter((m) => matches(m.id, m.display))
+    .sort(
       (a, b) =>
-        Number(id(b) === model) - Number(id(a) === model) ||
-        name(a).localeCompare(name(b), undefined, { sensitivity: "base", numeric: true }),
+        Number(b.id === model) - Number(a.id === model) ||
+        a.display.localeCompare(b.display, undefined, { sensitivity: "base", numeric: true }),
     );
-  const shownCloud = byActiveThenName(
-    cloudModels.filter((m) => matches(m.id, m.name)),
-    (m) => m.id,
-    (m) => m.name,
-  );
-  const shownLocal = byActiveThenName(
-    localModels.filter((m) => matches(m.id, m.display)),
-    (m) => m.id,
-    (m) => m.display,
-  );
-  // Agent models the endpoint hosts (tool-capable chat models — the catalog
-  // is fetched fresh on every open) that aren't saved yet, newest release
-  // first: the latest dozen when idle, so a new model shows up without
-  // knowing to search for it, and every match while searching.
-  const addable = useMemo(() => {
-    const saved = new Set(cloudModels.map((m) => m.id));
-    return newestFirst(searchAgentModels(hits, needle))
-      .filter((h) => !saved.has(h.id))
-      .slice(0, needle ? SEARCH_ADDABLE : NEWEST_ADDABLE);
-  }, [hits, needle, cloudModels]);
   // The unit legend sits on whichever priced section comes first.
   const cloudHead = shownCloud.length > 0 || !needle;
-  const nothingFound = !!needle && !shownCloud.length && !shownLocal.length && !addable.length;
+  const nothingFound = !!needle && !shownCloud.length && !shownLocal.length;
 
-  // Enter takes the top result: a saved model first, else the first addable.
+  // Enter takes the top result.
   function onSearchKey(e: React.KeyboardEvent<HTMLInputElement>) {
     if (e.key !== "Enter") return;
     e.preventDefault();
     if (shownCloud[0]) pickCloud(shownCloud[0].id, shownCloud[0].name);
     else if (shownLocal[0]) pickLocal(shownLocal[0]);
-    else if (addable[0]) addAndPick(addable[0]);
   }
 
   return (
@@ -263,7 +228,7 @@ export function ModelPicker({
             {cloudModels.length === 0 && (
               <MenuItem
                 manage
-                name="None yet — add one from the catalog…"
+                name="None yet — add one by id…"
                 onSelect={() => {
                   setOpen(false);
                   openSettings("cloud-models");
@@ -272,7 +237,7 @@ export function ModelPicker({
             )}
             {shownCloud.map((m) => {
               const rate = catalog.get(m.id);
-              // A saved id the endpoint no longer lists (a retired release,
+              // An id the endpoint no longer lists (a retired release,
               // say) can't be priced — and probably won't answer either.
               const unlisted = catalog.size > 0 && !catalog.has(m.id);
               return (
@@ -309,28 +274,12 @@ export function ModelPicker({
               </>
             )}
 
-            {addable.length > 0 && (
-              <>
-                <MenuHead aside={priced && !cloudHead && "$ per 1M tokens"}>
-                  {needle ? "Agent models on Oxen" : "Newest agent models on Oxen"}
-                </MenuHead>
-                {addable.map((h) => {
-                  const rate = rateParts(h.pricing);
-                  return (
-                    <MenuItem
-                      key={h.id}
-                      checkSlot={<Plus size={15} className="menu-check menu-add" />}
-                      name={h.name}
-                      title={`Add ${h.id} to your models`}
-                      hint={rate ? <ModelRate rate={rate} /> : undefined}
-                      onSelect={() => addAndPick(h)}
-                    />
-                  );
-                })}
-              </>
-            )}
             {nothingFound && <div className="menu-empty">No models match “{query.trim()}”.</div>}
-            {addError && <div className="menu-empty menu-error" role="alert">{addError}</div>}
+            {refreshError && (
+              <div className="menu-empty menu-error" role="alert">
+                Couldn't check for new models: {refreshError}
+              </div>
+            )}
           </div>
 
           <MenuSep />
@@ -346,7 +295,7 @@ export function ModelPicker({
           <MenuItem
             manage
             checkSlot={<Cloud size={15} className="menu-check" />}
-            name="Configure a cloud model…"
+            name="Manage cloud models…"
             onSelect={() => {
               setOpen(false);
               openSettings("cloud-models");
