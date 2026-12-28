@@ -13,7 +13,7 @@ import { ChatSpend } from "./ChatSpend";
 import { ComboBuilder } from "./ComboBuilder";
 import { PlanCard } from "./PlanCard";
 import { PlanModeButton } from "./PlanModeButton";
-import { SpendBars } from "./SpendBars";
+import { SpendReport } from "./SpendReport";
 import { SpendTable } from "./SpendTable";
 import { StagePicker } from "./StagePicker";
 import type { SessionInfo, UsageReport } from "../../lib/types";
@@ -397,10 +397,10 @@ describe("ChatSpend", () => {
 
     expect(ipc.usageReport).toHaveBeenCalledWith("stage", SESSION);
     expect(await screen.findByText("implement")).toBeInTheDocument();
-    expect(screen.getByRole("tab", { name: "By stage" })).toHaveAttribute("aria-selected", "true");
-    await userEvent.click(screen.getByRole("tab", { name: "By model" }));
+    expect(screen.getByRole("tab", { name: "Stage" })).toHaveAttribute("aria-selected", "true");
+    await userEvent.click(screen.getByRole("tab", { name: "Model" }));
     expect(ipc.usageReport).toHaveBeenLastCalledWith("model", SESSION);
-    expect(await screen.findByText("planner")).toBeInTheDocument();
+    expect(await screen.findByRole("listitem")).toHaveTextContent("planner");
   });
 
   it("says so when the ledger can't be read", async () => {
@@ -412,7 +412,7 @@ describe("ChatSpend", () => {
   });
 });
 
-describe("SpendBars", () => {
+describe("SpendReport", () => {
   const row = (key: string, tokens: number, usd: number | null) => ({
     key, models: ["coder"], calls: 1, prompt_tokens: tokens, cached_prompt_tokens: tokens / 2,
     completion_tokens: 0, usd, complete: usd !== null, unpriced_models: [],
@@ -421,23 +421,22 @@ describe("SpendBars", () => {
     by: "stage", rows, total: { ...row("", rows.reduce((n, r) => n + r.prompt_tokens, 0), usd), complete: rows.every((r) => r.complete) },
   });
 
-  it("draws tokens and cost each against its own longest bar, and says who cost most", () => {
-    const { container } = render(<SpendBars report={report([row("review", 1000, 3), row("implement", 4000, 1)], 4)} />);
-    const widths = [...container.querySelectorAll<HTMLElement>(".spend-bar-fill")].map((b) => Number(b.style.getPropertyValue("--of")));
-    expect(widths).toEqual([0.25, 1, 1, 1 / 3]);
-    expect(screen.getByRole("figure")).toHaveTextContent("Review was 75% of the cost on 20% of the tokens.");
-    expect(screen.getByRole("listitem", { name: "Review: 1.0K tokens, $3.00" })).toBeInTheDocument();
+  const bars = (root: HTMLElement, kind: string) =>
+    [...root.querySelectorAll<HTMLElement>(`.spend-pair .${kind}:not([hidden])`)].map((b) => Number(b.style.getPropertyValue("--of")));
+
+  it("draws each group's share of the cost and of the tokens on one scale", () => {
+    const { container } = render(<SpendReport report={report([row("review", 1000, 3), row("implement", 4000, 1)], 4)} caption="spend" />);
+    // Shares: 75% and 25% of the cost, 20% and 80% of the tokens.
+    expect(bars(container, "cost")).toEqual([0.75 / 0.8, 0.25 / 0.8]);
+    expect(bars(container, "used")).toEqual([0.2 / 0.8, 1]);
+    expect(container.querySelector(".spend-total")).toHaveTextContent("$4.00");
+    expect(container.querySelector("details")).not.toHaveAttribute("open");
   });
 
-  it("draws no cost bar and claims no share when a price is missing", () => {
-    const { container } = render(<SpendBars report={report([row("review", 1000, null), row("plan", 1000, 1)], 1)} />);
-    expect(container.querySelectorAll(".cost")).toHaveLength(1);
-    expect(screen.queryByText(/of the cost/)).toBeNull();
-  });
-
-  it("stays out of the way when there is one group", () => {
-    const { container } = render(<SpendBars report={report([row("plan", 1000, 1)], 1)} />);
-    expect(container).toBeEmptyDOMElement();
+  it("draws no cost bar for a missing price, and opens the details that explain it", () => {
+    const { container } = render(<SpendReport report={report([row("review", 1000, null), row("plan", 1000, 1)], 1)} caption="spend" />);
+    expect(bars(container, "cost")).toHaveLength(1);
+    expect(container.querySelector("details")).toHaveAttribute("open");
   });
 });
 

@@ -1,16 +1,15 @@
 import { useEffect, useState } from "react";
-import { Button, Modal, Spinner } from "../../components/ui";
+import { Modal, Spinner } from "../../components/ui";
 import { usageReport } from "../../lib/ipc";
 import type { UsageReport } from "../../lib/types";
-import { SpendBars } from "./SpendBars";
-import { SpendTable } from "./SpendTable";
+import { SpendReport } from "./SpendReport";
 import "./combos.css";
 
 /** The ways a chat's spend can be cut, in the order the tabs show them. */
 const CUTS = [
-  { by: "stage", label: "By stage" },
-  { by: "model", label: "By model" },
-  { by: "kind", label: "By kind of call" },
+  { by: "stage", label: "Stage" },
+  { by: "model", label: "Model" },
+  { by: "kind", label: "Kind" },
 ] as const;
 type Cut = (typeof CUTS)[number]["by"];
 
@@ -36,8 +35,8 @@ export function ChatSpend({
 
   useEffect(() => {
     if (!open) return;
+    // The last cut stays up while the next one loads, so switching doesn't flash.
     let stale = false;
-    setReport(null);
     setError(null);
     usageReport(by, session)
       .then((r) => !stale && setReport(r))
@@ -47,6 +46,16 @@ export function ChatSpend({
     };
   }, [open, by, session]);
 
+  const cuts = (
+    <div className="chat-spend-cuts" role="tablist" aria-label="Group spend by">
+      {CUTS.map((cut) => (
+        <button key={cut.by} type="button" role="tab" aria-selected={cut.by === by} onClick={() => setBy(cut.by)}>
+          {cut.label}
+        </button>
+      ))}
+    </div>
+  );
+
   return (
     <>
       <button
@@ -55,6 +64,7 @@ export function ChatSpend({
         title="Estimated cost for this chat, subagents included. Click to see where it went."
         onClick={() => {
           setBy(staged ? "stage" : "model");
+          setReport(null);
           setOpen(true);
         }}
       >
@@ -62,37 +72,23 @@ export function ChatSpend({
       </button>
       {open && (
         <Modal title="What this chat cost" onClose={() => setOpen(false)} wide>
-          <div className="chat-spend-cuts" role="tablist" aria-label="Group spend by">
-            {CUTS.map((cut) => (
-              <Button
-                key={cut.by}
-                size="sm"
-                variant={cut.by === by ? "primary" : "ghost"}
-                role="tab"
-                aria-selected={cut.by === by}
-                onClick={() => setBy(cut.by)}
-              >
-                {cut.label}
-              </Button>
-            ))}
-          </div>
           {error ? (
-            <p className="combo-problems" role="alert">
-              {error}
-            </p>
-          ) : report ? (
             <>
-              <SpendBars report={report} />
-              <SpendTable report={report} caption={`This chat's spend by ${by}`} />
+              {cuts}
+              <p className="combo-problems" role="alert">
+                {error}
+              </p>
             </>
+          ) : report ? (
+            <SpendReport report={report} caption={`This chat's spend by ${by}`} cuts={cuts}>
+              <p className="stage-spend-note">
+                Priced at the rate in force when each call ran. In the terminal:{" "}
+                <code>oxen-harness usage explain {session}</code>
+              </p>
+            </SpendReport>
           ) : (
             <Spinner />
           )}
-          <p className="stage-spend-note">
-            Each call is priced at the rate in force when it ran. The same figures are in the
-            terminal: <code>oxen-harness usage --session {session} --by {by}</code>, and{" "}
-            <code>usage explain {session}</code> lists every call.
-          </p>
         </Modal>
       )}
     </>

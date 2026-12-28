@@ -123,126 +123,83 @@ p.combo-problems {
 }
 
 /* Spend by stage (the meter's breakdown and Settings → Models → Model combos). */
-/* Tokens against cost: a row per group, a column per measure. Cost wears the
-   accent; tokens stay neutral, the cached part paler. */
-.spend-bars {
-  --cached: color-mix(in srgb, var(--text-tertiary) 45%, var(--surface));
-  margin: 0 0 var(--space-4);
-}
-.spend-bars-headline {
-  margin-bottom: var(--space-3);
-  font-size: var(--text-md);
-  color: var(--text-secondary);
-}
-.spend-bars-headline strong {
-  color: var(--text);
-}
-.spend-bars-head,
-.spend-bars li {
-  display: grid;
-  grid-template-columns: minmax(0, 9.5rem) minmax(0, 1fr) minmax(0, 1fr);
-  column-gap: var(--space-4);
-  align-items: center;
-}
-.spend-bars-head {
-  padding: 0 var(--space-2);
-  font-size: var(--text-xs);
-  color: var(--text-tertiary);
+/* What a report cost: the total, then a cost bar over a token bar per group.
+   The total doubles as the key to the two colours. */
+.spend-total {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-4);
+  margin-bottom: var(--space-4);
 }
 .spend-key {
+  color: var(--text-secondary);
+}
+.spend-key.cost {
+  font-size: var(--text-xl);
+  font-weight: 600;
+  color: var(--text);
+}
+.spend-key::before {
+  content: "";
   display: inline-block;
   width: 8px;
   height: 8px;
-  margin-left: var(--space-2);
+  margin-right: var(--space-2);
+  border-radius: var(--radius-pill);
+  vertical-align: middle;
 }
-.spend-bars ul {
+.spend-key.cost::before,
+.spend-pair .cost {
+  background: var(--accent);
+}
+.spend-key.used::before,
+.spend-pair .used {
+  background: var(--text-tertiary);
+}
+.spend-rows {
   list-style: none;
   margin: 0;
   padding: 0;
+  display: grid;
+  gap: var(--space-4);
 }
-.spend-bars li {
-  position: relative;
-  padding: var(--space-2);
-  border-radius: var(--radius-xs);
-  outline: none;
-}
-.spend-bars li:hover,
-.spend-bars li:focus-visible {
-  background: var(--surface-2);
-}
-.spend-bars-name {
+.spend-rows li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-1) var(--space-3);
   font-size: var(--text-sm);
   color: var(--text);
 }
-.spend-bars-name,
-.spend-bars-name small {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.spend-bars-name small {
-  display: block;
+.spend-rows small {
   font-size: var(--text-xs);
   color: var(--text-tertiary);
 }
-.spend-bar {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
+.spend-name small {
+  margin-left: var(--space-2);
 }
-/* The longest bar leaves room for its figure. */
-.spend-bar-fill {
-  display: flex;
+.spend-figures {
+  font-variant-numeric: tabular-nums;
+}
+.spend-figures small {
+  margin-right: var(--space-3);
+}
+.spend-pair {
+  flex: 0 0 100%;
+  display: grid;
   gap: var(--space-half);
-  height: 14px;
-  width: max(3px, calc((100% - 4.25rem) * var(--of)));
-  border-radius: 0 var(--radius-xs) var(--radius-xs) 0;
-  overflow: hidden;
+}
+.spend-pair i {
+  height: 4px;
+  width: max(3px, calc(100% * var(--of)));
+  border-radius: 0 var(--radius-pill) var(--radius-pill) 0;
   transform-origin: left;
   animation: spend-bar-in 0.5s var(--ease) both;
   animation-delay: calc(var(--row) * 45ms);
 }
-.spend-bar-fill i {
-  flex: 1 1 0;
-}
-.spend-bars .cached {
-  background: var(--cached);
-}
-.spend-bars .fresh {
-  background: var(--text-secondary);
-}
-.spend-bars .cost {
-  background: var(--accent);
-}
-.spend-bar-value {
-  font-size: var(--text-xs);
-  color: var(--text-secondary);
-  white-space: nowrap;
-}
-.spend-bars-tip {
-  position: absolute;
-  z-index: 1;
-  top: calc(100% - var(--space-1));
-  right: var(--space-2);
+.spend-pair i[hidden] {
   display: none;
-  grid-template-columns: auto auto;
-  column-gap: var(--space-2);
-  padding: var(--space-2) var(--space-3);
-  background: var(--surface-3);
-  border: 1px solid var(--separator-strong);
-  border-radius: var(--radius-xs);
-  box-shadow: var(--shadow-2);
-  font-size: var(--text-xs);
-  color: var(--text-secondary);
-  pointer-events: none;
-}
-.spend-bars-tip b {
-  text-align: right;
-  color: var(--text);
-}
-.spend-bars li:hover .spend-bars-tip,
-.spend-bars li:focus-visible .spend-bars-tip {
-  display: grid;
 }
 @keyframes spend-bar-in {
   from {
@@ -250,9 +207,24 @@ p.combo-problems {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .spend-bar-fill {
+  .spend-pair i {
     animation: none;
   }
+}
+.spend-details {
+  margin-top: var(--space-5);
+}
+.spend-details summary {
+  width: fit-content;
+  font-size: var(--text-xs);
+  color: var(--text-tertiary);
+  cursor: pointer;
+}
+.spend-details summary:hover {
+  color: var(--text-secondary);
+}
+.spend-details[open] summary {
+  margin-bottom: var(--space-2);
 }
 
 .stage-spend {
@@ -356,8 +328,23 @@ p.combo-problems {
 }
 .chat-spend-cuts {
   display: flex;
-  gap: var(--space-1);
-  margin-bottom: var(--space-3);
+  gap: var(--space-3);
+  margin-left: auto;
+}
+.chat-spend-cuts button {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: var(--text-xs);
+  color: var(--text-tertiary);
+  cursor: pointer;
+}
+.chat-spend-cuts button:hover {
+  color: var(--text-secondary);
+}
+.chat-spend-cuts button[aria-selected="true"] {
+  color: var(--text);
 }
 
 /* Review and verify in the stage menu: shown for their models, not pickable. */
