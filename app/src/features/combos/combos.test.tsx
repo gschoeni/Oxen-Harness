@@ -309,7 +309,7 @@ describe("PlanCard", () => {
 });
 
 describe("store: stage and plan events", () => {
-  it("a stage change moves the chat's model and stage and leaves a line in the thread", () => {
+  it("a stage change moves the chat, and the thread is marked when a turn runs on it", () => {
     open({ model: "coder", combo: ipc.comboInfo() });
     useStore.getState().ingestStageChanged({
       session: SESSION,
@@ -322,10 +322,12 @@ describe("store: stage and plan events", () => {
     expect(state.session?.model).toBe("planner");
     expect(state.session?.combo?.stage).toBe("plan");
     expect(state.infos[SESSION].model).toBe("planner");
-    expect(state.threads[SESSION][state.threads[SESSION].length - 1]).toMatchObject({
-      kind: "notice",
-      text: "frugal: plan on planner (this looks worth planning first)",
-    });
+    const marks = () => useStore.getState().threads[SESSION].filter((it) => it.kind === "stage");
+    expect(marks()).toEqual([]);
+    useStore.getState().ingestTurnStarted(SESSION);
+    expect(marks()).toMatchObject([
+      { steps: [{ stage: "plan", model: "planner" }], reason: "this looks worth planning first" },
+    ]);
   });
 
   it("a stage change in a background chat leaves the chat in view alone", () => {

@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, type DragEvent } from "react";
 import { ArrowDown, FileCode2, FileText, SearchCode } from "lucide-react";
 import { fsReadFile, pickAttachments, stageDroppedFile } from "../../lib/ipc";
 import { useStore } from "../../lib/store";
+import { useModelName } from "../../lib/useModelName";
 import { basename } from "../../lib/format";
 import { snippetLabel } from "../../lib/snippets";
 import { getDragPaths, hasDragPaths, readBytes } from "../files/dnd";
@@ -59,6 +60,8 @@ export function Chat() {
   const running = useStore((s) => !!s.session && s.runStatus[s.session.session_id] === "running");
   // A running code review's live progress (which step, what the agent is doing).
   const review = useStore((s) => (s.session ? s.codeReview[s.session.session_id] : undefined));
+  const modelName = useModelName();
+  const worker = useStore((s) => (s.session?.combo ? s.session.model : undefined));
   const send = useStore((s) => s.send);
   const addNotice = useStore((s) => s.addNotice);
   const stop = useStore((s) => s.stop);
@@ -241,7 +244,7 @@ export function Chat() {
           ) : (
             <div className="thread" ref={contentRef}>
               {items.map((it) => (
-                <ThreadItem key={it.id} item={it} />
+                <ThreadItem key={it.id} item={it} worker={worker && modelName(worker)} />
               ))}
               <StreamingWrite />
             </div>
@@ -267,6 +270,7 @@ export function Chat() {
             {review.total > 0
               ? ` — step ${review.index + 1}/${review.total}: ${review.step}`
               : ` — ${review.step}`}
+            {review.model && ` on ${modelName(review.model)}`}
           </span>
           {review.activity && <span className="review-progress-activity">{review.activity}</span>}
         </div>

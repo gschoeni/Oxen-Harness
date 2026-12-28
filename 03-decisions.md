@@ -2517,3 +2517,13 @@ picking, so its footer is one row, **Manage models…**. It opens Settings →
 Models, one rail entry whose three pages (cloud, local, combos) link to each
 other. The picker used to end in four separate setup rows, which took over
 half its height.
+
+**A chat shows which model did which step (Greg, 2026-12-28):** one thin line
+where the work changes hands (stage, model, why), in the desktop thread and
+the TUI, plus the model beside the activity line and the meter. It replaces
+the notices that said the same in prose. The desktop draws a line when a turn
+starts on a stage, not when the stage is entered, and rebuilds the lines from
+the usage ledger on reopening, so they say what answered rather than what the
+combo configures. The reasons are live only: the ledger does not keep them. A
+review that was stopped leaves no request in the transcript, so its line is
+not rebuilt.

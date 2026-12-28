@@ -441,6 +441,12 @@ pub enum ProtocolEvent {
         index: usize,
         total: usize,
         agents: Vec<String>,
+        /// The combo stage running the step (`review` or `verify`) and its
+        /// model. Absent when the chat has no combo.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stage: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
     },
     /// Streamed text from the current review step's agent.
     #[serde(rename = "review.token")]

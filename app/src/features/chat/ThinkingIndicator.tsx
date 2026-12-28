@@ -17,11 +17,14 @@ import {
 export function ThinkingIndicator({
   writing = false,
   trailing = false,
+  worker,
 }: {
   /** Text is already streaming — speak in the theme's "writing" verbs. */
   writing?: boolean;
   /** Sits under streamed text (own line) rather than alone in the bubble. */
   trailing?: boolean;
+  /** The model doing the work, where a chat runs more than one. */
+  worker?: string;
 }) {
   const theme = useStore((s) => s.theme);
   const phrases = useMemo(
@@ -54,6 +57,7 @@ export function ThinkingIndicator({
         {phrase}…
       </span>
       <span className="thinking-elapsed">({elapsedLabel(Date.now() - startedAt.current)})</span>
+      {worker && <span className="thinking-worker">{worker}</span>}
     </span>
   );
 }

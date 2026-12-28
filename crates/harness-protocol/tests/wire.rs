@@ -527,6 +527,8 @@ fn remaining_variants_round_trip() {
             index: 0,
             total: 3,
             agents: vec!["bugs".into()],
+            stage: Some("review".into()),
+            model: Some("finder".into()),
         },
         ProtocolEvent::ReviewToken {
             session: "s1".into(),
@@ -861,6 +863,8 @@ fn legacy_channel_names() {
                 index: 0,
                 total: 0,
                 agents: vec![],
+                stage: None,
+                model: None,
             },
             "review://progress",
         ),

@@ -33,11 +33,13 @@ pub enum ReviewEvent {
     Started { target: String, steps: Vec<String> },
     /// A step began (index is 0-based; total is the step count). `agents` is
     /// the lane labels, in order — more than one means the step fans out.
+    /// `seat` is the combo stage and model running it, when a combo is.
     StepStarted {
         index: usize,
         total: usize,
         name: String,
         agents: Vec<String>,
+        seat: Option<StageModel>,
     },
     /// A streaming/tool event from a single-agent step's reviewer.
     Agent(AgentEvent),
@@ -148,6 +150,7 @@ impl ReviewRunner {
                 total: steps.len(),
                 name: step.name.clone(),
                 agents: agents.iter().map(|a| a.name.clone()).collect(),
+                seat: self.models.as_ref().map(|m| m.for_step(step).clone()),
             });
 
             let (text, step_tokens) = if agents.len() == 1 {
@@ -341,13 +344,19 @@ fn render_prompt(
     }
 }
 
+/// How the user half of a review's exchange opens (see [`session_exchange`]).
+const REVIEW_REQUEST: &str = "Run a code review of the ";
+
+/// Whether a stored user message is the one a finished review put in the
+/// transcript, rather than something the user typed.
+pub fn is_review_request(text: &str) -> bool {
+    text.starts_with(REVIEW_REQUEST)
+}
+
 /// The synthetic exchange a host injects into the real session after a review,
 /// so follow-up turns ("fix 1 and 3") have the findings in context.
 pub fn session_exchange(target: &ReviewTarget, report: &ReviewReport) -> (String, String) {
-    let user = format!(
-        "Run a code review of the {} in this workspace.",
-        target.label()
-    );
+    let user = format!("{REVIEW_REQUEST}{} in this workspace.", target.label());
     let mut assistant = report.to_markdown();
     if !report.findings.is_empty() {
         assistant.push_str(

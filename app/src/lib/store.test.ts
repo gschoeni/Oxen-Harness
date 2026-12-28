@@ -787,6 +787,16 @@ describe("store: code review", () => {
       agents: [],
     });
     expect(useStore.getState().codeReview["s1"]).toMatchObject({ step: "verify", index: 1 });
+    expect(useStore.getState().threads["s1"].some((it) => it.kind === "stage")).toBe(false);
+
+    // On a combo the step names its model, in the thread and on the card.
+    useStore.getState().ingestCodeReviewProgress({
+      session: "s1", step: "verify", index: 1, total: 3, agents: [], stage: "verify", model: "checker",
+    });
+    expect(useStore.getState().codeReview["s1"]).toMatchObject({ model: "checker" });
+    expect(useStore.getState().threads["s1"].filter((it) => it.kind === "stage")).toMatchObject([
+      { steps: [{ stage: "verify", model: "checker" }] },
+    ]);
 
     useStore.getState().ingestCodeReviewActivity("s1", "x".repeat(500), false);
     expect(useStore.getState().codeReview["s1"]!.activity.length).toBeLessThanOrEqual(120);

@@ -207,9 +207,43 @@ async fn seat(agent: &mut Agent, model: &str, ui: &Ui) -> Result<()> {
     Ok(())
 }
 
+/// Columns a stage rule may fill, leaving the last one free so a terminal
+/// that wraps early doesn't break it.
+fn rule_width() -> usize {
+    crossterm::terminal::size()
+        .map(|(cols, _)| cols as usize)
+        .unwrap_or(80)
+        .saturating_sub(1)
+        .min(100)
+}
+
+/// The line between two stages: `── plan on MODEL ──────── why`. What follows
+/// it ran on that model. The reason goes first when the terminal is narrow,
+/// then the line; the stage and model always show.
+fn stage_rule(ui: &Ui, stage: &str, model: &str, why: &str, width: usize) -> String {
+    const LEAD: &str = "  ── ";
+    let head = format!("{LEAD}{stage} on {model}");
+    let room = width.saturating_sub(crate::width::str_width(&head));
+    // A space each side of the line, and at least two cells of line.
+    let why_cells = crate::width::str_width(why) + 1;
+    let (line, why) = match room.checked_sub(why_cells + 1) {
+        Some(line) if line >= 2 => (line, format!(" {why}")),
+        _ => (room.saturating_sub(1), String::new()),
+    };
+    format!(
+        "{}{} {} {} {}{}",
+        ui.dim(LEAD),
+        ui.brown(stage),
+        ui.dim("on"),
+        ui.cream(model),
+        ui.dim(&"─".repeat(line)),
+        ui.dim(&why),
+    )
+}
+
 /// Put the agent on `stage`: its model (a swap only when it differs), effort
 /// and tier, the combo's utility roles, and the stage on every later usage
-/// row. Prints one line when the stage or the model changed.
+/// row. Draws a rule when the stage or the model changed.
 async fn enter_stage(
     agent: &mut Agent,
     chat: &mut ChatCombo,
@@ -231,16 +265,9 @@ async fn enter_stage(
     chat.stage = stage;
     save(agent, chat)?;
     if moved || changed {
-        let rate = crate::pricing::session_rate(agent.model())
-            .and_then(|r| crate::pricing::format_rate(&r))
-            .map(|r| format!(" · {r}"))
-            .unwrap_or_default();
         println!(
-            "  {} {} {}{}",
-            ui.brown(&format!("🐂 {}:", chat.combo.name)),
-            ui.cream(&format!("{} on {}", stage.name(), agent.model())),
-            ui.dim(&format!("({why})")),
-            ui.dim(&rate),
+            "\n{}",
+            stage_rule(ui, stage.name(), agent.model(), why, rule_width())
         );
     }
     Ok(())
@@ -314,7 +341,8 @@ async fn use_combo(agent: &mut Agent, combo: Combo, saved: bool, ui: &Ui) -> Res
     } else {
         Stage::Plan
     };
-    enter_stage(agent, &mut next, stage, "combo chosen", ui).await?;
+    let why = format!("{} combo", next.combo.name);
+    enter_stage(agent, &mut next, stage, &why, ui).await?;
     if saved {
         if let Err(e) = harness_runtime::models::set_selected_combo(Some(&next.combo.name)) {
             println!(
@@ -494,7 +522,9 @@ pub(crate) async fn after_review(agent: &mut Agent, findings: usize, ui: &Ui) ->
         return Ok(());
     }
     current.fix_next = true;
-    enter_stage(agent, &mut current, Stage::Fix, "review found problems", ui).await
+    let problems = if findings == 1 { "problem" } else { "problems" };
+    let why = format!("review found {findings} {problems}");
+    enter_stage(agent, &mut current, Stage::Fix, &why, ui).await
 }
 
 /// A fingerprint of the workspace's uncommitted changes, for a chat whose
@@ -1098,6 +1128,24 @@ mod tests {
     use harness_llm::OxenClient;
     use harness_store::{HistoryStore, SessionMeta};
     use harness_tools::ToolRegistry;
+
+    #[test]
+    fn a_stage_rule_fits_its_width_and_always_names_the_model() {
+        let ui = Ui::plain();
+        let rule = |width| stage_rule(&ui, "plan", "planner", "worth planning first", width);
+        let wide = rule(60);
+        assert!(wide.starts_with("  ── plan on planner ───"), "{wide}");
+        assert!(wide.ends_with("─ worth planning first"), "{wide}");
+        for width in [60, 44, 43, 42, 41, 40, 30, 22] {
+            let line = rule(width);
+            assert!(line.contains("plan on planner"), "{width}: {line}");
+            assert!(
+                crate::width::str_width(&line) <= width.max(23),
+                "{width}: {line}"
+            );
+        }
+        assert!(!rule(30).contains("worth"), "the reason goes first");
+    }
 
     const HEADLESS: Run = Run::Unattended { ignore_cap: false };
 

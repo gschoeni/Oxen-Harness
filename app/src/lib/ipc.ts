@@ -60,6 +60,7 @@ import type {
   Project,
   StartProjectInput,
   SessionView,
+  StageRun,
   Theme,
   ThemeSummary,
   TokenEvent,
@@ -159,6 +160,8 @@ export const sessionTreeUsage = (session: string) =>
 export const dailyUsage = (year: number) => invoke<DailyUsageRow[]>("daily_usage", { year });
 /** A session's raw persisted transcript (verbatim, read-only) for the dev inspector. */
 export const sessionMessages = (id: string) => invoke<ChatMessage[]>("session_messages", { id });
+/** Which combo stage and model did each stretch of that transcript. */
+export const sessionStages = (id: string) => invoke<StageRun[]>("session_stages", { id });
 /** The tool definitions (JSON schemas) the current agent advertises to the model. */
 export const toolDefinitions = () => invoke<ToolDefinition[]>("tool_definitions");
 

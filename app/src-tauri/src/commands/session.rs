@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 
 use harness_llm::ChatMessage;
-use harness_protocol::{AgentSummary, SessionInfo, SessionView};
+use harness_protocol::{AgentSummary, SessionInfo, SessionView, StageRun};
 use harness_store::{DailyUsage, HistoryStore, ModelUsage, SessionSummary};
 use serde::Serialize;
 use tauri::State;
@@ -50,6 +50,16 @@ pub(crate) async fn session_messages(
     id: String,
 ) -> Result<Vec<serde_json::Value>, String> {
     state.session_messages(&id)
+}
+
+/// Which combo stage and model did each stretch of a session's transcript,
+/// indexed into what `session_messages` returns.
+#[tauri::command]
+pub(crate) async fn session_stages(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Vec<StageRun>, String> {
+    state.session_stages(&id)
 }
 
 /// Set a chat's training-data review status: `""` (unreviewed), `"kept"`, or

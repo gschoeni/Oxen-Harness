@@ -1394,6 +1394,7 @@ mod tests {
         let mut l = super::test_support::plain_live(120, 24);
         let facts = || crate::turn::MeterFacts {
             model: "pinned-task-model".to_string(),
+            stage: None,
             window: 200_000,
             context_tokens: 1_000,
             prompt_tokens: 1_000,
@@ -1493,6 +1494,7 @@ mod tests {
         hub.install("t", FleetState::new(&["scan".into()], None));
         l.set_meters(crate::turn::MeterFacts {
             model: "live-tree-model".to_string(),
+            stage: None,
             window: 200_000,
             context_tokens: 50_000,
             prompt_tokens: 100_000,

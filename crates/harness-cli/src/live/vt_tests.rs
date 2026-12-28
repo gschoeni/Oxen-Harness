@@ -1147,6 +1147,7 @@ fn the_task_readout_breathes_below_the_meters_through_streaming_and_changes() {
     let paused = Arc::new(AtomicBool::new(false));
     live.set_meters(crate::turn::MeterFacts {
         model: "spacing-model".to_string(),
+        stage: None,
         window: 200_000,
         context_tokens: 1_000,
         prompt_tokens: 1_000,

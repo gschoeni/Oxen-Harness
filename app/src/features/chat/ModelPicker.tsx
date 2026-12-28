@@ -7,6 +7,7 @@ import { comboSummary, ownStages, stageName } from "../../lib/combos";
 import { catalogById } from "../../lib/rates";
 import type { RateParts } from "../../lib/rates";
 import { useStore } from "../../lib/store";
+import { useModelName } from "../../lib/useModelName";
 import type { Combo, ModelRef, StartupModelChoice } from "../../lib/types";
 
 /** A compact model dropdown. In the chat composer it switches the active
@@ -174,8 +175,7 @@ export function ModelPicker({
         Number(b.id === model) - Number(a.id === model) ||
         a.display.localeCompare(b.display, undefined, { sensitivity: "base", numeric: true }),
     );
-  const modelName = (id: string) =>
-    cloudModels.find((m) => m.id === id)?.name || localModels.find((m) => m.id === id)?.display || id;
+  const modelName = useModelName(localModels);
   const shownCombos = onStartupChoice
     ? []
     : combos.filter((l) => matches(l.name, comboSummary(l), comboSummary(l, modelName)));

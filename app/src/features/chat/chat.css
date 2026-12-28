@@ -578,6 +578,42 @@
   font-style: italic;
   padding: var(--space-1) 0;
 }
+/* Where a combo chat changes hands: the stage, the model doing the work
+   below, and a hairline out to why. */
+.stage-mark {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  min-width: 0;
+  font-size: var(--text-xs);
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+.stage-mark-stage {
+  font-weight: 600;
+  color: var(--accent);
+}
+.stage-mark-model {
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.stage-mark-model + .stage-mark-stage {
+  margin-left: var(--space-2);
+}
+.stage-mark-rule {
+  flex: 1 1 var(--space-6);
+  min-width: var(--space-4);
+  align-self: center;
+  height: 1px;
+  background: var(--separator);
+}
+.stage-mark-reason {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .msg.assistant .role {
   display: flex;
   align-items: center;
@@ -627,8 +663,12 @@
 .thinking-phrase {
   animation: phrase-in 0.28s var(--ease);
 }
-.thinking-elapsed {
+.thinking-elapsed,
+.thinking-worker {
   color: var(--text-tertiary);
+}
+.thinking-worker::before {
+  content: "· ";
 }
 @keyframes glyph-pulse {
   0%, 100% {

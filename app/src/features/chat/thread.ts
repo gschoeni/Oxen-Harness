@@ -2,7 +2,7 @@
 // and applies these transforms as the agent streams; keeping them here (free of
 // React) makes the streaming behavior easy to read, reuse, and unit-test.
 
-import type { ChatMessage, MessageContent, ModelErrorDetail } from "../../lib/types";
+import type { ChatMessage, MessageContent, ModelErrorDetail, StageRun } from "../../lib/types";
 import { isMediaPath } from "../../lib/attachments";
 
 const MAX_THREAD_ITEMS = 300;
@@ -85,6 +85,9 @@ export type Item =
   // A quiet system line (a refused command). A model-call
   // failure carries its structured `error` so the line can open a detail view.
   | { id: string; kind: "notice"; text: string; error?: ModelErrorDetail; memories?: string[] }
+  // Which model did the work below it, for a chat on a combo: drawn where the
+  // stage or the model changes. A review's finder and verifier share one mark.
+  | { id: string; kind: "stage"; steps: StageStep[]; reason?: string }
   // An inline API-key entry card, shown in place of a reply when a turn failed
   // authentication (a 401). It carries the failed prompt so the turn can be
   // retried once a key is saved.
@@ -120,13 +123,20 @@ export type Item =
       endedAt?: number;
     };
 
+/** A combo stage and the model that ran it. No `stage` is a turn run off any
+ *  combo, on the chat's single model. */
+export interface StageStep {
+  stage: string;
+  model: string;
+}
+
 let counter = 0;
 /** A stable, unique React key for a thread item. */
 export const uid = () => `i${counter++}`;
 
 /** Re-render a stored transcript into thread items. System prompts and raw tool
  *  results are omitted; an assistant's tool calls become finished tool chips. */
-export function transcriptToItems(messages: ChatMessage[]): Item[] {
+export function transcriptToItems(messages: ChatMessage[], stages: StageRun[] = []): Item[] {
   // Tool results arrive as separate `tool`-role messages keyed by call id; index
   // them first so each tool call can be shown with its output.
   const results = new Map<string, string>();
@@ -134,8 +144,10 @@ export function transcriptToItems(messages: ChatMessage[]): Item[] {
     if (m.role === "tool" && m.tool_call_id) results.set(m.tool_call_id, contentText(m.content));
   }
 
-  const items: Item[] = [];
-  for (const m of messages) {
+  let items: Item[] = [];
+  let run = 0;
+  for (const [index, m] of messages.entries()) {
+    for (; run < stages.length && stages[run].message < index; run++) items = markStage(items, stages[run]);
     if (m.role === "user") {
       const text = contentText(m.content);
       // The agent's own follow-up carrying a tool's image to the model (a
@@ -172,6 +184,7 @@ export function transcriptToItems(messages: ChatMessage[]): Item[] {
       }
     }
   }
+  for (; run < stages.length; run++) items = markStage(items, stages[run]);
   return capThread(items);
 }
 
@@ -445,13 +458,64 @@ export function lastUserText(messages: ChatMessage[]): string {
  *  before a trailing empty in-flight assistant bubble so the continued reply
  *  still streams below it. */
 export function appendNotice(prev: Item[], text: string, error?: ModelErrorDetail, memories?: string[]): Item[] {
-  const notice: Item = { id: uid(), kind: "notice", text, ...(error && { error }), ...(memories && { memories }) };
+  return insertBeforeReply(prev, {
+    id: uid(),
+    kind: "notice",
+    text,
+    ...(error && { error }),
+    ...(memories && { memories }),
+  });
+}
+
+/** Add a line to the thread, above the reply still to come. */
+function insertBeforeReply(prev: Item[], line: Item): Item[] {
   const last = prev[prev.length - 1];
   if (last && last.kind === "assistant" && last.streaming) {
-    if (last.text === "") return capThread([...prev.slice(0, -1), notice, last]);
+    if (last.text === "") return capThread([...prev.slice(0, -1), line, last]);
     // Text after the notice is a new round (a nudged re-call): it gets its own
     // bubble below the notice rather than running on into this one.
-    return capThread([...prev.slice(0, -1), { ...last, streaming: false }, notice]);
+    return capThread([...prev.slice(0, -1), { ...last, streaming: false }, line]);
   }
-  return capThread([...prev, notice]);
+  return capThread([...prev, line]);
+}
+
+type StageItem = Extract<Item, { kind: "stage" }>;
+
+const isReviewStep = ({ stage }: StageStep) => stage === "review" || stage === "verify";
+const isReviewMark = (it: Item | undefined): it is StageItem =>
+  it?.kind === "stage" && it.steps.every(isReviewStep);
+
+/** The stage and model the end of the thread was run on, if any is marked. */
+function currentStep(items: Item[]): StageStep | undefined {
+  for (let i = items.length - 1; i >= 0; i--) {
+    const it = items[i];
+    if (it.kind === "stage") return it.steps[it.steps.length - 1];
+  }
+  return undefined;
+}
+
+/** Mark that the work from here on is `step`'s. A thread already on that
+ *  stage and model is left as it is, and so is one that never ran a combo
+ *  when a turn runs off any. */
+export function markStage(prev: Item[], { stage, model }: StageStep, reason?: string): Item[] {
+  const step = { stage, model };
+  const same = (s: StageStep) => s.stage === stage && s.model === model;
+  const last = prev[prev.length - 1];
+  if (isReviewStep(step) && isReviewMark(last)) {
+    if (last.steps.some(same)) return prev;
+    return [...prev.slice(0, -1), { ...last, steps: [...last.steps, step] }];
+  }
+  const current = currentStep(prev);
+  if (current ? same(current) : !stage) return prev;
+  return insertBeforeReply(prev, { id: uid(), kind: "stage", steps: [step], ...(reason && { reason }) });
+}
+
+/** Show a finished review as the transcript stores it: its request, the
+ *  models that did it, and its report. The mark was drawn while it ran, before
+ *  there was a request to put it under. */
+export function settleReview(prev: Item[], request: string, report: string): Item[] {
+  const mark = prev[prev.length - 1];
+  const marked = isReviewMark(mark);
+  const asked = startTurn(marked ? prev.slice(0, -1) : prev, request);
+  return finalizeAssistant(marked ? insertBeforeReply(asked, mark) : asked, report);
 }

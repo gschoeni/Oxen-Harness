@@ -76,7 +76,7 @@ The catalog (see `harness-protocol/src/event.rs` for the exact fields):
 | `fleet.started` / `fleet.agent` / `fleet.agent_activity` / `fleet.budget` / `fleet.completed` | parallel subagent lanes (`budget`: where the turn's shared tree budget stands — tokens, model calls, spawns against their caps — after a lane's spend changed); every event names its `fleet` (a `wait: false` fleet can overlap another in one session), `fleet.started` names the `call` (the model's tool-call id) when a model's `spawn_agents` / `map_agents` / `send_to_agent` started it — so a client places the lanes beside that call in the thread — and `fleet.agent` names the `lane` (its session id — lanes persist under the parent session, so `send_to_agent` / `read_agent` and the `…/agents/{agent}` routes address it); `agent_activity` `kind: note` is a one-line notice (a refused command, a nudge, a compaction, a retry) |
 | `tasks.changed` | the session's background shell tasks after one started, ended, or was killed — the whole list (`TaskSummary`), so a client never merges |
 | `media.changed` | the project's media library after a generation was queued, progressed, finished, or failed — `root` names the project and `items` is the whole library (`MediaItem`, newest first), so a client never merges; `session` is the chat whose generation changed |
-| `review.progress` / `review.token` / `review.tool` | code-review pipeline progress |
+| `review.progress` / `review.token` / `review.tool` | code-review pipeline progress; on a combo, `review.progress` carries the step's `stage` and `model` |
 | `preview.status` / `preview.console` | dev-server lifecycle + page errors |
 | `local.status` / `models.progress` | local-model loading / downloads (app-wide, no `session`) |
 
@@ -87,9 +87,10 @@ Sessions and turns:
 ```
 GET    /v1/sessions                     list (SessionSummary[])
 POST   /v1/sessions                     new chat → SessionInfo
-GET    /v1/sessions/{id}                resume → SessionView {info, messages, running, pending} — `pending` replays the `agent.question`/`agent.approval_request` a running turn is parked on, for a client that missed the live event
+GET    /v1/sessions/{id}                resume → SessionView {info, messages, running, pending, stages} — `stages` says which combo stage and model did each stretch of `messages`; `pending` replays the `agent.question`/`agent.approval_request` a running turn is parked on, for a client that missed the live event
 DELETE /v1/sessions/{id}
 GET    /v1/sessions/{id}/messages       raw persisted transcript (JSON values)
+GET    /v1/sessions/{id}/stages         [{message, combo, stage, model}] — where the work moved to another combo stage or model, from the usage ledger; `message` indexes `/messages`, and an empty `stage` is a return to a single model
 POST   /v1/sessions/{id}/turns          {prompt, attachments?} → {text}
 POST   /v1/sessions/{id}/turns/retry    re-drive the trailing user turn → {text}
 POST   /v1/sessions/{id}/turns/deliver  run a turn that starts from finished background results → {text}, or null when none are pending (or a turn is running)

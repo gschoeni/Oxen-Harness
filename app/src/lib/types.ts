@@ -222,6 +222,17 @@ export interface RewindOutcome {
   undo_token?: string | null;
 }
 
+/** Where a transcript's work moved to another combo stage or model, read back
+ *  from the usage ledger (what answered, not what was configured). */
+export interface StageRun {
+  /** Index of the message the work follows. */
+  message: number;
+  /** Empty, like `stage`, where the chat went back to a single model. */
+  combo: string;
+  stage: string;
+  model: string;
+}
+
 export interface SessionView {
   info: SessionInfo;
   messages: ChatMessage[];
@@ -231,6 +242,8 @@ export interface SessionView {
    *  this client may never have seen (it arrived before a reload). Replayed
    *  so the card can be shown again and the turn answered. */
   pending?: PendingRoundTrip[];
+  /** Which combo stage and model did each stretch of `messages`. */
+  stages?: StageRun[];
 }
 
 /** A host round-trip the running turn is waiting on, as the backend replays
@@ -1002,6 +1015,9 @@ export interface CodeReviewProgressEvent {
   index: number;
   total: number;
   agents: string[];
+  /** The combo stage and model running the step; absent without a combo. */
+  stage?: string;
+  model?: string;
 }
 
 /** One subagent lane of a chat, running or finished (the agents hub). */

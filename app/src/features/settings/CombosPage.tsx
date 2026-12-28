@@ -4,6 +4,7 @@ import { Button, IconButton } from "../../components/ui";
 import { usageReport } from "../../lib/ipc";
 import { comboSummary } from "../../lib/combos";
 import { useStore } from "../../lib/store";
+import { useModelName } from "../../lib/useModelName";
 import type { ComboEntry, UsageReport } from "../../lib/types";
 import { ComboBuilder } from "../combos/ComboBuilder";
 import { SpendTable } from "../combos/SpendTable";
@@ -14,8 +15,7 @@ import "../combos/combos.css";
  *  combo's saving is a number you can check. */
 export function CombosPage() {
   const session = useStore((s) => s.session?.session_id);
-  const cloudModels = useStore((s) => s.cloudModels);
-  const modelName = (id: string) => cloudModels.find((m) => m.id === id)?.name || id;
+  const modelName = useModelName();
   const current = useStore((s) => s.session?.combo?.name);
   const combos = useStore((s) => s.combos);
   const combosError = useStore((s) => s.combosError);

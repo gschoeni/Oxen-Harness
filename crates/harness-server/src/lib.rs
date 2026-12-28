@@ -159,6 +159,7 @@ pub fn build_router(config: ServerConfig) -> Router {
             get(resume_session).delete(delete_session),
         )
         .route("/v1/sessions/{id}/messages", get(session_messages))
+        .route("/v1/sessions/{id}/stages", get(session_stages))
         .route("/v1/sessions/{id}/turns", post(run_turn))
         .route("/v1/sessions/{id}/turns/retry", post(retry_turn))
         .route("/v1/sessions/{id}/turns/deliver", post(deliver_pending))
@@ -555,6 +556,15 @@ async fn session_messages(
 ) -> ApiResult<Json<Vec<serde_json::Value>>> {
     authorize(&state, &headers, None)?;
     Ok(Json(state.service.session_messages(&id)?))
+}
+
+async fn session_stages(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Vec<harness_protocol::StageRun>>> {
+    authorize(&state, &headers, None)?;
+    Ok(Json(state.service.session_stages(&id)?))
 }
 
 async fn run_turn(

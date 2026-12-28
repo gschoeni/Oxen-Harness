@@ -154,14 +154,6 @@ async fn run(
     // On a combo the finders and the verifier run on its review and verify
     // models, not the chat's.
     if let Some(models) = crate::combo::review_models(agent)? {
-        println!(
-            "    {} {}",
-            ui.brown("models:"),
-            ui.dim(&format!(
-                "review on {}, verify on {}",
-                models.review.model, models.verify.model
-            )),
-        );
         runner = runner.with_models(models);
     }
     let display = Rc::new(RefCell::new(ReviewDisplay::new(ui.clone(), cancel.clone())));
@@ -285,14 +277,20 @@ impl ReviewDisplay {
                 total,
                 name,
                 agents,
+                seat,
             } => {
                 self.settle();
                 println!();
+                // On a combo each step names the model doing it.
+                let on = seat
+                    .as_ref()
+                    .map(|seat| format!(" on {}", seat.model))
+                    .unwrap_or_default();
                 if agents.len() > 1 {
                     println!(
                         "  {}",
                         self.ui.title(&format!(
-                            "─── Step {}/{total}: {name} — {} reviewers in parallel ───",
+                            "─── Step {}/{total}: {name}{on} — {} reviewers in parallel ───",
                             index + 1,
                             agents.len(),
                         )),
@@ -306,7 +304,7 @@ impl ReviewDisplay {
                     println!(
                         "  {}",
                         self.ui
-                            .title(&format!("─── Step {}/{total}: {name} ───", index + 1)),
+                            .title(&format!("─── Step {}/{total}: {name}{on} ───", index + 1)),
                     );
                     self.turn.begin_thinking();
                 }

@@ -435,6 +435,8 @@ fn print_context_usage(agent: &Agent, ui: &Ui) {
 #[derive(Clone)]
 pub(crate) struct MeterFacts {
     pub(crate) model: String,
+    /// The combo stage that model is on, for a chat running a combo.
+    pub(crate) stage: Option<String>,
     /// The model's context window, the denominator of the fill.
     pub(crate) window: usize,
     /// The current context fill.
@@ -523,8 +525,10 @@ impl MeterFacts {
             }
             None => Tokens::default(),
         };
+        let stage = &agent.usage_tags().stage;
         Self {
             model: agent.model().to_string(),
+            stage: (!stage.is_empty()).then(|| stage.clone()),
             window: agent.context_window(),
             context_tokens: agent.context_tokens(),
             prompt_tokens: live.prompt,
@@ -550,6 +554,7 @@ impl MeterFacts {
             ui,
             &Meters {
                 model: &self.model,
+                stage: self.stage.as_deref(),
                 used: self.context_tokens,
                 window: self.window,
                 spend: self.spend(),
@@ -596,6 +601,8 @@ impl MeterFacts {
 /// Everything the meter lines report about the session right now.
 struct Meters<'a> {
     model: &'a str,
+    /// The combo stage the model is on.
+    stage: Option<&'a str>,
     used: usize,
     window: usize,
     /// The session tree's token totals and price.
@@ -692,7 +699,19 @@ fn meter_lines(ui: &Ui, m: &Meters, budget: Option<usize>) -> Vec<String> {
         let text = format!("compacted {}×", m.compactions);
         context.push(Seg::new(text.clone(), ui.dim(&text), 4));
     }
-    context.push(Seg::new(m.model, ui.accent(m.model), 1));
+    context.push(match m.stage {
+        Some(stage) => Seg::new(
+            format!("{stage} on {}", m.model),
+            format!(
+                "{} {} {}",
+                ui.brown(stage),
+                ui.dim("on"),
+                ui.accent(m.model)
+            ),
+            1,
+        ),
+        None => Seg::new(m.model, ui.accent(m.model), 1),
+    });
     if let Some(branch) = &m.branch {
         let text = format!("⎇ {branch}");
         context.push(Seg::new(text.clone(), ui.dim(&text), 2));
@@ -893,6 +912,7 @@ mod tests {
         // A mid-turn snapshot: 50k of a 200k window; 40k in + 10k out so far.
         let mut facts = MeterFacts {
             model: "live-meter-model".to_string(),
+            stage: None,
             window: 200_000,
             context_tokens: 50_000,
             prompt_tokens: 40_000,
@@ -941,6 +961,7 @@ mod tests {
     fn meters<'a>(used: usize, model: &'a str) -> Meters<'a> {
         Meters {
             model,
+            stage: None,
             used,
             window: 200_000,
             spend: live_spend(model, Tokens::new(40_000, 10_000)),
@@ -952,6 +973,15 @@ mod tests {
             savings: None,
             compactions: 0,
         }
+    }
+
+    #[test]
+    fn a_combo_chat_names_the_stage_its_model_is_on() {
+        let ui = plain_ui();
+        let mut m = meters(1_000, "planner");
+        assert!(!meter_lines(&ui, &m, None)[0].contains(" on "));
+        m.stage = Some("plan");
+        assert!(meter_lines(&ui, &m, None)[0].contains("· plan on planner ·"));
     }
 
     #[test]
@@ -996,6 +1026,7 @@ mod tests {
         };
         let facts = MeterFacts {
             model: "m".to_string(),
+            stage: None,
             window: 200_000,
             context_tokens: 1_000,
             prompt_tokens: 1_000,
@@ -1164,6 +1195,7 @@ mod tests {
         let ui = plain_ui();
         let mut facts = MeterFacts {
             model: "tree-root-model".to_string(),
+            stage: None,
             window: 200_000,
             context_tokens: 50_000,
             prompt_tokens: 40_000,

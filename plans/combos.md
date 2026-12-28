@@ -155,8 +155,9 @@ separate polish commit.
   response was not checked, so there is no `usage reconcile`.
 - **A headless run's cost table is text on stderr.** The JSON form is
   `usage --session <id> --by stage --json`.
-- **The CLI meter line does not show the stage.** `/combo show` and the
-  line printed at each stage change do.
+- **Every surface names the model at work.** The CLI meter says `plan on
+  MODEL`, and both apps draw a line where the stage or model changes. The
+  desktop rebuilds those lines from the ledger when a chat is reopened.
 - **Fix is one turn.** The turn after a review that found problems runs on
   the fix model; the chat then returns to implement.
 

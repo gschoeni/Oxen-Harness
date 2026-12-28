@@ -22,6 +22,7 @@ pub mod combo;
 pub mod local_media;
 mod rewind;
 mod service;
+mod stage_log;
 mod study;
 mod threads;
 pub mod translate;

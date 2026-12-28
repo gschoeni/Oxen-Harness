@@ -213,6 +213,7 @@ pub fn run() -> Result<(), tauri::Error> {
                 commands::session::follow_up_agent,
                 commands::session::apply_agent_patch,
                 commands::session::session_messages,
+                commands::session::session_stages,
                 commands::session::set_review_status,
                 commands::session::set_review_status_many,
                 commands::session::delete_session,

@@ -40,6 +40,7 @@ impl Events {
                         | ProtocolEvent::PlanMode { .. }
                         | ProtocolEvent::PlanReady { .. }
                         | ProtocolEvent::Notice { .. }
+                        | ProtocolEvent::ReviewProgress { .. }
                 )
             })
             .collect()
@@ -291,7 +292,7 @@ async fn a_chat_on_a_combo_runs_each_stage_on_its_own_model() {
     planned.assert_async().await;
     let seen = events.drain();
     assert_eq!(stages(&seen), [("plan".to_string(), "planner".to_string())]);
-    assert_eq!(notices(&seen), ["plan_check"]);
+    assert!(notices(&seen).is_empty(), "the stage event says it");
     assert!(seen
         .iter()
         .any(|e| matches!(e, ProtocolEvent::PlanMode { on: true, .. })));
@@ -702,10 +703,45 @@ async fn auto_run(
         .iter()
         .any(|e| matches!(e, ProtocolEvent::PlanReady { path, text, .. }
             if path == ".oxen-harness/plans/auto.md" && text.contains("AUTO-PLAN-BODY"))));
+    assert!(notices(&seen).is_empty(), "the stage events say it");
+    // The review names the model behind each step as it starts.
+    let steps: Vec<_> = seen
+        .iter()
+        .filter_map(|e| match e {
+            ProtocolEvent::ReviewProgress { stage, model, .. } => {
+                Some((stage.as_deref()?, model.as_deref()?))
+            }
+            _ => None,
+        })
+        .collect();
     assert_eq!(
-        notices(&seen),
-        ["plan_check", "combo_auto", "combo_auto", "combo_auto"]
+        steps,
+        [
+            ("review", "finder"),
+            ("verify", "finder"),
+            ("review", "finder")
+        ]
     );
+    // And the reopened chat says the same from the ledger.
+    let view = service.resume_session(&chat).await.unwrap();
+    let ran: Vec<_> = view
+        .stages
+        .iter()
+        .map(|r| (r.stage.as_str(), r.model.as_str()))
+        .collect();
+    assert_eq!(
+        ran,
+        [
+            ("plan", "planner"),
+            ("implement", "coder"),
+            ("review", "finder"),
+            ("verify", "finder"),
+            ("fix", "coder"),
+        ]
+    );
+    for run in &view.stages {
+        assert_eq!(view.messages[run.message]["role"], "user", "{run:?}");
+    }
 
     // One report, cut by stage: every stage that ran is its own line, priced.
     let slices = store

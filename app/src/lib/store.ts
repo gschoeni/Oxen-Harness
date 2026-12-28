@@ -16,6 +16,7 @@ import { applyThemePalette, applyThemeStyle } from "./theme";
 import {
   deleteProject,
   sessionMessages,
+  sessionStages,
   deleteSession,
   gitStatus,
   sessionMarkSeen,
@@ -86,6 +87,8 @@ import {
   dropRetryPrompts,
   endsMidTurn,
   finalizeAssistant,
+  markStage,
+  settleReview,
   lastUserText,
   resolveRecoveryPrompt,
   resumeMidTurn,
@@ -590,7 +593,7 @@ interface AppState {
    *  activity, driving the chat's progress card. */
   codeReview: Record<
     string,
-    { step: string; index: number; total: number; activity: string } | undefined
+    { step: string; index: number; total: number; activity: string; model?: string } | undefined
   >;
   /** A running fleet's lanes per session (absent = none running): one entry per
    *  parallel subagent, driving the chat's fleet panel. Click a lane to watch
@@ -1240,10 +1243,19 @@ export const useStore = create<AppState>((rawSet, get) => {
   }
 
   async function reloadTranscript(id: string) {
-    const messages = await sessionMessages(id).catch(() => undefined);
-    if (messages === undefined) return;
-    set((s) => withThread(s, id, () => transcriptToItems(messages)));
+    const items = await storedThread(id).catch(() => undefined);
+    if (items) set((s) => withThread(s, id, () => items));
   }
+
+  /** A chat's thread as it is on disk, each stretch marked with the combo
+   *  stage and model that did it. */
+  async function storedThread(id: string): Promise<Item[]> {
+    const [messages, stages] = await Promise.all([sessionMessages(id), sessionStages(id)]);
+    return transcriptToItems(messages, stages);
+  }
+
+  // Why each chat last changed stage, until the turn that runs on it starts.
+  const stageReasons = new Map<string, string>();
 
   // The prompt a rejoined turn's retry card carries: its thread's last user
   // bubble (the transcript's last user message, rendered).
@@ -1275,8 +1287,7 @@ export const useStore = create<AppState>((rawSet, get) => {
     // still streaming in.
     let rehydrated: Item[] | undefined;
     if (view.running && get().threads[id] === undefined) {
-      const messages = await sessionMessages(id).catch(() => []);
-      rehydrated = resumeMidTurn(transcriptToItems(messages));
+      rehydrated = resumeMidTurn(await storedThread(id).catch(() => []));
     }
     set((s) => {
       // A mid-turn chat (`running`) keeps its live in-memory thread + info; a
@@ -1288,7 +1299,7 @@ export const useStore = create<AppState>((rawSet, get) => {
       if (view.running && s.threads[id] === undefined) {
         seeded = rehydrated;
       } else if (!view.running && s.threads[id] === undefined) {
-        seeded = transcriptToItems(view.messages);
+        seeded = transcriptToItems(view.messages, view.stages);
         if (endsMidTurn(view.messages)) {
           seeded = appendRetryPrompt(
             seeded,
@@ -2066,7 +2077,10 @@ export const useStore = create<AppState>((rawSet, get) => {
         return { plans };
       }),
 
-    ingestStageChanged: (e) =>
+    // The thread is marked when a turn starts on the stage, not here: a stage
+    // can be entered and left again before anything runs on it.
+    ingestStageChanged: (e) => {
+      stageReasons.set(e.session, e.reason);
       set((s) => {
         const move = (info: SessionInfo): SessionInfo => ({
           ...info,
@@ -2074,19 +2088,12 @@ export const useStore = create<AppState>((rawSet, get) => {
           combo: info.combo?.name === e.combo ? { ...info.combo, stage: e.stage } : info.combo,
         });
         const info = s.infos[e.session];
-        const thread = s.threads[e.session];
         return {
           infos: info ? { ...s.infos, [e.session]: move(info) } : s.infos,
           session: s.session?.session_id === e.session ? move(s.session) : s.session,
-          threads:
-            thread !== undefined
-              ? {
-                  ...s.threads,
-                  [e.session]: appendNotice(thread, `${e.combo}: ${e.stage} on ${e.model} (${e.reason})`),
-                }
-              : s.threads,
         };
-      }),
+      });
+    },
 
     ingestPlanMode: (e) =>
       set((s) => {
@@ -2294,7 +2301,7 @@ export const useStore = create<AppState>((rawSet, get) => {
               return {
                 threads: {
                   ...s.threads,
-                  [id]: finalizeAssistant(startTurn(thread, res.user), res.assistant),
+                  [id]: settleReview(thread, res.user, res.assistant),
                 },
               };
             }
@@ -2348,11 +2355,15 @@ export const useStore = create<AppState>((rawSet, get) => {
 
     ingestCodeReviewProgress: (e) =>
       set((s) => {
-        if (!s.codeReview[e.session]) return {}; // no card = not our review
+        const { stage, model } = e;
+        // An auto combo's review has no card, but its models are marked too.
+        const marked = stage && model ? withThread(s, e.session, (t) => markStage(t, { stage, model })) : {};
+        if (!s.codeReview[e.session]) return marked; // no card = not our review
         return {
+          ...marked,
           codeReview: {
             ...s.codeReview,
-            [e.session]: { step: e.step, index: e.index, total: e.total, activity: "" },
+            [e.session]: { step: e.step, index: e.index, total: e.total, activity: "", model },
           },
         };
       }),
@@ -2677,7 +2688,17 @@ export const useStore = create<AppState>((rawSet, get) => {
       chainSteer(id, () => resteerQueued(id));
     },
 
-    ingestTurnStarted: (session) => chainSteer(session, () => steerQueued(session)),
+    ingestTurnStarted: (session) => {
+      const reason = stageReasons.get(session);
+      stageReasons.delete(session);
+      set((s) => {
+        const info = s.infos[session];
+        if (!info) return {};
+        const step = { stage: info.combo?.stage ?? "", model: info.model };
+        return withThread(s, session, (t) => markStage(t, step, reason));
+      });
+      chainSteer(session, () => steerQueued(session));
+    },
 
     ingestInterjected: ({ session: id, text }) =>
       set((s) => {

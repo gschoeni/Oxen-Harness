@@ -18,6 +18,8 @@ import {
   transcriptToItems,
   userMessage,
   type Item,
+  markStage,
+  settleReview,
 } from "./thread";
 import type { ModelErrorDetail } from "../../lib/types";
 import { splitSkillBlock } from "../../lib/skillCommand";
@@ -66,6 +68,60 @@ describe("thread: appendNotice", () => {
     const error = sampleModelError({ status: 502 });
     const next = appendNotice(startTurn([], "hi"), "Model call failed (502) — retrying in 1s", error);
     expect(next[1]).toMatchObject({ kind: "notice", error: { status: 502, model: "claude-opus-4-8" } });
+  });
+});
+
+describe("thread: stage marks", () => {
+  const shape = (items: Item[]) =>
+    items.map((it) =>
+      it.kind === "stage" ? it.steps.map((s) => `${s.stage}:${s.model}`).join("+") : it.kind,
+    );
+  const plan = { stage: "plan", model: "planner" };
+  const build = { stage: "implement", model: "coder" };
+
+  it("marks a turn under its prompt, once per change of stage or model", () => {
+    let t = markStage(startTurn([], "a"), plan, "worth planning");
+    expect(shape(t)).toEqual(["user", "plan:planner", "assistant"]);
+    expect(t[1]).toMatchObject({ reason: "worth planning" });
+    t = markStage(startTurn(finalizeAssistant(t, "ok"), "b"), plan);
+    expect(shape(t).filter((k) => k === "plan:planner")).toHaveLength(1);
+    t = markStage(startTurn(finalizeAssistant(t, "ok"), "c"), build);
+    expect(shape(t).slice(-3)).toEqual(["user", "implement:coder", "assistant"]);
+  });
+
+  it("says when a chat leaves its combo, and nothing in a chat that never had one", () => {
+    const solo = { stage: "", model: "solo" };
+    expect(shape(markStage(startTurn([], "a"), solo))).toEqual(["user", "assistant"]);
+    const t = finalizeAssistant(markStage(startTurn([], "a"), build), "ok");
+    expect(shape(markStage(startTurn(t, "b"), solo)).slice(-2)).toEqual([":solo", "assistant"]);
+  });
+
+  it("puts a review's models on one line, under its request once it settles", () => {
+    let t = finalizeAssistant(markStage(startTurn([], "a"), build), "ok");
+    for (const stage of ["review", "verify", "review"]) t = markStage(t, { stage, model: "finder" });
+    expect(shape(t).slice(-1)).toEqual(["review:finder+verify:finder"]);
+    t = settleReview(t, "Run a code review", "one finding");
+    expect(shape(t).slice(-3)).toEqual(["user", "review:finder+verify:finder", "assistant"]);
+    expect(t[t.length - 1]).toMatchObject({ text: "one finding", streaming: false });
+  });
+
+  it("reads the same from a stored transcript", () => {
+    const t = transcriptToItems(
+      [
+        { role: "user", content: "a" },
+        { role: "assistant", content: "planned" },
+        { role: "user", content: "Run a code review" },
+        { role: "assistant", content: "report" },
+      ],
+      [
+        { message: 0, combo: "frugal", ...plan },
+        { message: 2, combo: "frugal", stage: "review", model: "finder" },
+        { message: 2, combo: "frugal", stage: "verify", model: "checker" },
+      ],
+    );
+    expect(shape(t)).toEqual([
+      "user", "plan:planner", "assistant", "user", "review:finder+verify:checker", "assistant",
+    ]);
   });
 });
 

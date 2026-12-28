@@ -372,7 +372,9 @@ impl SessionService {
                 return Err(harness_agent::plan_mode::PlanModeError::Changed { path }.to_string());
             }
         }
-        let approved = self.approve_plan_on(&mut agent, &plan).await?;
+        let approved = self
+            .approve_plan_on(&mut agent, &plan, "plan approved")
+            .await?;
         Ok(harness_protocol::ApprovedPlan {
             path: approved.path,
             prompt: approved.prompt,
@@ -384,6 +386,7 @@ impl SessionService {
         &self,
         agent: &mut Agent,
         plan: &Path,
+        reason: &str,
     ) -> Result<harness_agent::plan_mode::ApprovedPlan, String> {
         let session = agent.session_id().to_string();
         let root = self.session_workspace(&session);
@@ -393,7 +396,7 @@ impl SessionService {
         self.record_plan_mode(&session, false)?;
         if let Some(mut chat) = self.chat_combo(&session)? {
             chat.plan_approved = true;
-            self.enter_stage(agent, &mut chat, Stage::Implement, "plan approved")
+            self.enter_stage(agent, &mut chat, Stage::Implement, reason)
                 .await?;
         }
         Ok(approved)
@@ -536,14 +539,6 @@ impl SessionService {
                 self.record_plan_mode(&session, true)?;
                 stage = Stage::Plan;
                 reason = "this looks worth planning first";
-                self.sink.emit(ProtocolEvent::Notice {
-                    session: session.clone(),
-                    kind: "plan_check".into(),
-                    text: format!(
-                        "Planning first with {}. Turn plan mode off to skip the plan.",
-                        chat.seat(Stage::Plan).model
-                    ),
-                });
             }
         }
         let planned_by_check = stage == Stage::Plan && !turn.stage.eq(&Stage::Plan);
@@ -612,7 +607,9 @@ impl SessionService {
         // `enter_stage` records the stage; only the one-turn flag is set
         // here, so the move is still announced as a change.
         chat.fix_next = true;
-        self.enter_stage(agent, &mut chat, Stage::Fix, "review found problems")
+        let problems = if findings == 1 { "problem" } else { "problems" };
+        let reason = format!("review found {findings} {problems}");
+        self.enter_stage(agent, &mut chat, Stage::Fix, &reason)
             .await
     }
 
@@ -731,7 +728,10 @@ impl SessionService {
                 if self.over_cap(session, &chat, "running the plan") {
                     return AfterTurn::Wait;
                 }
-                match self.approve_plan_on(&mut agent, &path).await {
+                match self
+                    .approve_plan_on(&mut agent, &path, "plan approved automatically")
+                    .await
+                {
                     Ok(approved) => AfterTurn::Turn(approved.prompt),
                     Err(e) => {
                         notice(

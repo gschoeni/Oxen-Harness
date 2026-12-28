@@ -174,6 +174,25 @@ pub struct SessionView {
     /// HTTP subscriber) can still answer it. Empty when nothing is pending.
     #[serde(default)]
     pub pending: Vec<ProtocolEvent>,
+    /// Which combo stage and model did each stretch of `messages`. Empty for
+    /// a chat that never ran a combo, and while `running`.
+    #[serde(default)]
+    pub stages: Vec<StageRun>,
+}
+
+/// A point in a transcript where the work moved to another combo stage or
+/// model, read back from the usage ledger: it names what answered, not what
+/// was configured.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StageRun {
+    /// Index of the message the work follows (the user message that started
+    /// the turn, or the review's own request).
+    pub message: usize,
+    /// The combo, or empty where the chat went back to a single model.
+    pub combo: String,
+    /// `plan`, `implement`, `review`, `verify`, `fix`, or empty likewise.
+    pub stage: String,
+    pub model: String,
 }
 
 /// A request to run one user turn.

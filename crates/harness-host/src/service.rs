@@ -2300,6 +2300,10 @@ impl SessionService {
                     .map_err(|e| e.to_string())?;
                 SessionView {
                     info: self.info_for(&agent),
+                    stages: crate::stage_log::in_view(
+                        crate::stage_log::read(self.store()?.as_ref(), id)?,
+                        messages.len(),
+                    ),
                     messages,
                     running: false,
                     pending: Vec::new(),
@@ -2314,6 +2318,7 @@ impl SessionService {
                 messages: vec![],
                 running: true,
                 pending: self.pending_for(id),
+                stages: Vec::new(),
             },
         };
         Ok(view)
@@ -2329,6 +2334,12 @@ impl SessionService {
     /// Read-only and never touches the live agent, so it works mid-turn.
     pub fn session_messages(&self, id: &str) -> Result<Vec<serde_json::Value>, String> {
         self.store()?.messages(id).map_err(|e| e.to_string())
+    }
+
+    /// Which combo stage and model did each stretch of a session's stored
+    /// transcript, indexed into [`Self::session_messages`].
+    pub fn session_stages(&self, id: &str) -> Result<Vec<harness_protocol::StageRun>, String> {
+        Ok(crate::stage_log::read(self.store()?.as_ref(), id)?.runs)
     }
 
     /// Permanently delete a chat session: stop any in-flight run first, then
@@ -2510,26 +2521,20 @@ impl SessionService {
                         .await;
                     let prompt = match next {
                         crate::combo::AfterTurn::Wait => return Ok(text),
-                        crate::combo::AfterTurn::Turn(prompt) => {
-                            self.auto_notice(session, "Plan approved automatically. Implementing.");
-                            prompt
-                        }
+                        crate::combo::AfterTurn::Turn(prompt) => prompt,
                         crate::combo::AfterTurn::Review => {
                             reviewed = true;
-                            self.auto_notice(session, "Reviewing what this turn changed.");
                             let review = self.run_code_review(session, None).await;
                             match review {
                                 Ok(review) if review.findings > 0 && self.may_fix(session) => {
-                                    self.auto_notice(
-                                        session,
-                                        &format!(
-                                            "The review found {} problem(s). Fixing them.",
-                                            review.findings
-                                        ),
-                                    );
                                     crate::combo::FIX_PROMPT.to_string()
                                 }
-                                Ok(_) => return Ok(text),
+                                Ok(review) => {
+                                    if review.status == "ok" && review.findings == 0 {
+                                        self.auto_notice(session, "The review found no problems.");
+                                    }
+                                    return Ok(text);
+                                }
                                 // The work is done and saved; a review that
                                 // could not run is reported, not fatal.
                                 Err(e) => {
@@ -3011,6 +3016,7 @@ impl SessionService {
                         total,
                         name,
                         agents,
+                        seat,
                     } => {
                         sink.emit(ProtocolEvent::ReviewProgress {
                             session: sid.clone(),
@@ -3018,6 +3024,8 @@ impl SessionService {
                             index: *index,
                             total: *total,
                             agents: agents.clone(),
+                            stage: seat.as_ref().map(|s| s.stage.clone()),
+                            model: seat.as_ref().map(|s| s.model.clone()),
                         });
                         // A fan-out step opens a lanes panel like spawn_agents.
                         if agents.len() > 1 {

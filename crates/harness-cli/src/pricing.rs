@@ -233,6 +233,7 @@ mod tests {
             crate::theme::Ui::with(false, std::sync::Arc::new(harness_theme::Theme::default()));
         let facts = crate::turn::MeterFacts {
             model: "cold-cache-model".to_string(),
+            stage: None,
             window: 100,
             context_tokens: 10,
             prompt_tokens: 8,

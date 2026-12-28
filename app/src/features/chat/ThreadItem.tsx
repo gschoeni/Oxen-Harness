@@ -10,6 +10,7 @@ import { ApiKeyPrompt } from "./ApiKeyPrompt";
 import { RetryPrompt } from "./RetryPrompt";
 import { ModelErrorNotice } from "./ModelError";
 import { AttachmentImage } from "./AttachmentImage";
+import { StageMark } from "./StageMark";
 import type { Item } from "./thread";
 
 /** Render one thread item: a user bubble, an assistant message (Markdown, or a
@@ -18,7 +19,14 @@ import type { Item } from "./thread";
  *  content re-renders (a long thread re-parsing every Markdown bubble per
  *  update is real jank). Anything time-driven (spinners, elapsed labels) ticks
  *  inside the leaf components. */
-export const ThreadItem = memo(function ThreadItem({ item }: { item: Item }) {
+export const ThreadItem = memo(function ThreadItem({
+  item,
+  worker,
+}: {
+  item: Item;
+  /** The model at work, named beside the activity line of a combo chat. */
+  worker?: string;
+}) {
   if (item.kind === "user") {
     return (
       <div className="msg user">
@@ -47,6 +55,10 @@ export const ThreadItem = memo(function ThreadItem({ item }: { item: Item }) {
     return <div className="msg notice">{item.text}</div>;
   }
 
+  if (item.kind === "stage") {
+    return <StageMark item={item} />;
+  }
+
   if (item.kind === "apikey") {
     return <ApiKeyPrompt item={item} />;
   }
@@ -56,7 +68,7 @@ export const ThreadItem = memo(function ThreadItem({ item }: { item: Item }) {
   }
 
   if (item.kind === "assistant") {
-    return <AssistantBubble item={item} />;
+    return <AssistantBubble item={item} worker={worker} />;
   }
 
   return <ToolCall item={item} />;
@@ -87,7 +99,13 @@ function UserText({ text }: { text: string }) {
  *  cost of a fast stream, and nobody reads faster than ten repaints a second. */
 const STREAM_MARKDOWN_MS = 100;
 
-function AssistantBubble({ item }: { item: Extract<Item, { kind: "assistant" }> }) {
+function AssistantBubble({
+  item,
+  worker,
+}: {
+  item: Extract<Item, { kind: "assistant" }>;
+  worker?: string;
+}) {
   // Throttle only while streaming: the moment the bubble settles, the final
   // text must render at once (not up to 100 ms later), so the settled item
   // bypasses the throttled value entirely.
@@ -106,7 +124,7 @@ function AssistantBubble({ item }: { item: Extract<Item, { kind: "assistant" }> 
           reads the live text, not the throttled one, so it flips to "writing"
           on the first token. */}
       {item.streaming && (
-        <ThinkingIndicator writing={!!item.text} trailing={!!item.text} />
+        <ThinkingIndicator writing={!!item.text} trailing={!!item.text} worker={worker} />
       )}
     </div>
   );

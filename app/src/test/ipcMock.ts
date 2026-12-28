@@ -32,6 +32,7 @@ import type {
   StartProjectInput,
   SessionInfo,
   SessionView,
+  StageRun,
   Theme,
   ThemeSummary,
   AgentSummary,
@@ -286,6 +287,7 @@ export const modelUsageBreakdown = vi.fn(async () => ({
 export const sessionTreeUsage = vi.fn(async () => null as UsageBreakdown | null);
 export const dailyUsage = vi.fn(async () => [] as { date: string; prompt_tokens: number; completion_tokens: number }[]);
 export const sessionMessages = vi.fn(async () => [] as unknown[]);
+export const sessionStages = vi.fn(async () => [] as StageRun[]);
 export const toolDefinitions = vi.fn(async () => [] as unknown[]);
 export const listTools = vi.fn(async () => [] as unknown[]);
 export const setToolEnabled = vi.fn(async () => {});
@@ -985,6 +987,7 @@ export function resetIpc() {
   });
   dailyUsage.mockReset().mockResolvedValue([]);
   sessionMessages.mockReset().mockResolvedValue([]);
+  sessionStages.mockReset().mockResolvedValue([]);
   toolDefinitions.mockReset().mockResolvedValue([]);
   listTools.mockReset().mockResolvedValue([]);
   setToolEnabled.mockReset().mockResolvedValue(undefined);

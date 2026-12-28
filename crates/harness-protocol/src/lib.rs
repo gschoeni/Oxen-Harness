@@ -22,7 +22,7 @@ pub use dto::{
     MediaItem, MediaModelSummary, MediaNamespace, MediaProgress, MediaSource, MediaUpload,
     MemoryHog, MemoryNotice, MemoryStatus, MemorySystem, Question, QuestionAnswer, RenameRequest,
     ReviewResult, RewindFileAction, RewindFileChange, RewindOutcome, RewindPlan, RewindPoint,
-    RewindRequest, RewindUndoRequest, SessionInfo, SessionView, StudyAnswerRequest,
+    RewindRequest, RewindUndoRequest, SessionInfo, SessionView, StageRun, StudyAnswerRequest,
     StudyAnswerResult, StudyBatch, StudyBatchRequest, StudyFlagRequest, StudyGrade, StudyProfile,
     StudyQuestion, StudyTerritory, TaskSummary, ThreadEntry, ThreadSnapshot, TurnRequest,
     TurnResponse, UsageReport, UsageReportRow,
