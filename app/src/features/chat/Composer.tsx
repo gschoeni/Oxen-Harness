@@ -281,12 +281,12 @@ export function Composer({
 // The permission picker stays live mid-turn — switching it is how a run stops
 // (or starts) asking. Code review is the `/code-review` slash command.
 const ComposerToolbar = memo(function ComposerToolbar({ busy }: { busy: boolean }) {
+  const onCombo = useStore((s) => !!s.session?.combo);
   return (
     <div className="composer-toolbar">
       <ModelPicker disabled={busy} />
-      <StagePicker disabled={busy} />
+      {onCombo ? <StagePicker disabled={busy} /> : <PlanModeButton disabled={busy} />}
       <ServiceTierPicker disabled={busy} />
-      <PlanModeButton disabled={busy} />
       {advancedSettingsEnabled() && <CompressionPicker disabled={busy} />}
       <PermissionPicker />
       <StudyButton busy={busy} />

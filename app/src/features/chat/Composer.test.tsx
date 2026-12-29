@@ -12,7 +12,7 @@ import { resetAll, setFeatureFlags } from "../../test/utils";
 import { Composer, attachmentCountLabel } from "./Composer";
 import { ModelPicker } from "./ModelPicker";
 import { useStore } from "../../lib/store";
-import { sampleSession } from "../../test/ipcMock";
+import { comboInfo, sampleSession, setPlanMode, approvePlan } from "../../test/ipcMock";
 
 beforeEach(resetAll);
 afterEach(() => {
@@ -212,6 +212,34 @@ describe("composer typing", () => {
 describe("composer toolbar", () => {
   const props = { onSend: () => {}, onStop: () => {}, onAttach: () => {} };
   afterEach(() => setFeatureFlags());
+
+  it("uses one combo control for planning and approval, even after reload", async () => {
+    useStore.setState({ session: { ...sampleSession, combo: comboInfo("plan"), plan_mode: true } });
+    mount([]);
+    expect(screen.queryByRole("button", { name: "Plan" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Planning" }));
+    await userEvent.click(screen.getByRole("option", { name: /Approve/ }));
+    expect(approvePlan).toHaveBeenCalledWith(sampleSession.session_id, undefined, undefined);
+  });
+
+  it("keeps a way out of a read-only combo without offering implementation", async () => {
+    const combo = comboInfo("plan");
+    combo.seats = combo.seats.filter((s) => s.stage === "plan");
+    useStore.setState({ session: { ...sampleSession, combo, plan_mode: true } });
+    mount([]);
+    await userEvent.click(screen.getByRole("button", { name: "Planning" }));
+    expect(screen.queryByRole("option", { name: /Approve/ })).toBeNull();
+    await userEvent.click(screen.getByText("Leave plan mode"));
+    expect(setPlanMode).toHaveBeenCalledWith(sampleSession.session_id, false);
+  });
+
+  it("offers Plan once, inside the active combo menu", async () => {
+    useStore.setState({ session: { ...sampleSession, combo: comboInfo() } });
+    mount([]);
+    expect(screen.queryByRole("button", { name: "Plan" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Implement" }));
+    expect(screen.getByRole("option", { name: /Plan/ })).toBeInTheDocument();
+  });
 
   it("keeps model and permissions but not the compression picker by default", () => {
     useStore.setState({ session: sampleSession });

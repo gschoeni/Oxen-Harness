@@ -391,11 +391,3 @@ p.combo-problems {
 .spend-sort button[aria-pressed="true"]::after {
   content: " ↓" / "";
 }
-
-/* Review and verify in the stage menu: shown for their models, not pickable. */
-.stage-info {
-  display: flex;
-  justify-content: space-between;
-  gap: var(--space-3);
-  text-align: left;
-}

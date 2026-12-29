@@ -62,6 +62,7 @@ export function ModelPicker({
 
   // Who makes each catalog model, so a search for "anthropic" finds Claude.
   const [developers, setDevelopers] = useState<Map<string, string>>(new Map());
+  const [details, setDetails] = useState(false);
   const [query, setQuery] = useState("");
   const [refreshError, setRefreshError] = useState<string | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -253,7 +254,7 @@ export function ModelPicker({
       )}
 
       {open && (
-        <Menu className="picker-menu">
+        <Menu className="picker-menu model-menu">
           {/* Only the model list scrolls — "Manage models…" below stays pinned
               so it's never pushed off-screen by a long catalog. */}
           <input
@@ -270,26 +271,27 @@ export function ModelPicker({
           <div className="picker-scroll">
             {shownCombos.length > 0 && (
               <>
-                <MenuHead aside={unit}>Model combos</MenuHead>
+                <MenuHead aside={
+                  <button type="button" className="combo-details" aria-expanded={details}
+                    onClick={() => setDetails(!details)}>
+                    {details ? "Hide details" : "Show details"}
+                  </button>
+                }>Model combos</MenuHead>
                 {shownCombos.map((l) => (
                   <MenuItem
                     key={`${l.scope}:${l.name}`}
                     active={l.name === combo?.name}
-                    className="combo-option"
-                    name={
-                      <>
-                        {l.name} <small>{stepLabel(l)}</small>
-                        {l.auto && <small title="Runs enabled steps without stopping">auto</small>}
-                      </>
-                    }
-                    description={
+                    className={details ? "combo-option" : "combo-summary"}
+                    name={<>{l.name}{l.auto && <small>Auto</small>}</>}
+                    hint={!details ? stepLabel(l) : undefined}
+                    description={details && (
                       <ComboStages
                         combo={l}
                         current={l.name === combo?.name ? combo.stage : undefined}
                         modelName={modelName}
                         price={price}
                       />
-                    }
+                    )}
                     title={l.scope === "project" ? "Saved with this project" : undefined}
                     onSelect={() => pickCombo(l.name)}
                   />
@@ -297,7 +299,7 @@ export function ModelPicker({
               </>
             )}
             {cloudHead && (
-              <MenuHead aside={!shownCombos.length && unit}>Cloud models</MenuHead>
+              <MenuHead aside={unit}>Cloud models</MenuHead>
             )}
             {cloudModels.length === 0 && (
               <div className="menu-empty">None yet. They appear once the catalog loads.</div>

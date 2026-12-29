@@ -1153,7 +1153,7 @@
 .composer-toolbar .composer-study {
   margin-left: auto;
   gap: var(--space-1);
-  color: var(--accent);
+  color: var(--text-secondary);
 }
 /* In a narrow panel the pickers wrap to a second row; one still too wide for
    its row ellipsizes its label rather than overflowing. */
@@ -1209,8 +1209,7 @@
 .picker-menu {
   bottom: calc(100% + var(--space-1));
   left: 0;
-  /* Wide enough for a combo's stage, a long model name and a price pair. */
-  min-width: 440px;
+  min-width: min(440px, calc(100vw - var(--space-4) * 2));
   max-width: min(520px, calc(100vw - var(--space-4) * 2));
   /* Let the scroll region own the overflow so the footer stays pinned. */
   display: flex;
@@ -1237,6 +1236,31 @@
 .combo-option .menu-check {
   margin-top: var(--space-half);
 }
+.combo-details {
+  border: 0;
+  background: none;
+  padding: 0;
+  font: inherit;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.combo-details:hover,
+.combo-details:focus-visible {
+  color: var(--accent);
+}
+.stage-menu {
+  min-width: min(300px, calc(100vw - var(--space-4) * 2));
+  overflow-y: auto;
+}
+.stage-menu .menu-hint,
+.combo-summary .menu-hint {
+  font-family: var(--font-ui);
+  max-width: 58%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.combo-summary .menu-name small,
 .combo-option .menu-name small {
   margin-left: var(--space-2);
   font-size: var(--text-3xs);

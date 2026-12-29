@@ -16,7 +16,6 @@ export function PlanModeButton({ disabled }: { disabled: boolean }) {
   const combo = useStore((s) => s.session?.combo);
   const planner = useStore((s) => s.session?.combo?.seats.find((seat) => seat.stage === "plan")?.model);
   const changePlanMode = useStore((s) => s.changePlanMode);
-  const approvePlan = useStore((s) => s.approvePlan);
   const ingestNotice = useStore((s) => s.ingestNotice);
   const { open, setOpen, ref } = useMenuState();
   const [busy, setBusy] = useState(false);
@@ -66,21 +65,42 @@ export function PlanModeButton({ disabled }: { disabled: boolean }) {
 
       {on && open && session && (
         <Menu className="picker-menu">
-          <MenuHead>Plan mode · the tree is read-only</MenuHead>
-          {canImplement && <MenuItem
-            checkSlot={<Check size={15} className="menu-check" />}
-            name="Approve the newest plan and run it"
-            description="Unlocks the tree and hands the plan over"
-            onSelect={() => run("approve the plan", () => approvePlan(session))}
-          />}
-          <MenuItem
-            checkSlot={<X size={15} className="menu-check" />}
-            name="Leave plan mode"
-            description="Unlocks the tree; no plan is approved"
-            onSelect={() => run("leave plan mode", () => changePlanMode(false))}
-          />
+          <PlanActions canImplement={canImplement} run={run} />
         </Menu>
       )}
     </div>
+  );
+}
+
+
+/** The approval card may be dismissed or lost on reload. Keep both exits
+ *  available wherever the composer shows the read-only state. */
+export function PlanActions({ canImplement, run }: {
+  canImplement: boolean;
+  run: (what: string, action: () => Promise<void>) => void;
+}) {
+  const session = useStore((s) => s.session?.session_id);
+  const approvePlan = useStore((s) => s.approvePlan);
+  const changePlanMode = useStore((s) => s.changePlanMode);
+  if (!session) return null;
+  return (
+    <>
+      <MenuHead>Planning · read-only</MenuHead>
+      {canImplement && (
+        <MenuItem
+          checkSlot={<Check size={15} className="menu-check" />}
+          name="Approve and run"
+          title="Run the latest plan and allow edits"
+          onSelect={() => run("approve the plan", () => approvePlan(session))}
+        />
+      )}
+      <MenuItem
+        manage
+        checkSlot={<X size={15} className="menu-check" />}
+        name="Leave plan mode"
+        title="Unlock without approving the plan"
+        onSelect={() => run("leave plan mode", () => changePlanMode(false))}
+      />
+    </>
   );
 }

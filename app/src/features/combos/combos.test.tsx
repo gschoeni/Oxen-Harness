@@ -45,6 +45,9 @@ describe("ModelPicker: combos", () => {
     await userEvent.click(screen.getByText("Claude Opus 4.8"));
 
     const row = await screen.findByText("frugal");
+    expect(screen.getByText("Plan → Implement → Review")).toBeInTheDocument();
+    expect(document.querySelector(".combo-option-stage")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Show details" }));
     // A line per stage: its model, by name where it has one, and what it costs.
     const stages = [...document.querySelectorAll(".combo-option-stage")].map((s) => s.textContent);
     expect(stages).toEqual(["PlanBig Planner$3in$15out", "Implementcodernot in catalog", "Reviewfindernot in catalog"]);
@@ -191,21 +194,17 @@ describe("StagePicker", () => {
     expect(container).toBeEmptyDOMElement();
   });
 
-  it("shows the stage, lists every stage with its model, and moves the chat by hand", async () => {
+  it("shows selectable stages and a single review action", async () => {
     open({ model: "coder", combo: ipc.comboInfo() });
     render(<StagePicker disabled={false} />);
     await userEvent.click(screen.getByText("Implement"));
-    // Only the stages a chat can sit in are choices; review and verify are
-    // listed for their models and how to run them.
     const choices = screen.getAllByRole("option").map((o) => o.textContent ?? "");
     expect(choices).toHaveLength(4);
-    expect(choices[3]).toContain("Review changes now");
+    expect(choices[3]).toContain("Review changes");
     expect(choices.slice(0, 3).map((c) => /^(Plan|Implement|Fix)/.exec(c)?.[0])).toEqual(["Plan", "Implement", "Fix"]);
-    expect(screen.getByText("run with /code-review")).toBeInTheDocument();
-    expect(screen.getByText(/Verify checks each finding is real/)).toBeInTheDocument();
+    expect(screen.getByTitle("Verify with finder")).toHaveTextContent("Review changes");
     const fix = screen.getByRole("option", { name: /Fix/ });
     expect(within(fix).getByText("coder")).toBeInTheDocument();
-    expect(within(fix).getByText("fixes the findings you choose")).toBeInTheDocument();
     await userEvent.click(fix);
 
     expect(ipc.setSessionStage).toHaveBeenCalledWith(SESSION, "fix");
@@ -250,7 +249,7 @@ describe("PlanModeButton", () => {
     open({ plan_mode: true });
     render(<PlanModeButton disabled={false} />);
     await userEvent.click(screen.getByRole("button", { name: "Planning" }));
-    await userEvent.click(screen.getByText("Approve the newest plan and run it"));
+    await userEvent.click(screen.getByText("Approve and run"));
     // No card means no path: the backend approves the newest plan on disk.
     expect(ipc.approvePlan).toHaveBeenCalledWith(SESSION, undefined, undefined);
     await waitFor(() =>

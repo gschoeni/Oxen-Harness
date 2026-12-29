@@ -1,21 +1,20 @@
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import { ChevronDown, Milestone } from "lucide-react";
+import { ChevronDown, ScanSearch, Settings2 } from "lucide-react";
 import { Button } from "../../components/ui";
 import { Menu, MenuHead, MenuItem, MenuSep, useMenuState } from "../../components/ui/Menu";
-import { MANUAL_STAGES, STAGE_BLURB, stageName } from "../../lib/combos";
+import { MANUAL_STAGES, stageName } from "../../lib/combos";
 import { useStore } from "../../lib/store";
+import { PlanActions } from "./PlanModeButton";
+import { useModelName } from "../../lib/useModelName";
 import { ComboBuilder } from "./ComboBuilder";
 import type { ComboStage } from "../../lib/types";
 
-/** Beside the model picker, for a chat on a combo: the stage it is in, and
- *  a menu of every stage with the model it runs on. The harness moves between
- *  stages by itself (plan mode, a plan approved, a review's findings); this
- *  is for moving by hand, to the stages a chat can sit in. Plan is plan mode
- *  (the tree locks); review and verify are listed for their models but run
- *  only when a review is asked for. Hidden for a chat on a single model. */
+/** One control for the active combo step and the plan-mode lock. */
 export function StagePicker({ disabled }: { disabled: boolean }) {
   const combo = useStore((s) => s.session?.combo);
+  const planning = useStore((s) => !!s.session?.plan_mode);
+  const modelName = useModelName();
   const changeStage = useStore((s) => s.changeStage);
   const { open, setOpen, ref } = useMenuState();
   const [busy, setBusy] = useState(false);
@@ -30,24 +29,27 @@ export function StagePicker({ disabled }: { disabled: boolean }) {
   }, [open, loadCombos]);
 
   if (!combo) return null;
-  const reviews = combo.seats.some((seat) => seat.stage === "review");
+  const reviewer = combo.seats.find((s) => s.stage === "review");
+  const verifier = combo.seats.find((s) => s.stage === "verify");
+  const canImplement = combo.seats.some((s) => s.stage === "implement");
 
-  async function pick(stage: ComboStage) {
-    if (stage === combo?.stage) {
-      setOpen(false);
-      return;
-    }
+  async function run(what: string, action: () => Promise<void>) {
     setBusy(true);
     setError(null);
     try {
-      await changeStage(stage);
+      await action();
       setOpen(false);
     } catch (e) {
       // Stay open on a failure: which model a chat is on must not be a guess.
-      setError(`Couldn't switch stage: ${String(e)}`);
+      setError(`Couldn't ${what}: ${String(e)}`);
     } finally {
       setBusy(false);
     }
+  }
+
+  function pick(stage: ComboStage) {
+    if (stage === combo?.stage && stage !== "plan") setOpen(false);
+    else void run("switch stage", () => changeStage(stage));
   }
 
   const current = combo.seats.find((s) => s.stage === combo.stage);
@@ -58,7 +60,7 @@ export function StagePicker({ disabled }: { disabled: boolean }) {
         type="button"
         size="sm"
         variant="ghost"
-        className="picker-btn picker-accent"
+        className={`picker-btn ${planning ? "picker-accent" : ""}`}
         onClick={() => setOpen((o) => !o)}
         disabled={disabled || busy}
         title={
@@ -69,54 +71,49 @@ export function StagePicker({ disabled }: { disabled: boolean }) {
         aria-haspopup="listbox"
         aria-expanded={open}
       >
-        <Milestone size={13} />
-        <span className="picker-label">{stageName(combo.stage)}</span>
+        <span className="picker-label">{planning ? "Planning" : stageName(combo.stage)}</span>
         <ChevronDown size={13} className="picker-caret" />
       </Button>
 
       {open && (
-        <Menu className="picker-menu">
-          <MenuHead aside={combo.auto && "runs without stopping"}>{combo.name} · stages</MenuHead>
-          {combo.seats
-            .filter((seat) => MANUAL_STAGES.includes(seat.stage))
-            .map((seat) => (
-              <MenuItem
-                key={seat.stage}
-                active={seat.stage === combo.stage}
-                name={stageName(seat.stage)}
-                description={STAGE_BLURB[seat.stage]}
-                title={[seat.model, seat.effort && `${seat.effort} effort`, seat.tier].filter(Boolean).join(" · ")}
-                hint={<span className="menu-rate-note">{seat.model}</span>}
-                onSelect={() => pick(seat.stage)}
-              />
-            ))}
-          {reviews && <MenuHead aside="run with /code-review">Review</MenuHead>}
-          {combo.seats
-            .filter((seat) => !MANUAL_STAGES.includes(seat.stage))
-            .map((seat) => (
-              <div className="menu-empty stage-info" key={seat.stage}>
-                <span>
-                  {stageName(seat.stage)} {STAGE_BLURB[seat.stage]}
-                </span>
-                <span className="menu-rate-note">{seat.model}</span>
-              </div>
-            ))}
-          {(reviews || saved) && <MenuSep />}
-          {reviews && (
+        <Menu className="picker-menu stage-menu">
+          {planning ? (
+            <PlanActions canImplement={canImplement} run={run} />
+          ) : (
+            <>
+              <MenuHead aside={combo.auto && "Auto"}>{combo.name}</MenuHead>
+              {combo.seats.filter((seat) => MANUAL_STAGES.includes(seat.stage)).map((seat) => (
+                <MenuItem
+                  key={seat.stage}
+                  active={seat.stage === combo.stage}
+                  name={stageName(seat.stage)}
+                  title={[seat.model, seat.effort && `${seat.effort} effort`, seat.tier].filter(Boolean).join(" · ")}
+                  hint={modelName(seat.model)}
+                  onSelect={() => pick(seat.stage)}
+                />
+              ))}
+            </>
+          )}
+          {reviewer && (
             <MenuItem
               manage
-              name="Review changes now"
+              checkSlot={<ScanSearch size={15} className="menu-check" />}
+              name="Review changes"
+              hint={modelName(reviewer.model)}
+              title={verifier ? `Verify with ${modelName(verifier.model)}` : undefined}
               onSelect={() => {
                 setOpen(false);
                 startReview();
               }}
             />
           )}
+          {saved && <MenuSep />}
           {saved && (
             <MenuItem
               manage
+              checkSlot={<Settings2 size={15} className="menu-check" />}
               name="Edit combo steps…"
-              description={saved.scope === "project" ? "Saved with this project" : "Saved for all your projects"}
+              title={saved.scope === "project" ? "Saved with this project" : "Saved for all your projects"}
               onSelect={() => {
                 setOpen(false);
                 setEditing(true);
