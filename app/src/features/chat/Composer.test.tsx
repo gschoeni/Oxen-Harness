@@ -12,7 +12,7 @@ import { resetAll, setFeatureFlags } from "../../test/utils";
 import { Composer, attachmentCountLabel } from "./Composer";
 import { ModelPicker } from "./ModelPicker";
 import { useStore } from "../../lib/store";
-import { comboInfo, sampleSession, setPlanMode, approvePlan } from "../../test/ipcMock";
+import { comboInfo, sampleSession, setPlanMode, approvePlan, pendingPlan } from "../../test/ipcMock";
 
 beforeEach(resetAll);
 afterEach(() => {
@@ -213,13 +213,16 @@ describe("composer toolbar", () => {
   const props = { onSend: () => {}, onStop: () => {}, onAttach: () => {} };
   afterEach(() => setFeatureFlags());
 
-  it("uses one combo control for planning and approval, even after reload", async () => {
-    useStore.setState({ session: { ...sampleSession, combo: comboInfo("plan"), plan_mode: true } });
+  it("restores this chat's plan for inspection before approval", async () => {
+    const session = { ...sampleSession, combo: comboInfo("plan"), plan_mode: true };
+    useStore.setState({ session });
+    pendingPlan.mockResolvedValueOnce({ path: "p.md", text: "Build a cache" });
     mount([]);
-    expect(screen.queryByRole("button", { name: "Plan" })).toBeNull();
-    await userEvent.click(screen.getByRole("button", { name: "Planning" }));
-    await userEvent.click(screen.getByRole("option", { name: /Approve/ }));
-    expect(approvePlan).toHaveBeenCalledWith(sampleSession.session_id, undefined, undefined);
+    expect(screen.queryByRole("button", { name: "Planning" })).toBeNull();
+    expect(await screen.findByText("Build a cache")).toBeInTheDocument();
+    expect(approvePlan).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Approve and run" }));
+    expect(approvePlan).toHaveBeenCalledWith(session.session_id, "p.md", "Build a cache");
   });
 
   it("keeps a way out of a read-only combo without offering implementation", async () => {
@@ -227,18 +230,32 @@ describe("composer toolbar", () => {
     combo.seats = combo.seats.filter((s) => s.stage === "plan");
     useStore.setState({ session: { ...sampleSession, combo, plan_mode: true } });
     mount([]);
-    await userEvent.click(screen.getByRole("button", { name: "Planning" }));
-    expect(screen.queryByRole("option", { name: /Approve/ })).toBeNull();
-    await userEvent.click(screen.getByText("Leave plan mode"));
+    expect(screen.getByText(/Read-only/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Approve/ })).toBeNull();
+    await userEvent.click(screen.getByText("Exit plan mode"));
     expect(setPlanMode).toHaveBeenCalledWith(sampleSession.session_id, false);
   });
 
-  it("offers Plan once, inside the active combo menu", async () => {
-    useStore.setState({ session: { ...sampleSession, combo: comboInfo() } });
-    mount([]);
-    expect(screen.queryByRole("button", { name: "Plan" })).toBeNull();
-    await userEvent.click(screen.getByRole("button", { name: "Implement" }));
-    expect(screen.getByRole("option", { name: /Plan/ })).toBeInTheDocument();
+  it("distinguishes auto handoff from waiting for approval", () => {
+    const combo = { ...comboInfo("plan"), auto: true };
+    useStore.setState({ session: { ...sampleSession, combo, plan_mode: true } });
+    render(<Composer {...props} busy />);
+    expect(screen.getByText(/automatically/)).toHaveTextContent("coder");
+    expect(screen.queryByRole("button", { name: /Approve/ })).toBeNull();
+    expect(pendingPlan).not.toHaveBeenCalled();
+  });
+
+  it("keeps overrides in combo options and shows progress as status", async () => {
+    const combo = { ...comboInfo(), auto: true };
+    useStore.setState({ session: { ...sampleSession, model: "coder", combo } });
+    const { rerender } = render(<Composer {...props} busy={false} />);
+    expect(screen.queryByRole("button", { name: "Implement" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Combo options" }));
+    expect(screen.getByRole("option", { name: /Plan first/ })).toBeInTheDocument();
+    await userEvent.keyboard("{Escape}");
+    rerender(<Composer {...props} busy />);
+    expect(screen.getByRole("status")).toHaveTextContent("Implementing");
+    expect(screen.getByRole("status")).toHaveTextContent("coder");
   });
 
   it("keeps model and permissions but not the compression picker by default", () => {

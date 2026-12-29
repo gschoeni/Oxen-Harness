@@ -1,14 +1,20 @@
 # Project Status & Roadmap
 
 **Purpose:** Where we are, what's next, what's done. Pull this in for any working session.
-**Updated:** 2026-12-28
+**Updated:** 2026-12-29
 
 ---
 
+## Desktop planning controls — 2026-12-29
+
+The composer shows the read-only state and exit next to the draft. Approval
+requires a visible plan. On reload the app can restore the plan from this
+chat's last turn. Combo options are separate from progress.
+
 ## Model combo steps — 2026-12-28
 
-Choose Plan, Implement and Review in the desktop builder, the chat stage
-menu or `/combo steps`. Plan and Implement start enabled. Review is optional
+Choose Plan, Implement and Review in the desktop builder, the chat’s Combo
+options menu or `/combo steps`. Plan and Implement start enabled. Review is optional
 and adds verification, with fixes available when Implement is enabled.
 
 ## First full evaluation review — 2026-12-27

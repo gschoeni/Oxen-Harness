@@ -789,6 +789,14 @@ a stronger model, and saves everything under `generations/` in the project
 
 ### Plan mode
 
+On desktop, choose **Plan first** before sending a request. In a combo,
+find it under **Combo options** beside the model name. The read-only bar
+explains whether implementation waits for approval or starts automatically.
+**Keep planning** collapses the draft. **View plan** brings it back.
+**Approve and run** starts implementation from the displayed plan.
+**Exit plan mode** leaves without running it. After a reload, the desktop
+can show the plan written in this chat's last turn.
+
 `/plan` holds the working tree read-only — no edits, writes, state-changing
 git, or shell commands that change anything, in every permission mode — and
 asks the model to explore and write a decision-complete plan (Context,
@@ -816,13 +824,13 @@ where its judgement matters:
 
 **Plan and Implement** are on by default, including for older saved combos
 without a `steps` list. Review adds calls for finding and verifying problems.
-Enable it in **Edit combo steps…** in the chat's stage menu or with
+Enable it in **Edit combo steps…** under **Combo options** or with
 `/combo steps`. Naming a reviewer inline also enables Review unless you give
 an explicit list such as `steps=implement+review`. Turning a step off keeps
 its model settings for later.
 
 Keep at least one step. Plan alone stays read-only. Implement alone skips
-the planning check. With Implement off, use **Review changes now** or
+the planning check. With Implement off, use **Review changes** or
 `/code-review` to inspect an existing diff without starting fixes. If the
 chat was already planning, leave plan mode explicitly to unlock it.
 

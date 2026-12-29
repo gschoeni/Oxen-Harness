@@ -177,7 +177,7 @@ describe("StagePicker", () => {
     open({ combo: ipc.comboInfo() });
     const sendDraft = vi.fn();
     render(<form onSubmit={sendDraft}><StagePicker disabled={false} /></form>);
-    await userEvent.click(screen.getByText("Implement"));
+    await userEvent.click(screen.getByRole("button", { name: "Combo options" }));
     await userEvent.click(await screen.findByText("Edit combo steps…"));
     await userEvent.click(screen.getByRole("checkbox", { name: "Review" }));
     await userEvent.click(screen.getByText("Save and use"));
@@ -197,7 +197,7 @@ describe("StagePicker", () => {
   it("shows selectable stages and a single review action", async () => {
     open({ model: "coder", combo: ipc.comboInfo() });
     render(<StagePicker disabled={false} />);
-    await userEvent.click(screen.getByText("Implement"));
+    await userEvent.click(screen.getByRole("button", { name: "Combo options" }));
     const choices = screen.getAllByRole("option").map((o) => o.textContent ?? "");
     expect(choices).toHaveLength(4);
     expect(choices[3]).toContain("Review changes");
@@ -218,7 +218,7 @@ describe("StagePicker", () => {
     open({ model: "coder", combo: ipc.comboInfo() });
     ipc.setSessionStage.mockRejectedValueOnce("finish the current turn to switch models");
     render(<StagePicker disabled={false} />);
-    await userEvent.click(screen.getByText("Implement"));
+    await userEvent.click(screen.getByRole("button", { name: "Combo options" }));
     await userEvent.click(screen.getByRole("option", { name: /Plan/ }));
     expect(await screen.findByRole("alert")).toHaveTextContent("finish the current turn");
     expect(useStore.getState().session?.combo?.stage).toBe("implement");
@@ -226,43 +226,19 @@ describe("StagePicker", () => {
 });
 
 describe("PlanModeButton", () => {
-  it("turns plan mode on and off for the chat in view", async () => {
+  it("enters read-only planning without sending a prompt", async () => {
     open();
     render(<PlanModeButton disabled={false} />);
-    const button = screen.getByRole("button", { name: "Plan" });
-    expect(button).toHaveAttribute("aria-pressed", "false");
-    await userEvent.click(button);
+    await userEvent.click(screen.getByRole("button", { name: "Plan first" }));
     expect(ipc.setPlanMode).toHaveBeenCalledWith(SESSION, true);
-    const planning = await screen.findByRole("button", { name: "Planning" });
-    expect(planning).toHaveAttribute("aria-pressed", "true");
-    expect(planning).toHaveClass("picker-accent");
-
-    useStore.setState({ plans: { [SESSION]: { session: SESSION, path: "p.md", text: "# p" } } });
-    // While planning, the button opens the two ways out.
-    await userEvent.click(planning);
-    await userEvent.click(screen.getByText("Leave plan mode"));
-    expect(ipc.setPlanMode).toHaveBeenLastCalledWith(SESSION, false);
-    // Leaving plan mode puts the waiting plan away with it.
-    await waitFor(() => expect(useStore.getState().plans[SESSION]).toBeUndefined());
-  });
-
-  it("can approve the newest plan when its card is gone (after a reload)", async () => {
-    open({ plan_mode: true });
-    render(<PlanModeButton disabled={false} />);
-    await userEvent.click(screen.getByRole("button", { name: "Planning" }));
-    await userEvent.click(screen.getByText("Approve and run"));
-    // No card means no path: the backend approves the newest plan on disk.
-    expect(ipc.approvePlan).toHaveBeenCalledWith(SESSION, undefined, undefined);
-    await waitFor(() =>
-      expect(ipc.runTurn).toHaveBeenCalledWith(SESSION, "<approved-plan>run it</approved-plan>", []),
-    );
+    expect(ipc.runTurn).not.toHaveBeenCalled();
   });
 
   it("reports a refusal to enter plan mode in the chat", async () => {
     open();
     ipc.setPlanMode.mockRejectedValueOnce("plan mode needs the permission gate");
     render(<PlanModeButton disabled={false} />);
-    const button = screen.getByRole("button", { name: "Plan" });
+    const button = screen.getByRole("button", { name: "Plan first" });
     expect(button.title).toContain("read-only");
     await userEvent.click(button);
     await waitFor(() => {
@@ -277,8 +253,8 @@ describe("PlanModeButton", () => {
 describe("PlanCard", () => {
   const ready = { session: SESSION, path: ".oxen-harness/plans/cache.md", text: "## Approach\n\nAdd the cache." };
 
-  it("shows nothing until a plan is waiting", () => {
-    open({ plan_mode: true });
+  it("stays hidden outside plan mode", () => {
+    open();
     const { container } = render(<PlanCard busy={false} />);
     expect(container).toBeEmptyDOMElement();
   });
@@ -315,7 +291,11 @@ describe("PlanCard", () => {
     expect(ipc.runTurn).not.toHaveBeenCalled();
 
     await userEvent.click(screen.getByRole("button", { name: "Keep planning" }));
-    expect(useStore.getState().plans[SESSION]).toBeUndefined();
+    expect(useStore.getState().plans[SESSION]).toEqual(ready);
+    expect(screen.queryByText("Add the cache.")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Approve and run" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "View plan" }));
+    expect(screen.getByText("Add the cache.")).toBeInTheDocument();
     expect(ipc.setPlanMode).not.toHaveBeenCalled();
   });
 

@@ -872,6 +872,8 @@ export const setSessionStage = (session: string, stage: ComboStage) =>
 /** Turn plan mode on or off: on, the tree is read-only and the model plans. */
 export const setPlanMode = (session: string, on: boolean) =>
   invoke<SessionInfo>("set_plan_mode", { session, on });
+export const pendingPlan = (session: string) =>
+  invoke<Pick<PlanReadyEvent, "path" | "text"> | null>("pending_plan", { session });
 /** Approve a chat's plan (the newest, or the one at `path` in its plans
  *  directory). Pass `text`, the plan as the user was shown it: if the file
  *  has changed since, the call is refused and `plan://ready` arrives again

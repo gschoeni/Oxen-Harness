@@ -342,6 +342,31 @@ impl SessionService {
         Ok(self.info_for(&agent))
     }
 
+    /// Recover only a plan written by this chat's last turn. The newest file
+    /// in a shared workspace might belong to an unrelated conversation.
+    pub async fn pending_plan(
+        &self,
+        session: &str,
+    ) -> Result<Option<harness_protocol::PendingPlan>, String> {
+        if !self.recorded_plan_mode(session)? {
+            return Ok(None);
+        }
+        let arc = self.agent_or_build(session).await?;
+        let Ok(agent) = arc.try_lock() else {
+            // A running turn will announce its own plan when it finishes.
+            return Ok(None);
+        };
+        let root = self.session_workspace(session);
+        let Some(path) = agent.plan_written_this_turn(&root) else {
+            return Ok(None);
+        };
+        let text = harness_agent::plan_mode::read_plan(&path).map_err(|e| e.to_string())?;
+        Ok(Some(harness_protocol::PendingPlan {
+            path: harness_agent::plan_mode::display_plan(&root, &path),
+            text,
+        }))
+    }
+
     /// Approve a chat's plan (the newest on disk, or the one at `path`):
     /// unlock the tree, move the chat's combo to implement, and return the
     /// prompt that runs the plan. The caller sends it as the next turn.

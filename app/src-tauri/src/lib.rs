@@ -354,6 +354,7 @@ pub fn run() -> Result<(), tauri::Error> {
                 commands::combos::set_session_combo,
                 commands::combos::set_session_stage,
                 commands::combos::set_plan_mode,
+                commands::combos::pending_plan,
                 commands::combos::approve_plan,
                 commands::combos::usage_report,
                 commands::models::set_service_tier,

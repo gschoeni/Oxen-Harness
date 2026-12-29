@@ -8,6 +8,7 @@ import { ModelPicker } from "./ModelPicker";
 import { PermissionPicker } from "./PermissionPicker";
 import { ServiceTierPicker } from "./ServiceTierPicker";
 import { StagePicker } from "../combos/StagePicker";
+import { PlanCard } from "../combos/PlanCard";
 import { PlanModeButton } from "../combos/PlanModeButton";
 import { parseSlashCommand, slashSuggestions } from "./slashCommands";
 import { isAudioPath, isImagePath, isVideoPath } from "../../lib/attachments";
@@ -81,6 +82,7 @@ export function Composer({
    *  subagent, which runs on the model it was spawned with. */
   toolbar?: boolean;
 }) {
+  const planning = useStore((s) => toolbar && !!s.session?.plan_mode);
   const [value, setValue] = useState("");
   const [slashIndex, setSlashIndex] = useState(0);
   const ref = useRef<HTMLTextAreaElement>(null);
@@ -131,6 +133,7 @@ export function Composer({
         if (e.defaultPrevented) e.stopPropagation();
       }}
     >
+      {planning && <PlanCard busy={busy} />}
       <div className="composer-inner">
         {attachments.length > 0 && (
           <div className="composer-tray" role="list" aria-label="Attached media">
@@ -181,6 +184,7 @@ export function Composer({
             placeholder={
               busy
                 ? (placeholder?.busy ?? "Queue a message… (sends at the agent's next step)")
+                : planning ? "Describe what to plan or ask for changes…"
                 : (placeholder?.idle ?? "Ask the agent to build, fix, or explain something…")
             }
             onChange={(e) => {
@@ -282,10 +286,11 @@ export function Composer({
 // (or starts) asking. Code review is the `/code-review` slash command.
 const ComposerToolbar = memo(function ComposerToolbar({ busy }: { busy: boolean }) {
   const onCombo = useStore((s) => !!s.session?.combo);
+  const planning = useStore((s) => !!s.session?.plan_mode);
   return (
     <div className="composer-toolbar">
       <ModelPicker disabled={busy} />
-      {onCombo ? <StagePicker disabled={busy} /> : <PlanModeButton disabled={busy} />}
+      {onCombo ? <StagePicker disabled={busy} /> : !planning && <PlanModeButton disabled={busy} />}
       <ServiceTierPicker disabled={busy} />
       {advancedSettingsEnabled() && <CompressionPicker disabled={busy} />}
       <PermissionPicker />

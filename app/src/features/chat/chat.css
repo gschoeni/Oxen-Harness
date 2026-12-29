@@ -1260,6 +1260,18 @@
 .combo-details:focus-visible {
   color: var(--accent);
 }
+.composer-toolbar .combo-controls {
+  gap: 0;
+}
+.combo-status {
+  margin-left: var(--space-2);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  max-width: 26ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .stage-menu {
   min-width: min(300px, calc(100vw - var(--space-4) * 2));
   overflow-y: auto;

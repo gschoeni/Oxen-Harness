@@ -2049,7 +2049,8 @@ export const useStore = create<AppState>((rawSet, get) => {
       // Approve what was on screen: the backend refuses if the file has
       // changed since, and sends the plan again as it reads now.
       const shown = get().plans[session];
-      const approved = await approvePlanIpc(session, shown?.path, shown?.text);
+      if (!shown) throw new Error("Open the plan before approving it.");
+      const approved = await approvePlanIpc(session, shown.path, shown.text);
       get().dismissPlan(session);
       // The bubble says what the user did; the model gets the plan itself.
       set((s) =>

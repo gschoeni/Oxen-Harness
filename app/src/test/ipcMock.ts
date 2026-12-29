@@ -713,6 +713,7 @@ export const deleteCombo = vi.fn(async (_session: string, _name: string): Promis
 export const setSessionCombo = vi.fn(onCombo);
 export const setSessionStage = vi.fn(atStage);
 export const setPlanMode = vi.fn(planMode);
+export const pendingPlan = vi.fn(async (_session: string): Promise<{ path: string; text: string } | null> => null);
 export const approvePlan = vi.fn(
   async (_session: string, path?: string, _text?: string): Promise<ApprovedPlan> => ({
     path: path ?? ".oxen-harness/plans/plan.md",
@@ -968,6 +969,7 @@ export function resetIpc() {
   setSessionCombo.mockReset().mockImplementation(onCombo);
   setSessionStage.mockReset().mockImplementation(atStage);
   setPlanMode.mockReset().mockImplementation(planMode);
+  pendingPlan.mockReset().mockResolvedValue(null);
   approvePlan.mockReset().mockImplementation(async (_session, path) => ({
     path: path ?? ".oxen-harness/plans/plan.md",
     prompt: "<approved-plan>run it</approved-plan>",

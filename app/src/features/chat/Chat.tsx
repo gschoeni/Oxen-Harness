@@ -24,7 +24,6 @@ import { StreamingWrite } from "./StreamingWrite";
 import { isMediaPath } from "../../lib/attachments";
 import { QuestionPrompt } from "../questions/QuestionPrompt";
 import { ApprovalPrompt } from "../approvals/ApprovalPrompt";
-import { PlanCard } from "../combos/PlanCard";
 import { type Item } from "./thread";
 import "./chat.css";
 import { useChatScroll } from "./useChatScroll";
@@ -302,7 +301,6 @@ export function Chat() {
       <MemoryNotices />
       <QuestionPrompt />
       <ApprovalPrompt />
-      <PlanCard busy={running} />
       {started && <TokenMeter />}
       <Composer
         busy={running}

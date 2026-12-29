@@ -1,16 +1,15 @@
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import { ChevronDown, ScanSearch, Settings2 } from "lucide-react";
+import { SlidersHorizontal, ScanSearch, Settings2 } from "lucide-react";
 import { Button } from "../../components/ui";
 import { Menu, MenuHead, MenuItem, MenuSep, useMenuState } from "../../components/ui/Menu";
 import { MANUAL_STAGES, stageName } from "../../lib/combos";
 import { useStore } from "../../lib/store";
-import { PlanActions } from "./PlanModeButton";
 import { useModelName } from "../../lib/useModelName";
 import { ComboBuilder } from "./ComboBuilder";
 import type { ComboStage } from "../../lib/types";
 
-/** One control for the active combo step and the plan-mode lock. */
+/** The label reports progress. Only the adjacent options button changes the combo. */
 export function StagePicker({ disabled }: { disabled: boolean }) {
   const combo = useStore((s) => s.session?.combo);
   const planning = useStore((s) => !!s.session?.plan_mode);
@@ -31,7 +30,7 @@ export function StagePicker({ disabled }: { disabled: boolean }) {
   if (!combo) return null;
   const reviewer = combo.seats.find((s) => s.stage === "review");
   const verifier = combo.seats.find((s) => s.stage === "verify");
-  const canImplement = combo.seats.some((s) => s.stage === "implement");
+
 
   async function run(what: string, action: () => Promise<void>) {
     setBusy(true);
@@ -53,47 +52,46 @@ export function StagePicker({ disabled }: { disabled: boolean }) {
   }
 
   const current = combo.seats.find((s) => s.stage === combo.stage);
+  const status = disabled ? {
+    plan: "Planning", implement: "Implementing", review: "Reviewing", verify: "Verifying", fix: "Fixing",
+  }[combo.stage] : combo.auto ? "Auto" : stageName(combo.stage);
 
   return (
-    <div className="picker" ref={ref}>
+    <div className="picker combo-controls" ref={ref}>
+      {!planning && (
+        <span className="combo-status" role="status" title={current?.model}>
+          {status}{disabled && current && ` · ${modelName(current.model)}`}
+        </span>
+      )}
       <Button
         type="button"
         size="sm"
         variant="ghost"
-        className={`picker-btn ${planning ? "picker-accent" : ""}`}
+        className="picker-btn"
         onClick={() => setOpen((o) => !o)}
         disabled={disabled || busy}
-        title={
-          disabled
-            ? "Finish the current turn to switch stage"
-            : `${stageName(combo.stage)} stage, on ${current?.model ?? "this chat's model"}`
-        }
+        aria-label="Combo options"
+        title={disabled ? "Finish the current turn to change steps" : "Combo options"}
         aria-haspopup="listbox"
         aria-expanded={open}
       >
-        <span className="picker-label">{planning ? "Planning" : stageName(combo.stage)}</span>
-        <ChevronDown size={13} className="picker-caret" />
+        <SlidersHorizontal size={14} />
       </Button>
 
       {open && (
         <Menu className="picker-menu stage-menu">
-          {planning ? (
-            <PlanActions canImplement={canImplement} run={run} />
-          ) : (
-            <>
-              <MenuHead aside={combo.auto && "Auto"}>{combo.name}</MenuHead>
-              {combo.seats.filter((seat) => MANUAL_STAGES.includes(seat.stage)).map((seat) => (
-                <MenuItem
-                  key={seat.stage}
-                  active={seat.stage === combo.stage}
-                  name={stageName(seat.stage)}
-                  title={[seat.model, seat.effort && `${seat.effort} effort`, seat.tier].filter(Boolean).join(" · ")}
-                  hint={modelName(seat.model)}
-                  onSelect={() => pick(seat.stage)}
-                />
-              ))}
-            </>
-          )}
+          <MenuHead aside={combo.auto && "Auto"}>{combo.name}</MenuHead>
+          {!planning && combo.seats.filter((seat) => MANUAL_STAGES.includes(seat.stage)).map((seat) => (
+            <MenuItem
+              key={seat.stage}
+              active={seat.stage === combo.stage}
+              name={seat.stage === "plan" ? "Plan first" : stageName(seat.stage)}
+              title={[seat.model, seat.effort && `${seat.effort} effort`, seat.tier].filter(Boolean).join(" · ")}
+              hint={modelName(seat.model)}
+              onSelect={() => pick(seat.stage)}
+            />
+          ))}
+          {planning && <div className="menu-empty">Exit plan mode to switch steps.</div>}
           {reviewer && (
             <MenuItem
               manage

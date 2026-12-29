@@ -151,6 +151,13 @@ pub struct UsageReportRow {
     pub unpriced_models: Vec<String>,
 }
 
+/// A saved plan a chat can show again before asking for approval.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PendingPlan {
+    pub path: String,
+    pub text: String,
+}
+
 /// An approved plan: where it is, and the prompt that runs it. The client
 /// sends `prompt` as the chat's next turn.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

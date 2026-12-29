@@ -20,12 +20,12 @@ pub use dto::{
     AgentSummary, ApprovalAnswer, ApprovedPlan, Choice, ComboInfo, ComboSeat, InterjectRequest,
     InterjectResponse, LocalMediaModel, LocalMediaStatus, LocalModelProcess, MediaDestination,
     MediaItem, MediaModelSummary, MediaNamespace, MediaProgress, MediaSource, MediaUpload,
-    MemoryHog, MemoryNotice, MemoryStatus, MemorySystem, Question, QuestionAnswer, RenameRequest,
-    ReviewResult, RewindFileAction, RewindFileChange, RewindOutcome, RewindPlan, RewindPoint,
-    RewindRequest, RewindUndoRequest, SessionInfo, SessionView, StageRun, StudyAnswerRequest,
-    StudyAnswerResult, StudyBatch, StudyBatchRequest, StudyFlagRequest, StudyGrade, StudyProfile,
-    StudyQuestion, StudyTerritory, TaskSummary, ThreadEntry, ThreadSnapshot, TurnRequest,
-    TurnResponse, UsageReport, UsageReportRow,
+    MemoryHog, MemoryNotice, MemoryStatus, MemorySystem, PendingPlan, Question, QuestionAnswer,
+    RenameRequest, ReviewResult, RewindFileAction, RewindFileChange, RewindOutcome, RewindPlan,
+    RewindPoint, RewindRequest, RewindUndoRequest, SessionInfo, SessionView, StageRun,
+    StudyAnswerRequest, StudyAnswerResult, StudyBatch, StudyBatchRequest, StudyFlagRequest,
+    StudyGrade, StudyProfile, StudyQuestion, StudyTerritory, TaskSummary, ThreadEntry,
+    ThreadSnapshot, TurnRequest, TurnResponse, UsageReport, UsageReportRow,
 };
 pub use event::{
     ApprovalKind, ApprovalPhase, FleetActivityKind, FleetAgentPhase, FleetSource, LocalPhase,

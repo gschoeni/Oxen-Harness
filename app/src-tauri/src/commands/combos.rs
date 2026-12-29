@@ -80,6 +80,14 @@ pub(crate) async fn set_plan_mode(
     state.set_plan_mode(&session, on).await
 }
 
+#[tauri::command]
+pub(crate) async fn pending_plan(
+    state: State<'_, AppState>,
+    session: String,
+) -> Result<Option<harness_protocol::PendingPlan>, String> {
+    state.pending_plan(&session).await
+}
+
 /// Approve a chat's plan (the newest, or the one at `path` in its plans
 /// directory). `text` is the plan as the user was shown it: if the file has
 /// changed since, nothing is approved and the plan is offered again. The

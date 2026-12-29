@@ -305,6 +305,8 @@ async fn a_chat_on_a_combo_runs_each_stage_on_its_own_model() {
     let plans = workspace.path().join(".oxen-harness/plans");
     std::fs::create_dir_all(&plans).unwrap();
     std::fs::write(plans.join("importer.md"), "## Approach\nPLAN-BODY").unwrap();
+    // Another chat's plan is never offered on reload.
+    assert!(service.pending_plan(&chat).await.unwrap().is_none());
     // A client can only name a plan in the plans directory: approving
     // returns the file's text, so anything else would be a way to read it.
     std::fs::write(workspace.path().join("secret.txt"), "token").unwrap();
@@ -836,5 +838,10 @@ async fn auto_run(
             .info
             .plan_mode
     );
+    let reopened = launch(&server.url(), store, &root, Arc::new(Events::default()));
+    let plan = reopened.pending_plan(&capped).await.unwrap().unwrap();
+    assert_eq!(plan.path, ".oxen-harness/plans/capped.md");
+    assert!(plan.text.contains("CAPPED-PLAN-BODY"));
+    assert!(reopened.pending_plan(&chat).await.unwrap().is_none());
     let _ = home;
 }
