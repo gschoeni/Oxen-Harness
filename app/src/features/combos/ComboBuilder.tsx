@@ -80,6 +80,22 @@ export function ComboBuilder({
     [cloudModels, localModels, rates],
   );
 
+  const stages = enabledStages(combo);
+  const steps = comboSteps(combo);
+  const implementsCode = steps.includes("implement");
+  const canAdvance = implementsCode && steps.length > 1;
+  const hints = {
+    plan: implementsCode ? "When needed" : "Read-only",
+    implement: "Write code",
+    review: "Extra model calls",
+  };
+  let reviewHint = "Review is off. No automatic review, verification or fixes.";
+  if (steps.includes("review")) {
+    reviewHint = combo.auto && implementsCode
+      ? "After edits, review the diff, verify findings and fix confirmed issues."
+      : "Use /code-review to inspect the diff and verify findings.";
+  }
+
   // A model the combo already names stays selectable even when it has left
   // the saved list, so opening an old combo never blanks a stage.
   const optionsFor = (stage: ComboStage): SelectOption[] => {
@@ -90,8 +106,8 @@ export function ComboBuilder({
     return [
       {
         value: INHERIT,
-        label: parent ? (enabledStages(combo).includes(parent) ? `Same as ${parent}` : inherited) : "The chat's model",
-        description: inherited,
+        label: parent && stages.includes(parent) ? `Same as ${parent}` : inherited,
+        description: parent && stages.includes(parent) ? inherited : undefined,
       },
       ...missing,
       ...models,
@@ -99,9 +115,6 @@ export function ComboBuilder({
   };
 
   const taken = combos.filter((l) => l.name !== editing?.name).map((l) => l.name);
-  const steps = comboSteps(combo);
-  const implementsCode = steps.includes("implement");
-  const reviews = steps.includes("review");
   const problems = comboProblems(combo, taken);
 
   async function save() {
@@ -125,6 +138,8 @@ export function ComboBuilder({
         className="combo-builder"
         onSubmit={(e) => {
           e.preventDefault();
+          // React events still reach the composer form through the stage menu portal.
+          e.stopPropagation();
           void save();
         }}
       >
@@ -157,23 +172,18 @@ export function ComboBuilder({
                   onChange={() => setCombo(toggleStep(combo, step))}
                 />
                 <b>{stageName(step)}</b>
-                <small>{step === "plan" ? (implementsCode ? "When needed" : "Read-only")
-                  : step === "implement" ? "Write code" : "Extra model calls"}</small>
+                <small>{hints[step]}</small>
               </label>
             ))}
           </div>
           <p className="combo-lede">
             {!implementsCode && "No code changes. "}
-            {reviews
-              ? combo.auto && implementsCode
-                ? "After edits, review the diff, verify findings and fix confirmed issues."
-                : "Use /code-review to inspect the diff and verify findings."
-              : "Review is off. No automatic review, verification or fixes."}
+            {reviewHint}
           </p>
         </div>
 
         <div className="combo-stages" role="group" aria-label="Stage models">
-          {enabledStages(combo).map((stage) => (
+          {stages.map((stage) => (
             <div className="combo-stage" key={stage}>
               <div className="combo-stage-what">
                 <span className="combo-stage-name">{stageName(stage)}</span>
@@ -192,20 +202,20 @@ export function ComboBuilder({
         </div>
 
         <div className="combo-options">
-          {implementsCode && steps.length > 1 && <label className="combo-check">
-            <input
-              type="checkbox"
-              checked={!!combo.auto}
-              onChange={(e) => setCombo({ ...combo, auto: e.target.checked })}
-            />
-            <span>
-              <b>Run without stopping</b>
-              <small>
-                Advance through enabled steps without asking for approval.
-              </small>
-            </span>
-          </label>}
-          {implementsCode && steps.length > 1 && combo.auto && (
+          {canAdvance && (
+            <label className="combo-check">
+              <input
+                type="checkbox"
+                checked={!!combo.auto}
+                onChange={(e) => setCombo({ ...combo, auto: e.target.checked })}
+              />
+              <span>
+                <b>Run without stopping</b>
+                <small>Advance through enabled steps without asking for approval.</small>
+              </span>
+            </label>
+          )}
+          {canAdvance && combo.auto && (
             <label className="field combo-cap">
               <span className="field-name">Stop at ($)</span>
               <input

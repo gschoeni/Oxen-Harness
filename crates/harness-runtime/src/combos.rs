@@ -178,17 +178,22 @@ impl Steps {
     pub fn includes(&self, stage: Stage) -> bool {
         match stage {
             Stage::Verify => self.0.contains(&Stage::Review),
-            Stage::Fix => self.0.contains(&Stage::Review) && self.0.contains(&Stage::Implement),
+            Stage::Fix => self.reviews_changes(),
             _ => self.0.contains(&stage),
         }
     }
 
-    pub fn label(&self) -> String {
+    pub fn joined(&self, separator: &str) -> String {
         self.0
             .iter()
             .map(|s| s.name())
             .collect::<Vec<_>>()
-            .join(" → ")
+            .join(separator)
+    }
+
+    /// Only an implementing run can generate changes for automatic review.
+    pub fn reviews_changes(&self) -> bool {
+        self.includes(Stage::Implement) && self.includes(Stage::Review)
     }
 
     pub fn starting_stage(&self, locked: bool) -> Stage {
@@ -765,8 +770,7 @@ pub fn follow_up(chat: Option<&ChatCombo>, end: TurnEnd) -> Follow {
     match chat {
         Some(chat)
             if auto
-                && implement
-                && chat.combo.steps.includes(Stage::Review)
+                && chat.combo.steps.reviews_changes()
                 && !end.reviewed
                 && end.changed_tree
                 && chat.stage == Stage::Implement =>
@@ -813,7 +817,7 @@ impl ChatCombo {
     ///
     /// - Plan mode on: the plan stage, whatever came before.
     /// - Right after a review: one turn on the fix stage.
-    /// - Otherwise: implement. The plan check may still send the prompt to
+    /// - Otherwise start on the selected step. The plan check may send an implementing prompt to
     ///   the plan stage, unless this turn runs a plan that was just
     ///   approved or planning would use the same model anyway.
     pub fn next_turn(&mut self, plan_mode: bool) -> TurnPlan {

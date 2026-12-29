@@ -541,7 +541,7 @@ pub(crate) async fn after_review(agent: &mut Agent, findings: usize, ui: &Ui) ->
 /// never pay for the diff.
 pub(crate) fn watch_tree(agent: &Agent, unattended: bool) -> Option<u64> {
     let current = chat(agent)?;
-    if !current.combo.steps.includes(Stage::Fix) || !(current.combo.auto || unattended) {
+    if !current.combo.steps.reviews_changes() || !(current.combo.auto || unattended) {
         return None;
     }
     // No repository: one fixed value, so "nothing to review" reads as
@@ -755,7 +755,7 @@ fn print_seats(current: &ChatCombo, ui: &Ui) {
     );
     println!(
         "    {}  {}",
-        ui.green(&current.combo.steps.label()),
+        ui.green(&current.combo.steps.joined(" → ")),
         ui.dim("/combo steps to edit")
     );
     for stage in Stage::ALL {
@@ -849,7 +849,7 @@ fn pick_steps(ui: &Ui, current: &Steps) -> Result<Option<Steps>> {
         ),
     ]
     .map(|(value, hint)| Choice::new(value, hint));
-    let selected = current.label().replace(" → ", "+");
+    let selected = current.joined("+");
     choices.sort_by_key(|c| c.label != selected);
     let pick = picker::select(
         ui,
@@ -958,22 +958,7 @@ pub(crate) async fn handle_repl(rest: Option<String>, agent: &mut Agent, ui: &Ui
             Ok(())
         }
         ("new", spec) => new_combo(agent, spec, ui).await,
-        ("steps", value) => {
-            let current = chat(agent).ok_or_else(|| anyhow!("pick a combo first with /combo"))?;
-            let steps = if value.is_empty() {
-                let Some(steps) = pick_steps(ui, &current.combo.steps)? else {
-                    return Ok(());
-                };
-                steps
-            } else {
-                Steps::parse(value)?
-            };
-            edit_current(agent, ui, |combo| combo.steps = steps)?;
-            let mut updated = chat(agent).ok_or_else(|| anyhow!("couldn't reload this combo"))?;
-            let stage = updated.combo.steps.starting_stage(agent.plan_mode());
-            updated.fix_next = false;
-            enter_stage(agent, &mut updated, stage, "steps changed", ui).await
-        }
+        ("steps", value) => change_steps(agent, ui, value).await,
         ("stage", name) => {
             let stage = Stage::parse(name).ok_or_else(|| {
                 anyhow!("`{name}` isn't a stage; stages are plan, implement, review, verify, fix")
@@ -1056,12 +1041,39 @@ async fn move_to(agent: &mut Agent, stage: Stage, ui: &Ui) -> Result<()> {
     enter_stage(agent, &mut current, stage, "stage chosen", ui).await
 }
 
+async fn change_steps(agent: &mut Agent, ui: &Ui, value: &str) -> Result<()> {
+    let mut current = chat(agent).ok_or_else(|| anyhow!("pick a combo first with /combo"))?;
+    current.refresh(&files(agent));
+    current.combo.steps = if value.is_empty() {
+        let Some(steps) = pick_steps(ui, &current.combo.steps)? else {
+            return Ok(());
+        };
+        steps
+    } else {
+        Steps::parse(value)?
+    };
+    persist_edit(agent, &current)?;
+    current.fix_next = false;
+    let stage = current.combo.steps.starting_stage(agent.plan_mode());
+    enter_stage(agent, &mut current, stage, "steps changed", ui).await?;
+    print_seats(&current, ui);
+    Ok(())
+}
+
 /// Change the chat's combo in place, and save it where it came from. An
 /// unsaved combo came from nowhere: a saved one that shares its name is
 /// somebody else's, and stays as it is.
 fn edit_current(agent: &mut Agent, ui: &Ui, change: impl FnOnce(&mut Combo)) -> Result<()> {
     let mut current = chat(agent).ok_or_else(|| anyhow!("this chat isn't on a combo"))?;
+    current.refresh(&files(agent));
     change(&mut current.combo);
+    persist_edit(agent, &current)?;
+    save(agent, &current)?;
+    print_seats(&current, ui);
+    Ok(())
+}
+
+fn persist_edit(agent: &Agent, current: &ChatCombo) -> Result<()> {
     current.combo.check()?;
     if current.saved {
         let files = files(agent);
@@ -1073,8 +1085,6 @@ fn edit_current(agent: &mut Agent, ui: &Ui, change: impl FnOnce(&mut Combo)) -> 
             files.save(entry.scope, &current.combo)?;
         }
     }
-    save(agent, &current)?;
-    print_seats(&current, ui);
     Ok(())
 }
 
@@ -1120,6 +1130,7 @@ async fn new_combo(agent: &mut Agent, spec: &str, ui: &Ui) -> Result<()> {
 async fn pick(agent: &mut Agent, ui: &Ui) -> Result<()> {
     const OFF: &str = "off";
     const NEW: &str = "new…";
+    const STEPS: &str = "edit steps…";
     let current = chat(agent);
     let mut options: Vec<Choice> = files(agent)
         .list()
@@ -1137,7 +1148,7 @@ async fn pick(agent: &mut Agent, ui: &Ui) -> Result<()> {
                 entry.combo.name.clone(),
                 format!(
                     "{} · {}{mark}",
-                    entry.combo.steps.label(),
+                    entry.combo.steps.joined(" → "),
                     entry.combo.summary()
                 ),
             )
@@ -1145,6 +1156,7 @@ async fn pick(agent: &mut Agent, ui: &Ui) -> Result<()> {
         .collect();
     options.push(Choice::new(NEW, "pick a model for each stage"));
     if let Some(current) = &current {
+        options.push(Choice::new(STEPS, current.combo.steps.joined(" → ")));
         options.push(Choice::new(
             OFF,
             format!("back to one model ({})", current.base_model),
@@ -1169,6 +1181,7 @@ async fn pick(agent: &mut Agent, ui: &Ui) -> Result<()> {
     match picked.into_iter().next().unwrap_or_default().as_str() {
         "" => Ok(()),
         OFF => leave(agent, ui).await,
+        STEPS => change_steps(agent, ui, "").await,
         NEW => new_combo(agent, "", ui).await,
         name => {
             let (combo, saved) = resolve(agent, name)?;

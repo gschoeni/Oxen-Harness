@@ -172,12 +172,14 @@ describe("StagePicker", () => {
   it("edits the active combo without losing a disabled review model", async () => {
     ipc.listCombos.mockResolvedValue([ipc.sampleCombo]);
     open({ combo: ipc.comboInfo() });
-    render(<StagePicker disabled={false} />);
+    const sendDraft = vi.fn();
+    render(<form onSubmit={sendDraft}><StagePicker disabled={false} /></form>);
     await userEvent.click(screen.getByText("Implement"));
     await userEvent.click(await screen.findByText("Edit combo steps…"));
     await userEvent.click(screen.getByRole("checkbox", { name: "Review" }));
     await userEvent.click(screen.getByText("Save and use"));
     await waitFor(() => expect(ipc.setSessionCombo).toHaveBeenCalledWith(SESSION, "frugal"));
+    expect(sendDraft).not.toHaveBeenCalled();
     const [, saved] = ipc.saveCombo.mock.calls[0];
     expect(saved.steps).toEqual(["plan", "implement"]);
     expect(saved.stages.find((s) => s.stage === "review")?.model).toBe("finder");
@@ -196,8 +198,9 @@ describe("StagePicker", () => {
     // Only the stages a chat can sit in are choices; review and verify are
     // listed for their models and how to run them.
     const choices = screen.getAllByRole("option").map((o) => o.textContent ?? "");
-    expect(choices).toHaveLength(3);
-    expect(choices.map((c) => /^(Plan|Implement|Fix)/.exec(c)?.[0])).toEqual(["Plan", "Implement", "Fix"]);
+    expect(choices).toHaveLength(4);
+    expect(choices[3]).toContain("Review changes now");
+    expect(choices.slice(0, 3).map((c) => /^(Plan|Implement|Fix)/.exec(c)?.[0])).toEqual(["Plan", "Implement", "Fix"]);
     expect(screen.getByText("run with /code-review")).toBeInTheDocument();
     expect(screen.getByText(/Verify checks each finding is real/)).toBeInTheDocument();
     const fix = screen.getByRole("option", { name: /Fix/ });

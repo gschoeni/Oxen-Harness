@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { ChevronDown, Milestone } from "lucide-react";
 import { Button } from "../../components/ui";
-import { Menu, MenuHead, MenuItem, useMenuState } from "../../components/ui/Menu";
+import { Menu, MenuHead, MenuItem, MenuSep, useMenuState } from "../../components/ui/Menu";
 import { MANUAL_STAGES, STAGE_BLURB, stageName } from "../../lib/combos";
 import { useStore } from "../../lib/store";
 import { ComboBuilder } from "./ComboBuilder";
@@ -100,18 +101,22 @@ export function StagePicker({ disabled }: { disabled: boolean }) {
                 <span className="menu-rate-note">{seat.model}</span>
               </div>
             ))}
+          {(reviews || saved) && <MenuSep />}
           {reviews && (
-            <Button type="button" size="sm" variant="ghost" onClick={() => {
-              setOpen(false);
-              startReview();
-            }}>
-              Review changes now
-            </Button>
+            <MenuItem
+              manage
+              name="Review changes now"
+              onSelect={() => {
+                setOpen(false);
+                startReview();
+              }}
+            />
           )}
           {saved && (
             <MenuItem
+              manage
               name="Edit combo steps…"
-              description={reviews ? "Change steps and models" : "Review is off"}
+              description={saved.scope === "project" ? "Saved with this project" : "Saved for all your projects"}
               onSelect={() => {
                 setOpen(false);
                 setEditing(true);
@@ -125,7 +130,10 @@ export function StagePicker({ disabled }: { disabled: boolean }) {
           )}
         </Menu>
       )}
-      {editing && saved && <ComboBuilder editing={saved} onClose={() => setEditing(false)} />}
+      {editing && saved && createPortal(
+        <ComboBuilder editing={saved} onClose={() => setEditing(false)} />,
+        document.body,
+      )}
     </div>
   );
 }
