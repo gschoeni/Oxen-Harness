@@ -10,11 +10,6 @@ export const STAGE_BLURB: Record<ComboStage, string> = {
   fix: "fixes the findings you choose",
 };
 
-/** The stages a chat can be moved to by hand. Review and verify are not
- *  places a chat sits: they run, in fresh contexts, when a review is asked
- *  for. */
-export const MANUAL_STAGES: readonly ComboStage[] = ["plan", "implement", "fix"];
-
 /** The stage whose model a stage takes when it names none of its own.
  *  Implement has no parent: it runs on the chat's model. Mirrors
  *  `harness_runtime::combos::Stage::inherits`. */

@@ -112,7 +112,7 @@ async fn execute(
         eprintln!("Trying {draft} first");
     }
     // On a combo a headless run is the whole pipeline, with nobody to ask:
-    // plan when the check says so, run the plan, review what changed, fix
+    // plan when enabled, run the plan, review what changed, fix
     // what the review confirms.
     let ignore_cap = args.headless.ignore_cap;
     let mode = crate::combo::Run::Unattended { ignore_cap };

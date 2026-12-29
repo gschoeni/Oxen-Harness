@@ -1,30 +1,21 @@
-import { useEffect, useMemo, useState } from "react";
+import { useState } from "react";
 import { Button, Modal } from "../../components/ui";
 import { Select } from "../../components/ui/Select";
-import type { SelectOption } from "../../components/ui/Select";
-import { installedLocalModels, searchOxenModels } from "../../lib/ipc";
 import {
   STAGE_BLURB,
-  STAGE_PARENT,
   blankCombo,
   comboProblems,
   comboSteps,
   enabledStages,
   stepLabel,
   toggleStep,
-  ownModel,
-  stageModel,
   stageName,
-  withStageModel,
 } from "../../lib/combos";
-import { ratesById } from "../../lib/rates";
 import { useStore } from "../../lib/store";
 import { COMBO_STEPS } from "../../lib/types";
-import type { Combo, ComboEntry, ComboStage, ModelRef } from "../../lib/types";
+import type { Combo, ComboEntry } from "../../lib/types";
+import { useComboModels } from "./useComboModels";
 import "./combos.css";
-
-/** The option that leaves a stage with no model of its own. */
-const INHERIT = "";
 
 /** Build or edit a combo: a name, then one model per stage. Every stage but
  *  the ones you set inherits (plan, review and fix from implement, verify
@@ -51,7 +42,8 @@ export function ComboBuilder({
   // Problems show once the user has tried to save, not while they type.
   const [tried, setTried] = useState(false);
 
-  const optionsFor = useComboModels(combo);
+  const modelProps = useComboModels(combo, setCombo);
+  const locked = useStore((s) => useIt && !!editing && !!s.session?.plan_mode && s.session.combo?.name === editing.name);
   const stages = enabledStages(combo);
   const steps = comboSteps(combo);
   const implementsCode = steps.includes("implement");
@@ -122,7 +114,7 @@ export function ComboBuilder({
                   type="checkbox"
                   aria-label={stageName(step)}
                   checked={steps.includes(step)}
-                  disabled={steps.length === 1 && steps.includes(step)}
+                  disabled={steps.includes(step) && (steps.length === 1 || (locked && step === "plan"))}
                   onChange={() => setCombo(toggleStep(combo, step))}
                 />
                 <b>{stageName(step)}</b>
@@ -133,6 +125,7 @@ export function ComboBuilder({
           <p className="combo-lede">
             {!implementsCode && "No code changes. "}
             {reviewHint}
+            {locked && " Exit plan mode to turn off Plan."}
           </p>
         </div>
 
@@ -143,14 +136,7 @@ export function ComboBuilder({
                 <span className="combo-stage-name">{stageName(stage)}</span>
                 <span className="combo-stage-blurb">{STAGE_BLURB[stage]}</span>
               </div>
-              <Select
-                label={`${stageName(stage)} model`}
-                value={ownModel(combo, stage) ?? INHERIT}
-                options={optionsFor(stage)}
-                onValueChange={(value) => setCombo(withStageModel(combo, stage, value || null))}
-                searchable
-                className="combo-stage-select"
-              />
+              <Select {...modelProps(stage)} className="combo-stage-select" />
             </div>
           ))}
         </div>
@@ -189,7 +175,7 @@ export function ComboBuilder({
                 className="field-input"
                 type="number"
                 min="0"
-                step="0.5"
+                step="any"
                 placeholder="no cap"
                 value={combo.max_usd ?? ""}
                 onChange={(e) =>
@@ -236,56 +222,4 @@ export function ComboBuilder({
       </form>
     </Modal>
   );
-}
-
-export function useComboModels(combo: Combo) {
-  const chatModel = useStore((s) => s.session?.combo ? null : s.session?.model) ?? "the chat's model";
-  const cloudModels = useStore((s) => s.cloudModels);
-  const loadCloudModels = useStore((s) => s.loadCloudModels);
-  const [localModels, setLocalModels] = useState<ModelRef[]>([]);
-  const [rates, setRates] = useState<Map<string, string>>(new Map());
-  useEffect(() => {
-    void loadCloudModels();
-    installedLocalModels()
-      .then((v) => setLocalModels(v.models))
-      .catch(() => setLocalModels([]));
-    // No catalog just means no price tags.
-    searchOxenModels("")
-      .then((listing) => setRates(ratesById(listing)))
-      .catch(() => {});
-  }, [loadCloudModels]);
-
-  const models: SelectOption[] = useMemo(
-    () => [
-      ...cloudModels.map((m) => ({
-        value: m.id,
-        label: m.name || m.id,
-        description: m.name && m.name !== m.id ? m.id : undefined,
-        hint: rates.get(m.id),
-      })),
-      ...localModels.map((m) => ({ value: m.id, label: m.display, description: "runs on this machine", hint: "free" })),
-    ],
-    [cloudModels, localModels, rates],
-  );
-
-  const stages = enabledStages(combo);
-  // A model the combo already names stays selectable even when it has left
-  // the saved list, so opening an old combo never blanks a stage.
-  const optionsFor = (stage: ComboStage): SelectOption[] => {
-    const parent = STAGE_PARENT[stage];
-    const inherited = parent ? stageModel(combo, parent, chatModel) : chatModel;
-    const own = ownModel(combo, stage);
-    const missing = own && !models.some((m) => m.value === own) ? [{ value: own, label: own }] : [];
-    return [
-      {
-        value: INHERIT,
-        label: parent && stages.includes(parent) ? `Same as ${parent}` : inherited,
-        description: parent && stages.includes(parent) ? inherited : undefined,
-      },
-      ...missing,
-      ...models,
-    ];
-  };
-
-  return optionsFor;
 }

@@ -135,6 +135,7 @@ describe("ComboBuilder", () => {
     await userEvent.type(screen.getByPlaceholderText("frugal"), "night shift");
     await userEvent.click(screen.getByRole("combobox", { name: "Plan model" }));
     await userEvent.click(await screen.findByRole("option", { name: /Planner/ }));
+    await userEvent.click(screen.getByLabelText(/Plan only when needed/));
     await userEvent.click(screen.getByLabelText(/Run without stopping/));
     fireEvent.change(screen.getByPlaceholderText("no cap"), { target: { value: "5" } });
     await userEvent.click(screen.getByText("Save and use"));
@@ -144,6 +145,7 @@ describe("ComboBuilder", () => {
     expect([session, scope]).toEqual([SESSION, "user"]);
     expect(combo.name).toBe("night shift");
     expect(combo.auto).toBe(true);
+    expect(combo.smart_plan).toBe(true);
     expect(combo.max_usd).toBe(5);
     expect(combo.stages.find((s) => s.stage === "plan")?.model).toBe("planner");
     expect(combo.stages.find((s) => s.stage === "implement")?.model ?? null).toBeNull();
@@ -217,6 +219,32 @@ describe("StagePicker", () => {
     expect(saved.stages.find((s) => s.stage === "plan")?.model).toBeNull();
     expect(saved.stages.find((s) => s.stage === "review")?.model).toBe("finder");
     expect(ipc.setSessionStage).not.toHaveBeenCalled();
+  });
+
+  it("does not edit a saved namesake when the session has an inline combo", async () => {
+    useStore.setState({ combos: [ipc.sampleCombo] });
+    ipc.listCombos.mockResolvedValue([ipc.sampleCombo]);
+    open({ combo: { ...ipc.comboInfo(), saved: false } });
+    render(<StagePicker disabled={false} />);
+    await userEvent.click(screen.getByRole("button", { name: "Combo options" }));
+    expect(screen.getByRole("checkbox", { name: /Implement/ })).toBeDisabled();
+    expect(screen.queryByText("Edit combo…")).toBeNull();
+    expect(screen.getByRole("button", { name: "Review changes" })).toBeEnabled();
+  });
+
+  it("keeps the plan lock and carries quick edits into the full editor", async () => {
+    ipc.listCombos.mockResolvedValue([ipc.sampleCombo]);
+    open({ combo: ipc.comboInfo("plan"), plan_mode: true });
+    render(<StagePicker disabled={false} />);
+    await userEvent.click(screen.getByRole("button", { name: "Combo options" }));
+    expect(await screen.findByRole("checkbox", { name: "Plan" })).toBeDisabled();
+    await userEvent.click(screen.getByRole("checkbox", { name: "Auto-approve plans" }));
+    fireEvent.change(screen.getByRole("spinbutton"), { target: { value: "0.25" } });
+    await userEvent.click(screen.getByText("Edit combo…"));
+    expect(screen.getByRole("checkbox", { name: "Plan" })).toBeDisabled();
+    expect(screen.getByRole("spinbutton")).toBeValid();
+    await userEvent.click(screen.getByText("Save and use"));
+    expect(ipc.saveCombo.mock.calls[0][1].max_usd).toBe(0.25);
   });
 
   it("shows an automatic review even while the chat stays on the implementer", () => {

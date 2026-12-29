@@ -416,7 +416,7 @@ impl Combo {
 }
 
 /// Parse a combo written on one line: `plan=a,implement=b,review=c`, with
-/// the optional words `auto` and `max=5`, and `smol=`/`summary=` for the
+/// the optional words `auto`, `smart` and `max=5`, and `smol=`/`summary=` for the
 /// utility roles. What `--combo` takes when no saved combo has that name,
 /// and what `/combo new NAME …` takes.
 pub fn parse_inline(name: &str, spec: &str) -> Result<Combo, RuntimeError> {

@@ -4,10 +4,11 @@ import { SlidersHorizontal } from "lucide-react";
 import { Button } from "../../components/ui";
 import { Select } from "../../components/ui/Select";
 import { MenuSep, useMenuState } from "../../components/ui/Menu";
-import { comboProblems, comboSteps, ownModel, stageName, toggleStep, withStageModel } from "../../lib/combos";
+import { comboProblems, comboSteps, stageName, toggleStep } from "../../lib/combos";
 import { useStore } from "../../lib/store";
 import { useModelName } from "../../lib/useModelName";
-import { ComboBuilder, useComboModels } from "./ComboBuilder";
+import { ComboBuilder } from "./ComboBuilder";
+import { useComboModels } from "./useComboModels";
 import { COMBO_STEPS, type Combo, type ComboEntry, type ComboStage } from "../../lib/types";
 
 const PROGRESS: Record<ComboStage, string> = {
@@ -89,9 +90,9 @@ export function StagePicker({ disabled }: { disabled: boolean }) {
           }}
         >
           <strong>{combo.name}</strong>
-          {error ? <div role="alert">{error}</div> : saved && combo.saved !== false ? (
+          {error ? <div role="alert">{error}</div> : saved && combo.saved ? (
             <ComboOptions
-              key={sessionId}
+              key={JSON.stringify([sessionId, saved.name, saved.scope])}
               saved={saved}
               planning={planning}
               review={review}
@@ -138,12 +139,22 @@ function ComboOptions({ saved, planning, review, close, edit }: {
   const [error, setError] = useState<string | null>(null);
   const saveCombo = useStore((s) => s.saveCombo);
   const combo = draft ?? saved;
-  const optionsFor = useComboModels(combo);
+  function update(next: Combo) {
+    setError(null);
+    setDraft(next);
+  }
+  const modelProps = useComboModels(combo, update);
   const steps = comboSteps(combo);
   const canAdvance = steps.includes("implement") && steps.length > 1;
   const hasPlan = steps.includes("plan");
   const reviewing = steps.includes("review");
   const problem = draft && comboProblems(combo)[0];
+  let reviewHint = "Review adds model calls and may increase cost.";
+  if (reviewing) {
+    reviewHint = canAdvance && combo.auto
+      ? "After edits, review, verify and fix confirmed issues."
+      : "Use Review changes to check the diff and verify findings.";
+  }
 
   async function save() {
     setSaving(true);
@@ -157,7 +168,7 @@ function ComboOptions({ saved, planning, review, close, edit }: {
   }
 
   return (
-    <fieldset disabled={saving} onChange={() => setError(null)}>
+    <fieldset disabled={saving}>
       {COMBO_STEPS.map((step) => {
         const checked = steps.includes(step);
         return (
@@ -167,25 +178,15 @@ function ComboOptions({ saved, planning, review, close, edit }: {
                 type="checkbox"
                 checked={checked}
                 disabled={checked && (steps.length === 1 || (planning && step === "plan"))}
-                onChange={() => setDraft(toggleStep(combo, step))}
+                onChange={() => update(toggleStep(combo, step))}
               />
               {stageName(step)}
             </label>
-            <Select
-              searchable
-              disabled={!checked}
-              label={stageName(step) + " model"}
-              options={optionsFor(step)}
-              value={ownModel(combo, step) ?? ""}
-              onValueChange={(value) => setDraft(withStageModel(combo, step, value || null))}
-            />
+            <Select {...modelProps(step)} disabled={!checked} />
           </div>
         );
       })}
-      <small>{reviewing && canAdvance && combo.auto
-        ? "After edits, review, verify and fix confirmed issues."
-        : reviewing ? "Use Review changes to check the diff and verify findings."
-        : "Review adds model calls and may increase cost."}</small>
+      <small>{reviewHint}</small>
       {planning && <small>Exit plan mode to turn off Plan.</small>}
       {hasPlan && combo.smart_plan && canAdvance && <small>Plan only when needed is on.</small>}
       {canAdvance && (
@@ -194,14 +195,14 @@ function ComboOptions({ saved, planning, review, close, edit }: {
           <div className="combo-quick-auto">
             <label>
               <input type="checkbox" checked={!!combo.auto}
-                onChange={(e) => setDraft({ ...combo, auto: e.target.checked })} />
+                onChange={(e) => update({ ...combo, auto: e.target.checked })} />
               {hasPlan ? "Auto-approve plans" : "Auto-review edits"}
             </label>
             {combo.auto && (
               <label>Stop at $
                 <input type="number" min="0" step="any" placeholder="No cap"
                   value={combo.max_usd ?? ""}
-                  onChange={(e) => setDraft({ ...combo, max_usd: e.target.value === "" ? null : e.target.valueAsNumber })} />
+                  onChange={(e) => update({ ...combo, max_usd: e.target.value === "" ? null : e.target.valueAsNumber })} />
               </label>
             )}
           </div>

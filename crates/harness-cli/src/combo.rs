@@ -1177,7 +1177,7 @@ async fn pick(agent: &mut Agent, ui: &Ui) -> Result<()> {
     }
 }
 
-/// The combo run around one headless prompt: plan (when the check says so),
+/// The combo run around one headless prompt: plan (when enabled),
 /// approve, implement, review, fix. Returns the prompt to run next, or
 /// `None` when the run is over. `review` runs the review pipeline.
 pub(crate) struct Unattended {
@@ -1295,6 +1295,23 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(next, Next::Wait);
+    }
+
+    #[tokio::test]
+    async fn smart_planning_is_opt_in_and_independent_of_auto_approval() {
+        let ws = tempfile::tempdir().unwrap();
+        let mut agent = gated_agent_in(ws.path());
+        let ui = Ui::plain();
+        on_combo(&agent, "implement=chat-model,auto");
+        for (flag, expected) in [("on", Stage::Implement), ("off", Stage::Plan)] {
+            handle_repl(Some(format!("smart {flag}")), &mut agent, &ui)
+                .await
+                .unwrap();
+            before_turn(&mut agent, Some("task"), &ui).await.unwrap();
+            let current = chat(&agent).unwrap();
+            assert_eq!(current.stage, expected);
+            assert!(current.combo.auto);
+        }
     }
 
     #[tokio::test]

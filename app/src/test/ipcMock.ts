@@ -675,6 +675,7 @@ export const sampleCombo: ComboEntry = {
 /** A chat on `sampleCombo`, at `stage`: what the backend reports. */
 export const comboInfo = (stage: ComboStage = "implement"): ComboInfo => ({
   name: "frugal",
+  saved: true,
   stage,
   seats: [
     { stage: "plan", model: "planner", own: true },
