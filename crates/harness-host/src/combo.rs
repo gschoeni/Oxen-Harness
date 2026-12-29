@@ -356,13 +356,17 @@ impl SessionService {
             // A running turn will announce its own plan when it finishes.
             return Ok(None);
         };
-        let root = self.session_workspace(session);
-        let Some(path) = agent.plan_written_this_turn(&root) else {
+        let meta = self
+            .store()?
+            .session_meta(session)
+            .map_err(|e| format!("reading workspace for session {session}: {e}"))?;
+        let root = Path::new(&meta.workspace);
+        let Some(path) = agent.plan_written_this_turn(root) else {
             return Ok(None);
         };
         let text = harness_agent::plan_mode::read_plan(&path).map_err(|e| e.to_string())?;
         Ok(Some(harness_protocol::PendingPlan {
-            path: harness_agent::plan_mode::display_plan(&root, &path),
+            path: harness_agent::plan_mode::display_plan(root, &path),
             text,
         }))
     }

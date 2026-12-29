@@ -51,28 +51,33 @@ function Planning({ session, busy }: { session: string; busy: boolean }) {
 
   const coder = combo?.seats.find((seat) => seat.stage === "implement");
   const canRun = !combo || !!coder;
-  const auto = combo?.auto && coder;
+  const auto = !!combo?.auto && !!coder;
   const expanded = plan && plan !== collapsed;
   const disabled = busy || !!pending;
-  const hint = auto && (busy || !plan)
-    ? `${modelName(auto.model)} will implement automatically`
-    : !canRun ? "Plan only · No code changes"
-    : plan && coder ? `Implement with ${modelName(coder.model)}`
-    : "Edits wait for your approval";
+  let hint = "Edits wait for your approval";
+  if (!canRun) hint = "Plan only · No code changes";
+  else if (auto && (busy || !plan)) hint = `${modelName(coder.model)} will implement automatically`;
+  else if (plan && coder) hint = `Approve to run with ${modelName(coder.model)}`;
 
   return (
     <section className="plan-card" aria-label="Plan mode">
       <div className="plan-card-head">
         <LockKeyhole size={13} aria-hidden="true" />
-        <span className="plan-card-title">Read-only</span>
-        <span className="plan-card-hint">{hint}</span>
+        <span className="plan-card-title">Plan mode · Read-only</span>
+        <span className="plan-card-hint" aria-live="polite">{hint}</span>
         {plan && !expanded && (
           <Button type="button" size="sm" variant="ghost" onClick={() => setCollapsed(undefined)}>
             View plan
           </Button>
         )}
-        <Button type="button" size="sm" variant="ghost" disabled={disabled}
-          title="Leave without running the plan" onClick={() => finish("exit")}>
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          disabled={disabled}
+          title="Leave without running the plan"
+          onClick={() => finish("exit")}
+        >
           Exit plan mode
         </Button>
       </div>

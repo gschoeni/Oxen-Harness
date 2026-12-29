@@ -9,11 +9,30 @@ import { useModelName } from "../../lib/useModelName";
 import { ComboBuilder } from "./ComboBuilder";
 import type { ComboStage } from "../../lib/types";
 
+const PROGRESS: Record<ComboStage, string> = {
+  plan: "Planning",
+  implement: "Implementing",
+  review: "Reviewing",
+  verify: "Verifying",
+  fix: "Fixing",
+};
+
 /** The label reports progress. Only the adjacent options button changes the combo. */
 export function StagePicker({ disabled }: { disabled: boolean }) {
   const combo = useStore((s) => s.session?.combo);
   const planning = useStore((s) => !!s.session?.plan_mode);
   const modelName = useModelName();
+  // Reviews run outside the chat agent. A manual review has a progress card,
+  // while an automatic review leaves a stage mark at the end of the thread.
+  const reviewing = useStore((s) => {
+    const id = s.session?.session_id;
+    if (!disabled || !id) return false;
+    const thread = s.threads[id];
+    const last = thread?.[thread.length - 1];
+    return !!s.codeReview[id] || (last?.kind === "stage" && last.steps.some(
+      (step) => step.stage === "review" || step.stage === "verify",
+    ));
+  });
   const changeStage = useStore((s) => s.changeStage);
   const { open, setOpen, ref } = useMenuState();
   const [busy, setBusy] = useState(false);
@@ -31,30 +50,26 @@ export function StagePicker({ disabled }: { disabled: boolean }) {
   const reviewer = combo.seats.find((s) => s.stage === "review");
   const verifier = combo.seats.find((s) => s.stage === "verify");
 
-
-  async function run(what: string, action: () => Promise<void>) {
+  async function pick(stage: ComboStage) {
+    if (stage === combo?.stage && stage !== "plan") {
+      setOpen(false);
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
-      await action();
+      await changeStage(stage);
       setOpen(false);
     } catch (e) {
-      // Stay open on a failure: which model a chat is on must not be a guess.
-      setError(`Couldn't ${what}: ${String(e)}`);
+      setError(`Couldn't switch stage: ${String(e)}`);
     } finally {
       setBusy(false);
     }
   }
 
-  function pick(stage: ComboStage) {
-    if (stage === combo?.stage && stage !== "plan") setOpen(false);
-    else void run("switch stage", () => changeStage(stage));
-  }
-
-  const current = combo.seats.find((s) => s.stage === combo.stage);
-  const status = disabled ? {
-    plan: "Planning", implement: "Implementing", review: "Reviewing", verify: "Verifying", fix: "Fixing",
-  }[combo.stage] : combo.auto ? "Auto" : stageName(combo.stage);
+  const stage = reviewing ? "review" : combo.stage;
+  const current = combo.seats.find((s) => s.stage === stage);
+  const status = disabled ? PROGRESS[stage] : combo.auto ? "Auto" : stageName(stage);
 
   return (
     <div className="picker combo-controls" ref={ref}>
@@ -78,7 +93,7 @@ export function StagePicker({ disabled }: { disabled: boolean }) {
         <SlidersHorizontal size={14} />
       </Button>
 
-      {open && (
+      {open && !disabled && (
         <Menu className="picker-menu stage-menu">
           <MenuHead aside={combo.auto && "Auto"}>{combo.name}</MenuHead>
           {!planning && combo.seats.filter((seat) => MANUAL_STAGES.includes(seat.stage)).map((seat) => (

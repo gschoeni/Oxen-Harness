@@ -214,6 +214,15 @@ describe("StagePicker", () => {
     expect(state.session?.model).toBe("coder");
   });
 
+  it("shows an automatic review even while the chat stays on the implementer", () => {
+    open({ combo: { ...ipc.comboInfo(), auto: true } });
+    useStore.getState().ingestCodeReviewProgress({
+      session: SESSION, step: "find", index: 1, total: 3, agents: [], stage: "review", model: "finder",
+    });
+    render(<StagePicker disabled />);
+    expect(screen.getByRole("status")).toHaveTextContent("Reviewing · finder");
+  });
+
   it("says so when the switch is refused", async () => {
     open({ model: "coder", combo: ipc.comboInfo() });
     ipc.setSessionStage.mockRejectedValueOnce("finish the current turn to switch models");
@@ -257,6 +266,23 @@ describe("PlanCard", () => {
     open();
     const { container } = render(<PlanCard busy={false} />);
     expect(container).toBeEmptyDOMElement();
+  });
+
+  it("shows a plan-only result without an approval action", () => {
+    const combo = ipc.comboInfo("plan");
+    combo.seats = combo.seats.filter((seat) => seat.stage === "plan");
+    open({ plan_mode: true, combo });
+    useStore.getState().ingestPlanReady(ready);
+    render(<PlanCard busy={false} />);
+    expect(screen.getByText("Add the cache.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Approve/ })).toBeNull();
+    expect(screen.getByRole("button", { name: "Exit plan mode" })).toBeEnabled();
+  });
+
+  it("won't run an unseen workspace plan", async () => {
+    open({ plan_mode: true });
+    await expect(useStore.getState().approvePlan(SESSION)).rejects.toThrow(/Open the plan/);
+    expect(ipc.approvePlan).not.toHaveBeenCalled();
   });
 
   it("approving runs the plan as the next turn and shows what the user did, not the prompt", async () => {
