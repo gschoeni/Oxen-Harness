@@ -245,6 +245,25 @@ describe("StagePicker", () => {
       .toEqual([["frugal", "Fast"], ["Fast", "Careful"]]);
   });
 
+  it("cancels a rename without closing the menu and discards invalid names before other edits", async () => {
+    ipc.listCombos.mockResolvedValue([ipc.sampleCombo]);
+    open({ combo: ipc.comboInfo() });
+    render(<StagePicker disabled={false} />);
+    await userEvent.click(screen.getByRole("button", { name: "Combo options" }));
+    const name = await screen.findByRole("textbox", { name: "Combo name" });
+    await userEvent.click(name);
+    fireEvent.change(name, { target: { value: "Changed" } });
+    await userEvent.keyboard("{Escape}");
+    expect(name).toHaveValue("frugal");
+    expect(ipc.updateSessionCombo).not.toHaveBeenCalled();
+    await userEvent.click(name);
+    fireEvent.change(name, { target: { value: "not,valid" } });
+    expect(screen.getByRole("alert")).toHaveTextContent("comma");
+    await userEvent.click(screen.getByRole("checkbox", { name: "Review" }));
+    expect(name).toHaveValue("frugal");
+    expect(ipc.updateSessionCombo.mock.lastCall?.[2]).toMatchObject({ name: "frugal", steps: ["plan", "implement"] });
+  });
+
   it("serializes rapid edits against the last successful name, even after dismissal", async () => {
     ipc.listCombos.mockResolvedValue([ipc.sampleCombo]);
     const session = open({ combo: ipc.comboInfo() });

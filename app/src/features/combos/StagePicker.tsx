@@ -127,23 +127,18 @@ export function StagePicker({ disabled }: { disabled: boolean }) {
   );
 }
 
-function ComboOptions({ session, saved, planning, review, edit }: {
-  session: string;
-  saved: ComboEntry;
-  planning: boolean;
-  review: React.ReactNode;
-  edit: (combo: ComboEntry) => void;
-}) {
+function useComboEdits(session: string, saved: ComboEntry) {
   const [combo, setCombo] = useState<Combo>(saved);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const combos = useStore((s) => s.combos);
-  const taken = combos.filter((c) => c.name !== saved.name).map((c) => c.name);
-  const problem = comboProblems(combo, taken)[0];
   const previous = useRef(saved);
   const pending = useRef<Combo | null>(null);
   const writing = useRef(false);
   const mounted = useRef(true);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   // A model swap can take longer than the next edit. Keep the latest full
   // draft and compare it to the last successful write, even across renames.
@@ -159,8 +154,8 @@ function ComboOptions({ session, saved, planning, review, edit }: {
         previous.current = { ...next, scope: saved.scope };
       } catch (e) {
         const message = "Couldn’t save combo. " + String(e);
-        if (!mounted.current) useStore.getState().addNotice(message);
-        else setError(message);
+        if (mounted.current) setError(message);
+        else useStore.getState().ingestNotice({ session, kind: "combo_unsaved", text: message });
         break;
       }
     }
@@ -171,34 +166,79 @@ function ComboOptions({ session, saved, planning, review, edit }: {
   function update(next: Combo) {
     setCombo(next);
     setError(null);
-    if (comboProblems(next, taken).length) return;
-    pending.current = { ...next, name: next.name.trim() };
+    if (comboProblems(next).length) return;
+    pending.current = next;
     void flush();
   }
 
-  const nameDraft = useRef<string | null>(null);
-  const latest = useRef(combo);
-  latest.current = combo;
-  function finishName() {
-    const name = nameDraft.current?.trim();
-    nameDraft.current = null;
-    if (name === undefined) return;
-    if (!name || name === previous.current.name) {
-      setCombo({ ...latest.current, name: previous.current.name });
-      return;
-    }
-    update({ ...latest.current, name });
-  }
+  return { combo, update, saving, error };
+}
 
-  useLayoutEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-      // Outside mousedown can remove the input before the browser fires blur.
-      if (nameDraft.current !== null) finishName();
-    };
-  }, []);
+/** Keep unfinished names out of the autosave queue for the other controls. */
+function ComboName({ combo, savedName, update }: {
+  combo: Combo;
+  savedName: string;
+  update: (combo: Combo) => void;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const combos = useStore((s) => s.combos);
+  const taken = combos.filter((c) => c.name !== savedName).map((c) => c.name);
+  const problem = draft === null ? null : comboProblems({ ...combo, name: draft }, taken)[0];
+  const commit = useRef<(() => void) | null>(null);
 
+  // Outside mousedown can unmount the menu before the browser fires blur.
+  useLayoutEffect(() => () => commit.current?.(), []);
+
+  return (
+    <>
+      <label className="combo-quick-name">
+        <input
+          aria-label="Combo name"
+          aria-invalid={!!problem}
+          maxLength={40}
+          value={draft ?? combo.name}
+          onFocus={(e) => e.target.select()}
+          onChange={(e) => {
+            const value = e.target.value;
+            setDraft(value);
+            const next = { ...combo, name: value.trim() };
+            commit.current = next.name !== combo.name && !comboProblems(next, taken).length
+              ? () => update(next)
+              : null;
+          }}
+          onBlur={() => {
+            commit.current?.();
+            commit.current = null;
+            setDraft(null);
+          }}
+          onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing) return;
+            if (e.key === "Escape") {
+              e.stopPropagation();
+              commit.current = null;
+              e.currentTarget.blur();
+            } else if (e.key === "Enter") {
+              e.preventDefault();
+              if (!problem) e.currentTarget.blur();
+            }
+          }}
+        />
+        <Pencil size={13} aria-hidden="true" />
+      </label>
+      {problem && <div role="alert">{problem}</div>}
+    </>
+  );
+}
+
+function ComboOptions({ session, saved, planning, review, edit }: {
+  session: string;
+  saved: ComboEntry;
+  planning: boolean;
+  review: React.ReactNode;
+  edit: (combo: ComboEntry) => void;
+}) {
+  const { combo, update, saving, error } = useComboEdits(session, saved);
+  const problem = comboProblems(combo)[0];
   const modelProps = useComboModels(combo, update);
   const steps = comboSteps(combo);
   const canAdvance = steps.includes("implement") && steps.length > 1;
@@ -213,33 +253,7 @@ function ComboOptions({ session, saved, planning, review, edit }: {
 
   return (
     <fieldset>
-      <label className="combo-quick-name">
-        <input
-          aria-label="Combo name"
-          maxLength={40}
-          value={combo.name}
-          onFocus={(e) => e.target.select()}
-          onChange={(e) => {
-            nameDraft.current = e.target.value;
-            setCombo({ ...combo, name: e.target.value });
-            setError(null);
-          }}
-          onBlur={finishName}
-          onKeyDown={(e) => {
-            if (e.nativeEvent.isComposing) return;
-            if (e.key === "Escape") {
-              e.stopPropagation();
-              nameDraft.current = null;
-              setCombo({ ...combo, name: previous.current.name });
-              e.currentTarget.blur();
-            } else if (e.key === "Enter") {
-              e.preventDefault();
-              e.currentTarget.blur();
-            }
-          }}
-        />
-        <Pencil size={13} aria-hidden="true" />
-      </label>
+      <ComboName combo={combo} savedName={saved.name} update={update} />
       {COMBO_STEPS.map((step) => {
         const checked = steps.includes(step);
         return (
