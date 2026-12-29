@@ -117,6 +117,53 @@ impl SessionService {
         Ok(files.list())
     }
 
+    /// Apply a quick edit between turns, keeping the current stage and any
+    /// pending handoff when that stage still belongs to the combo.
+    pub async fn update_session_combo(
+        &self,
+        session: &str,
+        scope: Scope,
+        previous: &Combo,
+        next: &Combo,
+    ) -> Result<(Vec<Entry>, SessionInfo), String> {
+        let arc = self.agent_or_build(session).await?;
+        let mut agent = lock_between_turns(&arc)?;
+        self.restore_combo(session, &mut agent)?;
+        let mut chat = self
+            .chat_combo(session)?
+            .filter(|chat| chat.saved && chat.combo.name == previous.name)
+            .ok_or("The active combo changed. Reopen combo options.")?;
+        if agent.plan_mode() && !next.steps.includes(Stage::Plan) {
+            return Err("Exit plan mode to turn off Plan.".into());
+        }
+        let files = self.combo_files(session);
+        files
+            .replace(scope, previous, next)
+            .map_err(|e| e.to_string())?;
+        chat.combo = next.clone();
+        let stage = if chat.fix_next && next.steps.includes(Stage::Fix) && !agent.plan_mode() {
+            Stage::Fix
+        } else {
+            chat.fix_next = false;
+            next.steps.starting_stage(agent.plan_mode())
+        };
+        if let Err(e) = self
+            .enter_stage(&mut agent, &mut chat, stage, "combo edited")
+            .await
+        {
+            files.replace(scope, next, previous).map_err(|rollback| {
+                format!("{e}. Could not restore the previous combo: {rollback}")
+            })?;
+            return Err(e);
+        }
+        if next.name != previous.name
+            && harness_runtime::models::selected_combo().as_ref() == Some(&previous.name)
+        {
+            self.remember_combo(session, Some(&next.name));
+        }
+        Ok((files.list(), self.info_for(&agent)))
+    }
+
     /// Delete a combo and return the refreshed list. Chats already running
     /// it keep their own copy.
     pub fn delete_combo(

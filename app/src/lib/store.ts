@@ -59,6 +59,7 @@ import {
   setServiceTier,
   listCombos,
   saveCombo as saveComboIpc,
+  updateSessionCombo,
   deleteCombo as deleteComboIpc,
   setSessionCombo,
   setSessionStage,
@@ -801,6 +802,7 @@ interface AppState {
    *  or null. The last good list stays in `combos`. */
   combosError: string | null;
   loadCombos: () => Promise<void>;
+  updateActiveCombo: (session: string, previous: ComboEntry, combo: Combo) => Promise<void>;
   /** Save a combo, and with `use` put the chat in view on it. */
   saveCombo: (combo: Combo, scope?: "user" | "project", use?: boolean) => Promise<void>;
   removeCombo: (name: string, scope: "user" | "project") => Promise<void>;
@@ -2010,6 +2012,17 @@ export const useStore = create<AppState>((rawSet, get) => {
       } catch (e) {
         set({ combosError: String(e) });
       }
+    },
+
+    updateActiveCombo: async (session, previous, combo) => {
+      const [combos, info] = await updateSessionCombo(session, previous, combo);
+      // Publish the name and the list together so a rename never temporarily
+      // looks like a deleted combo and unmounts the open editor.
+      set((s) => ({
+        ...(s.session?.session_id === session ? { session: info, combos } : {}),
+        infos: { ...s.infos, [session]: info },
+      }));
+      void get().refreshHistory();
     },
 
     saveCombo: async (combo, scope = "user", use = false) => {

@@ -859,6 +859,8 @@ export const listCombos = (session: string) => invoke<ComboEntry[]>("list_combos
 /** Save a combo (the user's by default) and get the refreshed list back. */
 export const saveCombo = (session: string, combo: Combo, scope: "user" | "project" = "user") =>
   invoke<ComboEntry[]>("save_combo", { session, combo, scope });
+export const updateSessionCombo = (session: string, previous: ComboEntry, combo: Combo) =>
+  invoke<[ComboEntry[], SessionInfo]>("update_session_combo", { session, previous, combo, scope: previous.scope });
 /** Delete a saved combo. Chats already on it keep their own copy. */
 export const deleteCombo = (session: string, name: string, scope: "user" | "project" = "user") =>
   invoke<ComboEntry[]>("delete_combo", { session, name, scope });

@@ -11,7 +11,8 @@ The composer shows the read-only state and exit next to the draft. Approval
 requires a visible plan. On reload the app can restore the plan from this
 chat's last turn. Combo options and `/combo steps` show enabled
 steps as checkboxes. Desktop options include model choices, approval and
-spending limits. Progress appears only during a run.
+spending limits. The menu saves changes automatically and supports inline
+renaming. Progress appears only during a run.
 
 ## Model combo steps — 2026-12-28
 

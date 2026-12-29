@@ -851,8 +851,10 @@ picker. **Manage models…** at the bottom of that menu opens Settings → Model
 where you make and edit combos, set up local models and choose cloud ones.
 
 Open **Combo options** beside the model name to check steps, pick each
-model, set automatic approval and cap spending. **Save** updates the saved
-combo. **Edit combo…** also lets you choose separate Verify and Fix models.
+model, set automatic approval and cap spending. Changes save automatically
+to the combo. Click its name to rename it. Press Enter or click away to
+apply the name, or Escape to cancel. **Edit combo…** opens the full editor
+for additional settings such as separate Verify and Fix models.
 In the terminal, use `/combo steps`, move with the arrow keys, toggle with
 Space and confirm with Enter.
 

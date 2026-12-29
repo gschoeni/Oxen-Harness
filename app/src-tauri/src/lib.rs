@@ -350,6 +350,7 @@ pub fn run() -> Result<(), tauri::Error> {
                 commands::models::set_model,
                 commands::combos::list_combos,
                 commands::combos::save_combo,
+                commands::combos::update_session_combo,
                 commands::combos::delete_combo,
                 commands::combos::set_session_combo,
                 commands::combos::set_session_stage,

@@ -32,6 +32,19 @@ pub(crate) fn save_combo(
     state.save_combo(&session, scope.unwrap_or(Scope::User), &combo)
 }
 
+#[tauri::command]
+pub(crate) async fn update_session_combo(
+    state: State<'_, AppState>,
+    session: String,
+    scope: Scope,
+    previous: Combo,
+    combo: Combo,
+) -> Result<(Vec<Entry>, SessionInfo), String> {
+    state
+        .update_session_combo(&session, scope, &previous, &combo)
+        .await
+}
+
 /// Delete a saved combo and return the refreshed list. Chats already
 /// running it keep their own copy.
 #[tauri::command]

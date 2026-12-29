@@ -633,6 +633,42 @@ impl Files {
         )
     }
 
+    /// Replace the exact entry the editor opened. A rename is one write,
+    /// never an upsert followed by deletion of the old name.
+    pub fn replace(
+        &self,
+        scope: Scope,
+        previous: &Combo,
+        next: &Combo,
+    ) -> Result<(), RuntimeError> {
+        next.check()?;
+        let path = self.path(scope)?;
+        let mut combos = self.read(scope)?;
+        let other = match scope {
+            Scope::User => Scope::Project,
+            Scope::Project => Scope::User,
+        };
+        if !same_name(&previous.name, &next.name)
+            && combos
+                .iter()
+                .chain(self.read(other)?.iter())
+                .any(|c| same_name(&c.name, &next.name))
+        {
+            return Err(RuntimeError::Invalid(format!(
+                "A combo named ‘{}’ already exists.",
+                next.name
+            )));
+        }
+        let entry = combos.iter_mut().find(|c| *c == previous).ok_or_else(|| {
+            RuntimeError::Invalid(format!(
+                "‘{}’ changed or was removed. Reopen combo options to reload.",
+                previous.name
+            ))
+        })?;
+        *entry = next.clone();
+        self.write(scope, path, combos, &format!("combo: edit {}", next.name))
+    }
+
     /// Delete the combo called `name` from `scope`. `false` when that scope
     /// has no such combo.
     pub fn remove(&self, scope: Scope, name: &str) -> Result<bool, RuntimeError> {
@@ -1104,6 +1140,32 @@ mod tests {
             files.find("frugal").unwrap().seat(Stage::Plan, "c").model,
             "fable"
         );
+    }
+
+    #[test]
+    fn editing_replaces_in_place_and_rejects_stale_or_conflicting_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = files(dir.path());
+        let original = frugal();
+        let mut edited = original.clone();
+        files.save(Scope::User, &original).unwrap();
+        for (scope, name) in [(Scope::User, "solo"), (Scope::Project, "team")] {
+            files
+                .save(scope, &parse_inline(name, "implement=coder").unwrap())
+                .unwrap();
+            edited.name = name.to_uppercase();
+            assert!(files.replace(Scope::User, &original, &edited).is_err());
+            assert_eq!(files.find("frugal"), Some(original.clone()));
+        }
+        edited.name = "Frugal".into();
+        files.replace(Scope::User, &original, &edited).unwrap();
+        assert!(files.replace(Scope::User, &original, &edited).is_err());
+        let mut renamed = edited.clone();
+        renamed.name = "new".into();
+        files.replace(Scope::User, &edited, &renamed).unwrap();
+        assert!(files.find("frugal").is_none());
+        assert_eq!(files.list()[0].combo, renamed);
+        assert_eq!(files.list().len(), 3);
     }
 
     #[test]

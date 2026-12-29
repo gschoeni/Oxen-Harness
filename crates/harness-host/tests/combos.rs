@@ -301,6 +301,19 @@ async fn a_chat_on_a_combo_runs_each_stage_on_its_own_model() {
     assert_eq!(info.model, "planner");
     assert_eq!(info.combo.unwrap().stage, "plan");
 
+    let mut capped = frugal.clone();
+    capped.max_usd = Some(0.25);
+    let (_, locked) = service
+        .update_session_combo(&chat, Scope::User, &frugal, &capped)
+        .await
+        .unwrap();
+    assert!(locked.plan_mode);
+    assert_eq!(locked.combo.unwrap().stage, "plan");
+    service
+        .update_session_combo(&chat, Scope::User, &capped, &frugal)
+        .await
+        .unwrap();
+
     // --- Approving the plan hands over to the coder, unchecked. -------------
     let plans = workspace.path().join(".oxen-harness/plans");
     std::fs::create_dir_all(&plans).unwrap();
@@ -399,6 +412,24 @@ async fn a_chat_on_a_combo_runs_each_stage_on_its_own_model() {
     // ran next, so a retried fix turn ran, and was billed, as implement.)
     let fixing = service.set_session_stage(&chat, "fix").await.unwrap();
     assert_eq!(fixing.combo.unwrap().stage, "fix");
+    // Editing the active combo must preserve the pending fix turn.
+    let mut renamed = frugal.clone();
+    renamed.name = "renamed".into();
+    let (entries, info) = service
+        .update_session_combo(&chat, Scope::User, &frugal, &renamed)
+        .await
+        .unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].combo, renamed);
+    assert_eq!(info.combo.unwrap().name, "renamed");
+    assert_eq!(
+        harness_runtime::models::selected_combo().as_deref(),
+        Some("renamed")
+    );
+    service
+        .update_session_combo(&chat, Scope::User, &renamed, &frugal)
+        .await
+        .unwrap();
     let refused = server
         .mock("POST", "/chat/completions")
         .match_body(mockito::Matcher::Regex("TASK-FIX".into()))

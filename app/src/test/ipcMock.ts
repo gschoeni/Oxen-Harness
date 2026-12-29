@@ -710,6 +710,9 @@ export const saveCombo = vi.fn(
     { ...combo, scope },
   ],
 );
+const updateCombo = async (session: string, previous: ComboEntry, combo: Combo): Promise<[ComboEntry[], SessionInfo]> =>
+  [[{ ...combo, scope: previous.scope }], await onCombo(session, combo.name)];
+export const updateSessionCombo = vi.fn(updateCombo);
 export const deleteCombo = vi.fn(async (_session: string, _name: string): Promise<ComboEntry[]> => []);
 export const setSessionCombo = vi.fn(onCombo);
 export const setSessionStage = vi.fn(atStage);
@@ -966,6 +969,7 @@ export function resetIpc() {
   saveCombo
     .mockReset()
     .mockImplementation(async (_session, combo, scope = "user") => [{ ...combo, scope }]);
+  updateSessionCombo.mockReset().mockImplementation(updateCombo);
   deleteCombo.mockReset().mockResolvedValue([]);
   setSessionCombo.mockReset().mockImplementation(onCombo);
   setSessionStage.mockReset().mockImplementation(atStage);

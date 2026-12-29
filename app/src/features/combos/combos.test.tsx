@@ -212,13 +212,63 @@ describe("StagePicker", () => {
     expect(implement).toBeDisabled();
     await userEvent.click(plan);
     fireEvent.change(screen.getByRole("spinbutton"), { target: { value: "5" } });
-    await userEvent.click(screen.getByRole("button", { name: "Save" }));
-    const [, saved] = ipc.saveCombo.mock.calls[0];
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+    await waitFor(() => expect(ipc.updateSessionCombo.mock.lastCall?.[2].max_usd).toBe(5));
+    const saved = ipc.updateSessionCombo.mock.lastCall![2];
     expect(saved.steps).toEqual(["plan", "implement"]);
     expect(saved.max_usd).toBe(5);
     expect(saved.stages.find((s) => s.stage === "plan")?.model).toBeNull();
     expect(saved.stages.find((s) => s.stage === "review")?.model).toBe("finder");
     expect(ipc.setSessionStage).not.toHaveBeenCalled();
+  });
+
+  it("renames on Enter and outside click without sending the composer or overwriting another combo", async () => {
+    ipc.listCombos.mockResolvedValue([ipc.sampleCombo, { ...ipc.sampleCombo, name: "Team" }]);
+    open({ combo: ipc.comboInfo() });
+    const send = vi.fn();
+    render(<form onSubmit={send}><StagePicker disabled={false} /></form>);
+    await userEvent.click(screen.getByRole("button", { name: "Combo options" }));
+    const name = await screen.findByRole("textbox", { name: "Combo name" });
+    fireEvent.change(name, { target: { value: " team " } });
+    expect(screen.getByRole("alert")).toHaveTextContent(/already/);
+    expect(ipc.updateSessionCombo).not.toHaveBeenCalled();
+    await userEvent.click(name);
+    fireEvent.change(name, { target: { value: " Fast " } });
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() => expect(useStore.getState().session?.combo?.name).toBe("Fast"));
+    expect(send).not.toHaveBeenCalled();
+    await userEvent.click(name);
+    fireEvent.change(name, { target: { value: "Careful" } });
+    await userEvent.click(document.body);
+    await waitFor(() => expect(useStore.getState().session?.combo?.name).toBe("Careful"));
+    expect(ipc.updateSessionCombo.mock.calls.map(([, prev, next]) => [prev.name, next.name]))
+      .toEqual([["frugal", "Fast"], ["Fast", "Careful"]]);
+  });
+
+  it("serializes rapid edits against the last successful name, even after dismissal", async () => {
+    ipc.listCombos.mockResolvedValue([ipc.sampleCombo]);
+    const session = open({ combo: ipc.comboInfo() });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    ipc.updateSessionCombo.mockImplementationOnce(async (_, previous, combo) => {
+      await gate;
+      return [[{ ...combo, scope: previous.scope }], { ...session, combo: { ...ipc.comboInfo(), name: combo.name } }];
+    });
+    render(<StagePicker disabled={false} />);
+    await userEvent.click(screen.getByRole("button", { name: "Combo options" }));
+    const name = await screen.findByRole("textbox", { name: "Combo name" });
+    await userEvent.click(name);
+    fireEvent.change(name, { target: { value: "Fast" } });
+    await userEvent.keyboard("{Enter}");
+    await userEvent.click(screen.getByRole("checkbox", { name: "Plan" }));
+    await userEvent.click(screen.getByRole("checkbox", { name: "Review" }));
+    await userEvent.click(document.body);
+    expect(ipc.updateSessionCombo).toHaveBeenCalledTimes(1);
+    release();
+    await waitFor(() => expect(ipc.updateSessionCombo).toHaveBeenCalledTimes(2));
+    const [, previous, next] = ipc.updateSessionCombo.mock.calls[1];
+    expect(previous.name).toBe("Fast");
+    expect(next.steps).toEqual(["implement"]);
   });
 
   it("does not edit a saved namesake when the session has an inline combo", async () => {
@@ -234,7 +284,10 @@ describe("StagePicker", () => {
 
   it("keeps the plan lock and carries quick edits into the full editor", async () => {
     ipc.listCombos.mockResolvedValue([ipc.sampleCombo]);
-    open({ combo: ipc.comboInfo("plan"), plan_mode: true });
+    const locked = open({ combo: ipc.comboInfo("plan"), plan_mode: true });
+    ipc.updateSessionCombo.mockImplementation(async (_, previous, combo) => [
+      [{ ...combo, scope: previous.scope }], locked,
+    ]);
     render(<StagePicker disabled={false} />);
     await userEvent.click(screen.getByRole("button", { name: "Combo options" }));
     expect(await screen.findByRole("checkbox", { name: "Plan" })).toBeDisabled();
@@ -244,7 +297,7 @@ describe("StagePicker", () => {
     expect(screen.getByRole("checkbox", { name: "Plan" })).toBeDisabled();
     expect(screen.getByRole("spinbutton")).toBeValid();
     await userEvent.click(screen.getByText("Save and use"));
-    expect(ipc.saveCombo.mock.calls[0][1].max_usd).toBe(0.25);
+    expect(ipc.updateSessionCombo.mock.lastCall?.[2].max_usd).toBe(0.25);
   });
 
   it("shows an automatic review even while the chat stays on the implementer", () => {
@@ -259,11 +312,10 @@ describe("StagePicker", () => {
   it("keeps edits visible if saving fails", async () => {
     open({ model: "coder", combo: ipc.comboInfo() });
     ipc.listCombos.mockResolvedValue([ipc.sampleCombo]);
-    ipc.saveCombo.mockRejectedValueOnce("finish the current turn to switch models");
+    ipc.updateSessionCombo.mockRejectedValueOnce("finish the current turn to switch models");
     render(<StagePicker disabled={false} />);
     await userEvent.click(screen.getByRole("button", { name: "Combo options" }));
     await userEvent.click(await screen.findByRole("checkbox", { name: "Plan" }));
-    await userEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("finish the current turn");
     expect(useStore.getState().session?.combo?.stage).toBe("implement");
   });

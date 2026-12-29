@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { SlidersHorizontal } from "lucide-react";
+import { Pencil, SlidersHorizontal } from "lucide-react";
 import { Button } from "../../components/ui";
 import { Select } from "../../components/ui/Select";
 import { MenuSep, useMenuState } from "../../components/ui/Menu";
@@ -89,14 +89,13 @@ export function StagePicker({ disabled }: { disabled: boolean }) {
             if (e.key === "Enter" && e.target instanceof HTMLInputElement) e.preventDefault();
           }}
         >
-          <strong>{combo.name}</strong>
-          {error ? <div role="alert">{error}</div> : saved && combo.saved ? (
+          {error ? <div role="alert">{error}</div> : saved && combo.saved && sessionId ? (
             <ComboOptions
-              key={JSON.stringify([sessionId, saved.name, saved.scope])}
+              key={sessionId}
+              session={sessionId}
               saved={saved}
               planning={planning}
               review={review}
-              close={close}
               edit={(draft) => {
                 close();
                 setEditing(draft);
@@ -104,6 +103,7 @@ export function StagePicker({ disabled }: { disabled: boolean }) {
             />
           ) : (
             <>
+              <strong>{combo.name}</strong>
               {COMBO_STEPS.map((step) => {
                 const seat = combo.seats.find((s) => s.stage === step);
                 return (
@@ -127,28 +127,83 @@ export function StagePicker({ disabled }: { disabled: boolean }) {
   );
 }
 
-function ComboOptions({ saved, planning, review, close, edit }: {
+function ComboOptions({ session, saved, planning, review, edit }: {
+  session: string;
   saved: ComboEntry;
   planning: boolean;
   review: React.ReactNode;
-  close: () => void;
   edit: (combo: ComboEntry) => void;
 }) {
-  const [draft, setDraft] = useState<Combo | null>(null);
+  const [combo, setCombo] = useState<Combo>(saved);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const saveCombo = useStore((s) => s.saveCombo);
-  const combo = draft ?? saved;
-  function update(next: Combo) {
-    setError(null);
-    setDraft(next);
+  const combos = useStore((s) => s.combos);
+  const taken = combos.filter((c) => c.name !== saved.name).map((c) => c.name);
+  const problem = comboProblems(combo, taken)[0];
+  const previous = useRef(saved);
+  const pending = useRef<Combo | null>(null);
+  const writing = useRef(false);
+  const mounted = useRef(true);
+
+  // A model swap can take longer than the next edit. Keep the latest full
+  // draft and compare it to the last successful write, even across renames.
+  async function flush() {
+    if (writing.current || !pending.current) return;
+    writing.current = true;
+    setSaving(true);
+    while (pending.current) {
+      const next: Combo = pending.current;
+      pending.current = null;
+      try {
+        await useStore.getState().updateActiveCombo(session, previous.current, next);
+        previous.current = { ...next, scope: saved.scope };
+      } catch (e) {
+        const message = "Couldn’t save combo. " + String(e);
+        if (!mounted.current) useStore.getState().addNotice(message);
+        else setError(message);
+        break;
+      }
+    }
+    writing.current = false;
+    setSaving(false);
   }
+
+  function update(next: Combo) {
+    setCombo(next);
+    setError(null);
+    if (comboProblems(next, taken).length) return;
+    pending.current = { ...next, name: next.name.trim() };
+    void flush();
+  }
+
+  const nameDraft = useRef<string | null>(null);
+  const latest = useRef(combo);
+  latest.current = combo;
+  function finishName() {
+    const name = nameDraft.current?.trim();
+    nameDraft.current = null;
+    if (name === undefined) return;
+    if (!name || name === previous.current.name) {
+      setCombo({ ...latest.current, name: previous.current.name });
+      return;
+    }
+    update({ ...latest.current, name });
+  }
+
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      // Outside mousedown can remove the input before the browser fires blur.
+      if (nameDraft.current !== null) finishName();
+    };
+  }, []);
+
   const modelProps = useComboModels(combo, update);
   const steps = comboSteps(combo);
   const canAdvance = steps.includes("implement") && steps.length > 1;
   const hasPlan = steps.includes("plan");
   const reviewing = steps.includes("review");
-  const problem = draft && comboProblems(combo)[0];
   let reviewHint = "Review adds model calls and may increase cost.";
   if (reviewing) {
     reviewHint = canAdvance && combo.auto
@@ -156,19 +211,35 @@ function ComboOptions({ saved, planning, review, close, edit }: {
       : "Use Review changes to check the diff and verify findings.";
   }
 
-  async function save() {
-    setSaving(true);
-    try {
-      await saveCombo(combo, saved.scope, true);
-      close();
-    } catch (e) {
-      setError(String(e));
-      setSaving(false);
-    }
-  }
-
   return (
-    <fieldset disabled={saving}>
+    <fieldset>
+      <label className="combo-quick-name">
+        <input
+          aria-label="Combo name"
+          maxLength={40}
+          value={combo.name}
+          onFocus={(e) => e.target.select()}
+          onChange={(e) => {
+            nameDraft.current = e.target.value;
+            setCombo({ ...combo, name: e.target.value });
+            setError(null);
+          }}
+          onBlur={finishName}
+          onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing) return;
+            if (e.key === "Escape") {
+              e.stopPropagation();
+              nameDraft.current = null;
+              setCombo({ ...combo, name: previous.current.name });
+              e.currentTarget.blur();
+            } else if (e.key === "Enter") {
+              e.preventDefault();
+              e.currentTarget.blur();
+            }
+          }}
+        />
+        <Pencil size={13} aria-hidden="true" />
+      </label>
       {COMBO_STEPS.map((step) => {
         const checked = steps.includes(step);
         return (
@@ -211,13 +282,12 @@ function ComboOptions({ saved, planning, review, close, edit }: {
       <MenuSep />
       {(problem || error) && <div role="alert">{problem || error}</div>}
       <div className="combo-quick-footer">
-        <Button type="button" size="sm" variant="ghost" onClick={() => edit({ ...combo, scope: saved.scope })}>
+        <Button type="button" size="sm" variant="ghost" disabled={saving || !!problem}
+          onClick={() => edit({ ...combo, scope: saved.scope })}>
           Edit combo…
         </Button>
-        {draft ? (
-          <Button type="button" size="sm" variant="primary" disabled={!!problem} onClick={save}>
-            {saved.scope === "project" ? "Save to project" : "Save"}
-          </Button>
+        {saving ? <small role="status">Saving…</small> : error ? (
+          <Button type="button" variant="ghost" size="sm" onClick={() => update(combo)}>Retry</Button>
         ) : review}
       </div>
     </fieldset>
