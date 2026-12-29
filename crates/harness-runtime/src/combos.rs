@@ -219,6 +219,9 @@ pub struct Combo {
     /// as written, and review, verify and fix follow the implementation.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub auto: bool,
+    /// Allow the utility model to skip planning on direct requests.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub smart_plan: bool,
     /// Stop an auto run once the chat has spent this many dollars.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_usd: Option<f64>,
@@ -428,6 +431,10 @@ pub fn parse_inline(name: &str, spec: &str) -> Result<Combo, RuntimeError> {
         .map(str::trim)
         .filter(|p| !p.is_empty())
     {
+        if part.eq_ignore_ascii_case("smart") {
+            combo.smart_plan = true;
+            continue;
+        }
         if part.eq_ignore_ascii_case("auto") {
             combo.auto = true;
             continue;
@@ -817,9 +824,8 @@ impl ChatCombo {
     ///
     /// - Plan mode on: the plan stage, whatever came before.
     /// - Right after a review: one turn on the fix stage.
-    /// - Otherwise start on the selected step. The plan check may send an implementing prompt to
-    ///   the plan stage, unless this turn runs a plan that was just
-    ///   approved or planning would use the same model anyway.
+    /// - New prompts start with Plan when enabled. Smart planning can
+    ///   skip it, and an approved plan goes directly to implementation.
     pub fn next_turn(&mut self, plan_mode: bool) -> TurnPlan {
         let fix = std::mem::take(&mut self.fix_next);
         let approved = std::mem::take(&mut self.plan_approved);
@@ -827,12 +833,15 @@ impl ChatCombo {
             Stage::Plan
         } else if fix && self.stage == Stage::Fix && self.combo.steps.includes(Stage::Fix) {
             Stage::Fix
+        } else if !approved && !self.combo.smart_plan && self.combo.steps.includes(Stage::Plan) {
+            Stage::Plan
         } else {
             self.combo.steps.starting_stage(false)
         };
         TurnPlan {
             stage,
-            check_for_plan: stage == Stage::Implement
+            check_for_plan: self.combo.smart_plan
+                && stage == Stage::Implement
                 && self.combo.steps.includes(Stage::Plan)
                 && !approved
                 && self.seat(Stage::Plan).model != self.seat(Stage::Implement).model,
@@ -1154,8 +1163,22 @@ mod tests {
     }
 
     #[test]
+    fn checked_plan_runs_even_on_the_same_model_except_for_approved_and_fix_turns() {
+        let combo = parse_inline("pair", "implement=coder,review=critic").unwrap();
+        let mut chat = ChatCombo::new(combo, "chat-model", true);
+        let turn = chat.next_turn(false);
+        assert_eq!((turn.stage, turn.check_for_plan), (Stage::Plan, false));
+        chat.plan_approved = true;
+        assert_eq!(chat.next_turn(false).stage, Stage::Implement);
+        chat.review_found_problems();
+        assert_eq!(chat.next_turn(false).stage, Stage::Fix);
+        assert_eq!(chat.next_turn(false).stage, Stage::Plan);
+    }
+
+    #[test]
     fn a_chat_plans_in_plan_mode_fixes_once_after_a_review_and_otherwise_implements() {
         let mut chat = ChatCombo::new(frugal(), "chat-model", true);
+        chat.combo.smart_plan = true;
         let turn = chat.next_turn(false);
         assert_eq!(turn.stage, Stage::Implement);
         assert!(
@@ -1183,7 +1206,7 @@ mod tests {
 
     #[test]
     fn the_plan_check_is_skipped_when_planning_would_use_the_same_model() {
-        let same = parse_inline("reviewed", "implement=flash,review=astra").unwrap();
+        let same = parse_inline("reviewed", "implement=flash,review=astra,smart").unwrap();
         let mut chat = ChatCombo::new(same, "chat-model", false);
         assert!(!chat.next_turn(false).check_for_plan);
     }

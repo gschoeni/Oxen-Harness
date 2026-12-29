@@ -178,7 +178,7 @@ describe("StagePicker", () => {
     const sendDraft = vi.fn();
     render(<form onSubmit={sendDraft}><StagePicker disabled={false} /></form>);
     await userEvent.click(screen.getByRole("button", { name: "Combo options" }));
-    await userEvent.click(await screen.findByText("Edit combo steps…"));
+    await userEvent.click(await screen.findByText("Edit combo…"));
     await userEvent.click(screen.getByRole("checkbox", { name: "Review" }));
     await userEvent.click(screen.getByText("Save and use"));
     await waitFor(() => expect(ipc.setSessionCombo).toHaveBeenCalledWith(SESSION, "frugal"));
@@ -194,24 +194,29 @@ describe("StagePicker", () => {
     expect(container).toBeEmptyDOMElement();
   });
 
-  it("shows selectable stages and a single review action", async () => {
-    open({ model: "coder", combo: ipc.comboInfo() });
+  it("checks enabled steps independently and keeps model choices when toggling", async () => {
+    ipc.listCombos.mockResolvedValue([{ ...ipc.sampleCombo, steps: ["plan", "implement"], auto: true }]);
+    open({ combo: ipc.comboInfo() });
     render(<StagePicker disabled={false} />);
     await userEvent.click(screen.getByRole("button", { name: "Combo options" }));
-    const choices = screen.getAllByRole("option").map((o) => o.textContent ?? "");
-    expect(choices).toHaveLength(4);
-    expect(choices[3]).toContain("Review changes");
-    expect(choices.slice(0, 3).map((c) => /^(Plan|Implement|Fix)/.exec(c)?.[0])).toEqual(["Plan", "Implement", "Fix"]);
-    expect(screen.getByRole("option", { name: /Plan/ })).toHaveTextContent("planner");
-    expect(screen.getByTitle("Verify with finder")).toHaveTextContent("Review changes");
-    const fix = screen.getByRole("option", { name: /Fix/ });
-    expect(within(fix).getByText("coder")).toBeInTheDocument();
-    await userEvent.click(fix);
-
-    expect(ipc.setSessionStage).toHaveBeenCalledWith(SESSION, "fix");
-    const state = useStore.getState();
-    expect(state.session?.combo?.stage).toBe("fix");
-    expect(state.session?.model).toBe("coder");
+    const plan = await screen.findByRole("checkbox", { name: "Plan" });
+    const implement = screen.getByRole("checkbox", { name: "Implement" });
+    expect(plan).toBeChecked();
+    expect(implement).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "Review" })).not.toBeChecked();
+    await userEvent.click(screen.getByRole("combobox", { name: "Plan model" }));
+    await userEvent.click(screen.getByRole("option", { name: /Same as implement/ }));
+    await userEvent.click(plan);
+    expect(implement).toBeDisabled();
+    await userEvent.click(plan);
+    fireEvent.change(screen.getByRole("spinbutton"), { target: { value: "5" } });
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    const [, saved] = ipc.saveCombo.mock.calls[0];
+    expect(saved.steps).toEqual(["plan", "implement"]);
+    expect(saved.max_usd).toBe(5);
+    expect(saved.stages.find((s) => s.stage === "plan")?.model).toBeNull();
+    expect(saved.stages.find((s) => s.stage === "review")?.model).toBe("finder");
+    expect(ipc.setSessionStage).not.toHaveBeenCalled();
   });
 
   it("shows an automatic review even while the chat stays on the implementer", () => {
@@ -223,12 +228,14 @@ describe("StagePicker", () => {
     expect(screen.getByRole("status")).toHaveTextContent("Reviewing · finder");
   });
 
-  it("says so when the switch is refused", async () => {
+  it("keeps edits visible if saving fails", async () => {
     open({ model: "coder", combo: ipc.comboInfo() });
-    ipc.setSessionStage.mockRejectedValueOnce("finish the current turn to switch models");
+    ipc.listCombos.mockResolvedValue([ipc.sampleCombo]);
+    ipc.saveCombo.mockRejectedValueOnce("finish the current turn to switch models");
     render(<StagePicker disabled={false} />);
     await userEvent.click(screen.getByRole("button", { name: "Combo options" }));
-    await userEvent.click(screen.getByRole("option", { name: /Plan/ }));
+    await userEvent.click(await screen.findByRole("checkbox", { name: "Plan" }));
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("finish the current turn");
     expect(useStore.getState().session?.combo?.stage).toBe("implement");
   });

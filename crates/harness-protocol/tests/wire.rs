@@ -994,6 +994,7 @@ fn dto_wire_shapes() {
             name: "frugal".into(),
             stage: "plan".into(),
             auto: false,
+            saved: true,
             seats: vec![
                 harness_protocol::ComboSeat {
                     stage: "plan".into(),

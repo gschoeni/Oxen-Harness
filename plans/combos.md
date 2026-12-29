@@ -14,7 +14,7 @@ Greg on 2026-12-26. "Workflow" stays the name of the media node graph.
 | Advancing | Gates at plan approval and at choosing findings to fix. A per-combo `auto` switch removes both. |
 | Auto and headless runs | Run the full pipeline once: plan, implement, review, verify, fix |
 | Stage shape | Built-in stages in the UI. The file is an ordered stage list so a custom stage can be added later without a format change. |
-| Plan entry | A pre-turn check on the utility model decides plan or no plan. The plan-mode key forces or skips it. Skipped when plan and implement are the same model. |
+| Plan entry | Checked Plan runs first. Only `smart_plan` opts into the utility check and skips same-model planning. |
 | Review start | Only on `/code-review` in gated chats |
 | Verify | Its own slot, inherits the review model |
 | v1 scope | Desktop plan mode, local models in a combo, utility roles in the combo, headless `--combo` (replaces `--draft-model`) |
@@ -184,7 +184,7 @@ export OXEN_HARNESS_DIR=/tmp/combo-home OXEN_API_KEY=x   # a throwaway config ho
 
 # The whole pipeline, unattended, ending with a cost table by stage:
 oxen-harness --base-url http://127.0.0.1:18431 --model coder --workspace . --yolo \
-  --combo 'plan=planner,implement=coder,review=finder,smol=tiny' -p 'BIG add the feature'
+  --combo 'plan=planner,implement=coder,review=finder,smol=tiny,smart' -p 'BIG add the feature'
 
 oxen-harness usage --by stage          # the same spend, from the ledger
 oxen-harness usage --by combo --json

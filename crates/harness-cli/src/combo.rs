@@ -431,7 +431,8 @@ pub(crate) async fn before_turn(agent: &mut Agent, prompt: Option<&str>, ui: &Ui
         return Ok(());
     };
     current.refresh(&files(agent));
-    let turn = current.next_turn(agent.plan_mode());
+    let was_planning = agent.plan_mode();
+    let turn = current.next_turn(was_planning);
     if turn.stage == Stage::Plan && !current.combo.steps.includes(Stage::Plan) {
         bail!("Plan is off but this chat is read-only. Use /plan off to unlock it.");
     }
@@ -460,11 +461,9 @@ pub(crate) async fn before_turn(agent: &mut Agent, prompt: Option<&str>, ui: &Ui
             why = "this looks worth planning first; /plan off to skip";
         }
     }
-    let planned_by_check = stage == Stage::Plan && turn.stage != Stage::Plan;
     let entered = enter_stage(agent, &mut current, stage, why, ui).await;
-    if entered.is_err() && planned_by_check {
-        // The user never asked for plan mode: a check whose stage can't be
-        // entered must not leave their tree locked.
+    if entered.is_err() && stage == Stage::Plan && !was_planning {
+        // Roll back only a lock acquired for this failed handoff.
         if let Some(gate) = agent.permission_gate() {
             gate.set_plan_mode(false);
         }
@@ -756,7 +755,11 @@ fn print_seats(current: &ChatCombo, ui: &Ui) {
     println!(
         "    {}  {}",
         ui.green(&current.combo.steps.joined(" → ")),
-        ui.dim("/combo steps to edit")
+        ui.dim(if current.combo.smart_plan {
+            "· plan only when needed · /combo steps to edit"
+        } else {
+            "/combo steps to edit"
+        })
     );
     for stage in Stage::ALL {
         if !current.combo.steps.includes(stage) {
@@ -828,40 +831,21 @@ fn print_list(agent: &Agent, ui: &Ui) {
     }
 }
 
-/// Keep the current choice first, so Enter preserves it.
-fn pick_steps(ui: &Ui, current: &Steps) -> Result<Option<Steps>> {
-    let mut choices = [
-        (
-            "plan+implement",
-            "Plan as needed, then write code · default",
-        ),
-        ("implement", "Write code directly"),
-        ("plan", "Read-only · stop with a plan"),
-        (
-            "plan+implement+review",
-            "Full run · review adds model calls",
-        ),
-        ("implement+review", "Skip planning, check the changes"),
-        ("review", "Inspect the diff with /code-review · no fixes"),
-        (
-            "plan+review",
-            "Plan read-only · /code-review for an existing diff",
-        ),
-    ]
-    .map(|(value, hint)| Choice::new(value, hint));
-    let selected = current.joined("+");
-    choices.sort_by_key(|c| c.label != selected);
-    let pick = picker::select(
+fn pick_steps(ui: &Ui, combo: &Combo, base: &str) -> Result<Option<Steps>> {
+    let stages = [Stage::Plan, Stage::Implement, Stage::Review];
+    let choices = stages.map(|stage| {
+        let seat = combo.seat(stage, base);
+        Choice::new(stage.name(), seat.model)
+    });
+    let checked = stages.map(|stage| combo.steps.includes(stage));
+    let pick = picker::card::checklist(
         ui,
         "Combo steps",
-        "Which steps? Review includes verification. Auto runs can also fix.",
+        "Keep at least one step. Review adds verification and extra model calls.",
         &choices,
-        false,
+        &checked,
     )?;
-    Ok(pick
-        .and_then(|rows| rows.into_iter().next())
-        .map(|v| Steps::parse(&v))
-        .transpose()?)
+    Ok(pick.map(|rows| Steps::parse(&rows.join("+"))).transpose()?)
 }
 
 fn build_interactively(agent: &Agent, name: Option<&str>, ui: &Ui) -> Result<Option<Combo>> {
@@ -889,7 +873,7 @@ fn build_interactively(agent: &Agent, name: Option<&str>, ui: &Ui) -> Result<Opt
     };
     let mut combo = Combo::blank(name);
     combo.check()?;
-    let Some(steps) = pick_steps(ui, &combo.steps)? else {
+    let Some(steps) = pick_steps(ui, &combo, agent.model())? else {
         return Ok(None);
     };
     combo.steps = steps;
@@ -930,7 +914,7 @@ fn build_interactively(agent: &Agent, name: Option<&str>, ui: &Ui) -> Result<Opt
 }
 
 const USAGE: &str = "usage: /combo [NAME | off | list | show | new [NAME] [plan=MODEL …] \
-    | steps [plan+implement+review] | stage STAGE | auto on|off | cap DOLLARS|off | rm NAME]";
+    | steps [plan+implement+review] | stage STAGE | auto on|off | smart on|off | cap DOLLARS|off | rm NAME]";
 
 /// `/combo`: pick, build, inspect or leave a combo.
 pub(crate) async fn handle_repl(rest: Option<String>, agent: &mut Agent, ui: &Ui) -> Result<()> {
@@ -965,13 +949,16 @@ pub(crate) async fn handle_repl(rest: Option<String>, agent: &mut Agent, ui: &Ui
             })?;
             move_to(agent, stage, ui).await
         }
-        ("auto", flag) => {
+        (mode @ ("auto" | "smart"), flag) => {
             let on = match flag.to_ascii_lowercase().as_str() {
                 "on" | "yes" | "true" => true,
                 "off" | "no" | "false" => false,
                 _ => bail!("{USAGE}"),
             };
-            edit_current(agent, ui, |combo| combo.auto = on)
+            edit_current(agent, ui, |combo| match mode {
+                "smart" => combo.smart_plan = on,
+                _ => combo.auto = on,
+            })
         }
         ("cap", amount) => {
             let cap = match amount.trim_start_matches('$') {
@@ -1045,7 +1032,7 @@ async fn change_steps(agent: &mut Agent, ui: &Ui, value: &str) -> Result<()> {
     let mut current = chat(agent).ok_or_else(|| anyhow!("pick a combo first with /combo"))?;
     current.refresh(&files(agent));
     current.combo.steps = if value.is_empty() {
-        let Some(steps) = pick_steps(ui, &current.combo.steps)? else {
+        let Some(steps) = pick_steps(ui, &current.combo, &current.base_model)? else {
             return Ok(());
         };
         steps
@@ -1341,7 +1328,10 @@ mod tests {
     async fn a_changed_tree_is_reviewed_once_and_findings_are_fixed_once() {
         let ws = tempfile::tempdir().unwrap();
         let mut agent = agent_in(ws.path());
-        on_combo(&agent, "implement=chat-model,review=chat-model,auto");
+        on_combo(
+            &agent,
+            "implement=chat-model,review=chat-model,steps=implement+review,auto",
+        );
         let ui = Ui::plain();
         let mut reviewed = false;
 
@@ -1669,7 +1659,7 @@ mod tests {
             .into_iter()
             .map(|call| call.stage)
             .collect();
-        assert_eq!(stages, ["fix", "implement"]);
+        assert_eq!(stages, ["fix", "plan"]);
     }
 
     /// Run a task whose check always fails, on a combo over its cap.
@@ -1687,7 +1677,7 @@ mod tests {
             .unwrap()
             .set_session_mode(harness_permissions::PermissionMode::Bypass);
         // Nothing prices this model, so the spend can't be shown to be under.
-        on_combo(&agent, "implement=chat-model,max=5");
+        on_combo(&agent, "implement=chat-model,steps=implement,max=5");
         let base = ["oxen-harness", "-p", "x", "--coding", "--verify", "exit 3"];
         let args = crate::Args::parse_from(base.iter().chain(flags));
         let code = crate::commands::print::run(

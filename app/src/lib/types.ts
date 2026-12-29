@@ -78,6 +78,7 @@ export interface ComboInfo {
   stage: ComboStage;
   /** Stages advance without waiting for approval. */
   auto?: boolean;
+  saved?: boolean;
   seats: ComboSeat[];
 }
 
@@ -102,6 +103,7 @@ export interface Combo {
   description?: string;
   /** Run enabled steps without stopping for approval. */
   auto?: boolean;
+  smart_plan?: boolean;
   /** Stop an auto run once the chat has spent this many dollars. */
   max_usd?: number | null;
   stages: ComboStageSpec[];

@@ -65,6 +65,7 @@ pub(crate) fn combo_info(chat: &ChatCombo) -> ComboInfo {
         name: chat.combo.name.clone(),
         stage: chat.stage.name().to_string(),
         auto: chat.combo.auto,
+        saved: chat.saved,
         seats: Stage::ALL
             .into_iter()
             .filter(|stage| chat.combo.steps.includes(*stage))
@@ -567,7 +568,8 @@ impl SessionService {
             return Ok(());
         };
         chat.refresh(&self.combo_files(&session));
-        let turn = chat.next_turn(agent.plan_mode());
+        let was_planning = agent.plan_mode();
+        let turn = chat.next_turn(was_planning);
         if turn.stage == Stage::Plan && !chat.combo.steps.includes(Stage::Plan) {
             return Err(
                 "Plan is off but this chat is read-only. Leave plan mode to unlock it.".into(),
@@ -596,11 +598,9 @@ impl SessionService {
                 reason = "this looks worth planning first";
             }
         }
-        let planned_by_check = stage == Stage::Plan && !turn.stage.eq(&Stage::Plan);
         let entered = self.enter_stage(agent, &mut chat, stage, reason).await;
-        if entered.is_err() && planned_by_check {
-            // The user never asked for plan mode: a check whose stage can't
-            // be entered must not leave their tree locked.
+        if entered.is_err() && stage == Stage::Plan && !was_planning {
+            // Roll back only a lock acquired for this failed handoff.
             if let Some(gate) = agent.permission_gate() {
                 gate.set_plan_mode(false);
             }

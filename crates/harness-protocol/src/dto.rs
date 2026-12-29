@@ -96,6 +96,9 @@ pub struct ComboInfo {
     /// Whether stages advance without waiting for approval.
     #[serde(default)]
     pub auto: bool,
+    /// Inline combos must never edit a saved combo with the same name.
+    #[serde(default)]
+    pub saved: bool,
     /// Every stage, in running order.
     pub seats: Vec<ComboSeat>,
 }

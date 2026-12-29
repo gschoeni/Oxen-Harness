@@ -41,51 +41,23 @@ export function ComboBuilder({
   useIt?: boolean;
   onClose: () => void;
 }) {
-  const chatModel = useStore((s) => s.session?.combo ? null : s.session?.model) ?? "the chat's model";
-  const cloudModels = useStore((s) => s.cloudModels);
-  const loadCloudModels = useStore((s) => s.loadCloudModels);
   const combos = useStore((s) => s.combos);
   const saveCombo = useStore((s) => s.saveCombo);
 
   const [combo, setCombo] = useState<Combo>(() => editing ?? blankCombo());
   const [scope, setScope] = useState<"user" | "project">(editing?.scope ?? "user");
-  const [localModels, setLocalModels] = useState<ModelRef[]>([]);
-  const [rates, setRates] = useState<Map<string, string>>(new Map());
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Problems show once the user has tried to save, not while they type.
   const [tried, setTried] = useState(false);
 
-  useEffect(() => {
-    void loadCloudModels();
-    installedLocalModels()
-      .then((v) => setLocalModels(v.models))
-      .catch(() => setLocalModels([]));
-    // No catalog just means no price tags.
-    searchOxenModels("")
-      .then((listing) => setRates(ratesById(listing)))
-      .catch(() => {});
-  }, [loadCloudModels]);
-
-  const models: SelectOption[] = useMemo(
-    () => [
-      ...cloudModels.map((m) => ({
-        value: m.id,
-        label: m.name || m.id,
-        description: m.name && m.name !== m.id ? m.id : undefined,
-        hint: rates.get(m.id),
-      })),
-      ...localModels.map((m) => ({ value: m.id, label: m.display, description: "runs on this machine", hint: "free" })),
-    ],
-    [cloudModels, localModels, rates],
-  );
-
+  const optionsFor = useComboModels(combo);
   const stages = enabledStages(combo);
   const steps = comboSteps(combo);
   const implementsCode = steps.includes("implement");
   const canAdvance = implementsCode && steps.length > 1;
   const hints = {
-    plan: implementsCode ? "When needed" : "Read-only",
+    plan: implementsCode ? (combo.smart_plan ? "When needed" : "Plan first") : "Read-only",
     implement: "Write code",
     review: "Extra model calls",
   };
@@ -95,24 +67,6 @@ export function ComboBuilder({
       ? "After edits, review the diff, verify findings and fix confirmed issues."
       : "Use /code-review to inspect the diff and verify findings.";
   }
-
-  // A model the combo already names stays selectable even when it has left
-  // the saved list, so opening an old combo never blanks a stage.
-  const optionsFor = (stage: ComboStage): SelectOption[] => {
-    const parent = STAGE_PARENT[stage];
-    const inherited = parent ? stageModel(combo, parent, chatModel) : chatModel;
-    const own = ownModel(combo, stage);
-    const missing = own && !models.some((m) => m.value === own) ? [{ value: own, label: own }] : [];
-    return [
-      {
-        value: INHERIT,
-        label: parent && stages.includes(parent) ? `Same as ${parent}` : inherited,
-        description: parent && stages.includes(parent) ? inherited : undefined,
-      },
-      ...missing,
-      ...models,
-    ];
-  };
 
   const taken = combos.filter((l) => l.name !== editing?.name).map((l) => l.name);
   const problems = comboProblems(combo, taken);
@@ -202,6 +156,19 @@ export function ComboBuilder({
         </div>
 
         <div className="combo-options">
+          {implementsCode && steps.includes("plan") && (
+            <label className="combo-check">
+              <input
+                type="checkbox"
+                checked={!!combo.smart_plan}
+                onChange={(e) => setCombo({ ...combo, smart_plan: e.target.checked })}
+              />
+              <span>
+                <b>Plan only when needed</b>
+                <small>Ask a utility model whether to plan. Skip planning when both models match.</small>
+              </span>
+            </label>
+          )}
           {canAdvance && (
             <label className="combo-check">
               <input
@@ -269,4 +236,56 @@ export function ComboBuilder({
       </form>
     </Modal>
   );
+}
+
+export function useComboModels(combo: Combo) {
+  const chatModel = useStore((s) => s.session?.combo ? null : s.session?.model) ?? "the chat's model";
+  const cloudModels = useStore((s) => s.cloudModels);
+  const loadCloudModels = useStore((s) => s.loadCloudModels);
+  const [localModels, setLocalModels] = useState<ModelRef[]>([]);
+  const [rates, setRates] = useState<Map<string, string>>(new Map());
+  useEffect(() => {
+    void loadCloudModels();
+    installedLocalModels()
+      .then((v) => setLocalModels(v.models))
+      .catch(() => setLocalModels([]));
+    // No catalog just means no price tags.
+    searchOxenModels("")
+      .then((listing) => setRates(ratesById(listing)))
+      .catch(() => {});
+  }, [loadCloudModels]);
+
+  const models: SelectOption[] = useMemo(
+    () => [
+      ...cloudModels.map((m) => ({
+        value: m.id,
+        label: m.name || m.id,
+        description: m.name && m.name !== m.id ? m.id : undefined,
+        hint: rates.get(m.id),
+      })),
+      ...localModels.map((m) => ({ value: m.id, label: m.display, description: "runs on this machine", hint: "free" })),
+    ],
+    [cloudModels, localModels, rates],
+  );
+
+  const stages = enabledStages(combo);
+  // A model the combo already names stays selectable even when it has left
+  // the saved list, so opening an old combo never blanks a stage.
+  const optionsFor = (stage: ComboStage): SelectOption[] => {
+    const parent = STAGE_PARENT[stage];
+    const inherited = parent ? stageModel(combo, parent, chatModel) : chatModel;
+    const own = ownModel(combo, stage);
+    const missing = own && !models.some((m) => m.value === own) ? [{ value: own, label: own }] : [];
+    return [
+      {
+        value: INHERIT,
+        label: parent && stages.includes(parent) ? `Same as ${parent}` : inherited,
+        description: parent && stages.includes(parent) ? inherited : undefined,
+      },
+      ...missing,
+      ...models,
+    ];
+  };
+
+  return optionsFor;
 }

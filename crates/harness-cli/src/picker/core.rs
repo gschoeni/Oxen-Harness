@@ -37,6 +37,7 @@ pub(super) struct Question<'a> {
 /// The picker's interactive state: the focused row (options first, the "✎"
 /// free-text row last), multi-select checkmarks, and the inline typed draft.
 pub(super) struct State {
+    pub(super) fixed: bool,
     pub(super) cursor: usize,
     pub(super) checked: Vec<bool>,
     /// The checked rows in the order the user checked them — multi-select
@@ -49,6 +50,7 @@ pub(super) struct State {
 impl State {
     pub(super) fn new(options: usize) -> Self {
         Self {
+            fixed: false,
             cursor: 0,
             checked: vec![false; options],
             order: Vec::new(),
@@ -56,11 +58,28 @@ impl State {
         }
     }
 
+    pub(super) fn checklist(checked: &[bool]) -> Self {
+        let mut state = Self::new(checked.len());
+        state.fixed = true;
+        for (i, selected) in checked.iter().enumerate() {
+            if *selected {
+                state.toggle(i);
+            }
+        }
+        state
+    }
+
     /// Check or uncheck row `i`, keeping the pick order in step.
     pub(super) fn toggle(&mut self, i: usize) {
+        if self.fixed && self.checked[i] && self.order.len() == 1 {
+            return;
+        }
         self.checked[i] = !self.checked[i];
         if self.checked[i] {
             self.order.push(i);
+            if self.fixed {
+                self.order.sort_unstable();
+            }
         } else {
             self.order.retain(|&j| j != i);
         }
@@ -106,7 +125,7 @@ pub(crate) fn centered_window(selected: usize, total: usize, max: usize) -> std:
 /// edits the draft, so answers like "1848" or "santa fe" type naturally.
 pub(super) fn on_key(q: &Question, s: &mut State, key: KeyEvent) -> Outcome {
     let custom_row = q.options.len();
-    let rows = q.options.len() + 1;
+    let rows = q.options.len() + usize::from(!s.fixed);
     match key.code {
         KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => Outcome::Cancel,
         KeyCode::Up => {
@@ -176,8 +195,10 @@ pub(super) fn on_key(q: &Question, s: &mut State, key: KeyEvent) -> Outcome {
                     return Outcome::Continue;
                 }
             }
-            s.cursor = custom_row;
-            s.input.push(c);
+            if !s.fixed {
+                s.cursor = custom_row;
+                s.input.push(c);
+            }
             Outcome::Continue
         }
         _ => Outcome::Continue,

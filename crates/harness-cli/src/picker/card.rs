@@ -23,6 +23,42 @@ pub fn select(
     options: &[Choice],
     multi: bool,
 ) -> io::Result<Option<Vec<String>>> {
+    run(
+        ui,
+        header,
+        question,
+        options,
+        multi,
+        State::new(options.len()),
+    )
+}
+
+/// A fixed set of rows with existing selections. At least one must remain checked.
+pub fn checklist<const N: usize>(
+    ui: &Ui,
+    header: &str,
+    question: &str,
+    options: &[Choice; N],
+    checked: &[bool; N],
+) -> io::Result<Option<Vec<String>>> {
+    run(
+        ui,
+        header,
+        question,
+        options,
+        true,
+        State::checklist(checked),
+    )
+}
+
+fn run(
+    ui: &Ui,
+    header: &str,
+    question: &str,
+    options: &[Choice],
+    multi: bool,
+    state: State,
+) -> io::Result<Option<Vec<String>>> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() || options.is_empty() {
         return Ok(None);
     }
@@ -37,7 +73,7 @@ pub fn select(
         options,
         multi,
     };
-    prompt_one(ui, &mut out, &q)
+    prompt_one(ui, &mut out, &q, state)
 }
 
 /// Restores cooked mode + the cursor when the picker exits (any path).
@@ -50,8 +86,12 @@ impl Drop for RawModeGuard {
     }
 }
 
-fn prompt_one(ui: &Ui, out: &mut io::Stdout, q: &Question) -> io::Result<Option<Vec<String>>> {
-    let mut state = State::new(q.options.len());
+fn prompt_one(
+    ui: &Ui,
+    out: &mut io::Stdout,
+    q: &Question,
+    mut state: State,
+) -> io::Result<Option<Vec<String>>> {
     let mut prev_lines = 0usize;
 
     loop {
@@ -104,18 +144,23 @@ fn render(ui: &Ui, q: &Question, s: &State, width: usize, height: usize) -> (Vec
     }
     head.push(format!("  {bar}"));
 
+    let mut tail = Vec::new();
     let custom_active = s.cursor == q.options.len();
-    let pointer = if custom_active {
-        ui.accent("❯")
-    } else {
-        " ".into()
-    };
-    let mut tail = vec![format!(
-        "  {bar}  {pointer}   {}",
-        custom_row_text(ui, &s.input, custom_active, text_width.saturating_sub(6)),
-    )];
+    if !s.fixed {
+        let pointer = if custom_active {
+            ui.accent("❯")
+        } else {
+            " ".into()
+        };
+        tail.push(format!(
+            "  {bar}  {pointer}   {}",
+            custom_row_text(ui, &s.input, custom_active, text_width.saturating_sub(6)),
+        ));
+    }
     tail.push(format!("  {bar}"));
-    let hint = if q.multi {
+    let hint = if s.fixed {
+        "↑/↓ move · space toggle · enter confirm · esc cancel"
+    } else if q.multi {
         "type your own answer · ↑/↓ move · space toggle · enter submit · esc cancel"
     } else {
         "type your own answer · ↑/↓ move · 1-9 jump · enter select · esc cancel"
@@ -210,7 +255,13 @@ fn option_lines(
     let bar = ui.accent("│");
     let active = i == s.cursor;
     let pointer = if active { ui.accent("❯") } else { " ".into() };
-    let marker_text = if q.multi {
+    let marker_text = if s.fixed {
+        if s.checked[i] {
+            "☑".into()
+        } else {
+            "☐".into()
+        }
+    } else if q.multi {
         // A checked row carries its position in the answer, so an ordered
         // multi-select (a fallback chain) shows the order being built.
         match s.order.iter().position(|&j| j == i) {
@@ -557,6 +608,24 @@ mod tests {
         assert!(lines
             .iter()
             .any(|l| l.contains("│") && l.contains("Which backend?")));
+    }
+
+    #[test]
+    fn checklist_preserves_one_or_more_choices_in_display_order() {
+        let opts = options();
+        let q = question("Steps", "Choose steps", &opts, true);
+        let mut s = State::checklist(&[true, false]);
+        let lines = card(&Ui::plain(), &q, &s, 80, 40).join("\n");
+        assert!(lines.contains("☑") && lines.contains("☐"));
+        assert!(!lines.contains("type your own"));
+        type_str(&q, &mut s, " x");
+        assert_eq!(s.checked, [true, false]);
+        assert!(s.input.is_empty());
+        on_key(&q, &mut s, key(KeyCode::Up));
+        assert_eq!(s.cursor, 1);
+        type_str(&q, &mut s, " 11");
+        assert!(matches!(on_key(&q, &mut s, key(KeyCode::Enter)),
+            Outcome::Submit(labels) if labels == ["SQLite", "Postgres"]));
     }
 
     #[test]

@@ -316,6 +316,7 @@ pub(crate) const SLASH_COMMANDS: &[SlashSpec] = &[
             ("list", "every saved combo"),
             ("off", "back to one model"),
             ("stage", "move to a stage by hand: plan, implement, review, verify, fix"),
+            ("smart", "on|off: plan only when needed"),
             ("auto", "on|off: run enabled steps without stopping for approval"),
             ("cap", "DOLLARS|off: stop an auto run at this spend"),
             ("rm", "delete a saved combo"),

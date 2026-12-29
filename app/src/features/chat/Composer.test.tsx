@@ -245,13 +245,14 @@ describe("composer toolbar", () => {
     expect(pendingPlan).not.toHaveBeenCalled();
   });
 
-  it("keeps overrides in combo options and shows progress as status", async () => {
+  it("hides idle combo status and shows progress as status", async () => {
     const combo = { ...comboInfo(), auto: true };
     useStore.setState({ session: { ...sampleSession, model: "coder", combo } });
     const { rerender } = render(<Composer {...props} busy={false} />);
     expect(screen.queryByRole("button", { name: "Implement" })).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Combo options" }));
-    expect(screen.getByRole("option", { name: /Plan first/ })).toBeInTheDocument();
+    expect(screen.queryByText("Auto")).toBeNull();
+    expect(screen.getByRole("dialog", { name: "Combo options" })).toBeInTheDocument();
     await userEvent.keyboard("{Escape}");
     rerender(<Composer {...props} busy />);
     expect(screen.getByRole("status")).toHaveTextContent("Implementing");

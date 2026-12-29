@@ -216,7 +216,7 @@ async fn a_chat_on_a_combo_runs_each_stage_on_its_own_model() {
 
     let frugal = parse_inline(
         "frugal",
-        "plan=planner,implement=coder,review=finder,verify=checker,smol=tiny",
+        "plan=planner,implement=coder,review=finder,verify=checker,smol=tiny,smart",
     )
     .unwrap();
     let listed = service.save_combo(&chat, Scope::User, &frugal).unwrap();
@@ -504,7 +504,7 @@ async fn a_turn_that_could_not_start_keeps_its_message(
         })
         .build();
     let chat = service.new_session().await.unwrap().session_id;
-    let combo = parse_inline("flaky", "plan=planner,implement=coder,smol=tiny").unwrap();
+    let combo = parse_inline("flaky", "plan=planner,implement=coder,smol=tiny,smart").unwrap();
     service
         .set_session_combo(&chat, ComboChoice::Inline(combo))
         .await
@@ -656,8 +656,8 @@ async fn auto_run(
     assert_eq!(harness_runtime::models::selected_combo(), None);
     events.drain();
 
-    let _check = reply(server, "tiny", "AUTO-TASK", "PLAN")
-        .expect(1)
+    let check = reply(server, "tiny", "AUTO-TASK", "PLAN")
+        .expect(0)
         .create_async()
         .await;
     // Another chat in the same workspace saved a plan a moment ago. It is
@@ -782,8 +782,7 @@ async fn auto_run(
         by_stage,
         [
             ("fix".to_string(), 1),
-            // The plan check, then the implementing turn.
-            ("implement".to_string(), 2),
+            ("implement".to_string(), 1),
             // The call that wrote the plan file, and the reply after it.
             ("plan".to_string(), 2),
             // Three finders and the reporter.
@@ -793,8 +792,9 @@ async fn auto_run(
     );
     assert!(report.total.price.is_complete(), "{:?}", report.total.price);
     let total = report.total.price.usd().unwrap();
-    // Ten calls of 1,000 prompt and 100 completion tokens at $1/M and $2/M.
-    assert!((total - 10.0 * 0.0012).abs() < 1e-9, "{total}");
+    check.assert_async().await;
+    // Nine calls of 1,000 prompt and 100 completion tokens at $1/M and $2/M.
+    assert!((total - 9.0 * 0.0012).abs() < 1e-9, "{total}");
     // A fix turn doesn't set off another review.
     std::fs::remove_file(root.join("b.rs")).unwrap();
 
@@ -808,9 +808,6 @@ async fn auto_run(
         .await
         .unwrap();
     events.drain();
-    let _check = reply(server, "tiny", "CAPPED-TASK", "PLAN")
-        .create_async()
-        .await;
     let _planner = planner_writes(server, "CAPPED-TASK", "capped.md", "CAPPED-PLAN-BODY").await;
     let never = reply(server, "coder", "CAPPED-PLAN-BODY", "should not run")
         .expect(0)

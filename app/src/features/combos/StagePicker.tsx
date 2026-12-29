@@ -1,13 +1,14 @@
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import { SlidersHorizontal, ScanSearch, Settings2 } from "lucide-react";
+import { SlidersHorizontal } from "lucide-react";
 import { Button } from "../../components/ui";
-import { Menu, MenuHead, MenuItem, MenuSep, useMenuState } from "../../components/ui/Menu";
-import { MANUAL_STAGES, stageName } from "../../lib/combos";
+import { Select } from "../../components/ui/Select";
+import { MenuSep, useMenuState } from "../../components/ui/Menu";
+import { comboProblems, comboSteps, ownModel, stageName, toggleStep, withStageModel } from "../../lib/combos";
 import { useStore } from "../../lib/store";
 import { useModelName } from "../../lib/useModelName";
-import { ComboBuilder } from "./ComboBuilder";
-import type { ComboStage } from "../../lib/types";
+import { ComboBuilder, useComboModels } from "./ComboBuilder";
+import { COMBO_STEPS, type Combo, type ComboEntry, type ComboStage } from "../../lib/types";
 
 const PROGRESS: Record<ComboStage, string> = {
   plan: "Planning",
@@ -33,49 +34,32 @@ export function StagePicker({ disabled }: { disabled: boolean }) {
       (step) => step.stage === "review" || step.stage === "verify",
     ));
   });
-  const changeStage = useStore((s) => s.changeStage);
   const { open, setOpen, ref } = useMenuState();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
+  const sessionId = useStore((s) => s.session?.session_id);
   const loadCombos = useStore((s) => s.loadCombos);
   const saved = useStore((s) => s.combos.find((c) => c.name === combo?.name));
+  const error = useStore((s) => s.combosError);
   const startReview = useStore((s) => s.startCodeReview);
-  const [editing, setEditing] = useState(false);
+  const [editing, setEditing] = useState<ComboEntry | null>(null);
   useEffect(() => {
     if (open) void loadCombos();
-  }, [open, loadCombos]);
+  }, [open, loadCombos, sessionId]);
 
   if (!combo) return null;
-  const reviewer = combo.seats.find((s) => s.stage === "review");
-  const verifier = combo.seats.find((s) => s.stage === "verify");
-
-  async function pick(stage: ComboStage) {
-    if (stage === combo?.stage && stage !== "plan") {
-      setOpen(false);
-      return;
-    }
-    setBusy(true);
-    setError(null);
-    try {
-      await changeStage(stage);
-      setOpen(false);
-    } catch (e) {
-      setError(`Couldn't switch stage: ${String(e)}`);
-    } finally {
-      setBusy(false);
-    }
-  }
-
+  const close = () => setOpen(false);
+  const review = combo.seats.some((s) => s.stage === "review") && (
+    <Button type="button" size="sm" variant="ghost" onClick={() => {
+      close();
+      startReview();
+    }}>Review changes</Button>
+  );
   const stage = reviewing ? "review" : combo.stage;
   const current = combo.seats.find((s) => s.stage === stage);
-  const status = disabled ? PROGRESS[stage] : combo.auto ? "Auto" : stageName(stage);
-
   return (
     <div className="picker combo-controls" ref={ref}>
-      {!planning && (
+      {disabled && !planning && (
         <span className="combo-status" role="status" title={current?.model}>
-          {status}{disabled && current && ` · ${modelName(current.model)}`}
+          {PROGRESS[stage]}{current && ` · ${modelName(current.model)}`}
         </span>
       )}
       <Button
@@ -84,66 +68,157 @@ export function StagePicker({ disabled }: { disabled: boolean }) {
         variant="ghost"
         className="picker-btn"
         onClick={() => setOpen((o) => !o)}
-        disabled={disabled || busy}
+        disabled={disabled}
         aria-label="Combo options"
         title={disabled ? "Finish the current turn to change steps" : "Combo options"}
-        aria-haspopup="listbox"
+        aria-haspopup="dialog"
         aria-expanded={open}
       >
         <SlidersHorizontal size={14} />
       </Button>
 
       {open && !disabled && (
-        <Menu className="picker-menu stage-menu">
-          <MenuHead aside={combo.auto && "Auto"}>{combo.name}</MenuHead>
-          {!planning && combo.seats.filter((seat) => MANUAL_STAGES.includes(seat.stage)).map((seat) => (
-            <MenuItem
-              key={seat.stage}
-              active={seat.stage === combo.stage}
-              name={seat.stage === "plan" ? "Plan first" : stageName(seat.stage)}
-              title={[seat.model, seat.effort && `${seat.effort} effort`, seat.tier].filter(Boolean).join(" · ")}
-              hint={modelName(seat.model)}
-              onSelect={() => pick(seat.stage)}
-            />
-          ))}
-          {planning && <div className="menu-empty">Exit plan mode to switch steps.</div>}
-          {reviewer && (
-            <MenuItem
-              manage
-              checkSlot={<ScanSearch size={15} className="menu-check" />}
-              name="Review changes"
-              hint={modelName(reviewer.model)}
-              title={verifier ? `Verify with ${modelName(verifier.model)}` : undefined}
-              onSelect={() => {
-                setOpen(false);
-                startReview();
+        <div
+          className="menu picker-menu combo-quick"
+          role="dialog"
+          aria-label="Combo options"
+          // Select renders its options in a portal outside the picker ref.
+          onMouseDown={(e) => e.stopPropagation()}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && e.target instanceof HTMLInputElement) e.preventDefault();
+          }}
+        >
+          <strong>{combo.name}</strong>
+          {error ? <div role="alert">{error}</div> : saved && combo.saved !== false ? (
+            <ComboOptions
+              key={sessionId}
+              saved={saved}
+              planning={planning}
+              review={review}
+              close={close}
+              edit={(draft) => {
+                close();
+                setEditing(draft);
               }}
             />
+          ) : (
+            <>
+              {COMBO_STEPS.map((step) => {
+                const seat = combo.seats.find((s) => s.stage === step);
+                return (
+                  <label key={step}>
+                    <input type="checkbox" checked={!!seat} disabled />
+                    {stageName(step)} {seat && modelName(seat.model)}
+                  </label>
+                );
+              })}
+              <small>Only saved combos can be edited here.</small>
+              {review}
+            </>
           )}
-          {saved && <MenuSep />}
-          {saved && (
-            <MenuItem
-              manage
-              checkSlot={<Settings2 size={15} className="menu-check" />}
-              name="Edit combo steps…"
-              title={saved.scope === "project" ? "Saved with this project" : "Saved for all your projects"}
-              onSelect={() => {
-                setOpen(false);
-                setEditing(true);
-              }}
-            />
-          )}
-          {error && (
-            <div className="menu-empty menu-error" role="alert">
-              {error}
-            </div>
-          )}
-        </Menu>
+        </div>
       )}
-      {editing && saved && createPortal(
-        <ComboBuilder editing={saved} onClose={() => setEditing(false)} />,
+      {editing && createPortal(
+        <ComboBuilder editing={editing} onClose={() => setEditing(null)} />,
         document.body,
       )}
     </div>
+  );
+}
+
+function ComboOptions({ saved, planning, review, close, edit }: {
+  saved: ComboEntry;
+  planning: boolean;
+  review: React.ReactNode;
+  close: () => void;
+  edit: (combo: ComboEntry) => void;
+}) {
+  const [draft, setDraft] = useState<Combo | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const saveCombo = useStore((s) => s.saveCombo);
+  const combo = draft ?? saved;
+  const optionsFor = useComboModels(combo);
+  const steps = comboSteps(combo);
+  const canAdvance = steps.includes("implement") && steps.length > 1;
+  const hasPlan = steps.includes("plan");
+  const reviewing = steps.includes("review");
+  const problem = draft && comboProblems(combo)[0];
+
+  async function save() {
+    setSaving(true);
+    try {
+      await saveCombo(combo, saved.scope, true);
+      close();
+    } catch (e) {
+      setError(String(e));
+      setSaving(false);
+    }
+  }
+
+  return (
+    <fieldset disabled={saving} onChange={() => setError(null)}>
+      {COMBO_STEPS.map((step) => {
+        const checked = steps.includes(step);
+        return (
+          <div className="combo-quick-row" key={step}>
+            <label>
+              <input
+                type="checkbox"
+                checked={checked}
+                disabled={checked && (steps.length === 1 || (planning && step === "plan"))}
+                onChange={() => setDraft(toggleStep(combo, step))}
+              />
+              {stageName(step)}
+            </label>
+            <Select
+              searchable
+              disabled={!checked}
+              label={stageName(step) + " model"}
+              options={optionsFor(step)}
+              value={ownModel(combo, step) ?? ""}
+              onValueChange={(value) => setDraft(withStageModel(combo, step, value || null))}
+            />
+          </div>
+        );
+      })}
+      <small>{reviewing && canAdvance && combo.auto
+        ? "After edits, review, verify and fix confirmed issues."
+        : reviewing ? "Use Review changes to check the diff and verify findings."
+        : "Review adds model calls and may increase cost."}</small>
+      {planning && <small>Exit plan mode to turn off Plan.</small>}
+      {hasPlan && combo.smart_plan && canAdvance && <small>Plan only when needed is on.</small>}
+      {canAdvance && (
+        <>
+          <MenuSep />
+          <div className="combo-quick-auto">
+            <label>
+              <input type="checkbox" checked={!!combo.auto}
+                onChange={(e) => setDraft({ ...combo, auto: e.target.checked })} />
+              {hasPlan ? "Auto-approve plans" : "Auto-review edits"}
+            </label>
+            {combo.auto && (
+              <label>Stop at $
+                <input type="number" min="0" step="any" placeholder="No cap"
+                  value={combo.max_usd ?? ""}
+                  onChange={(e) => setDraft({ ...combo, max_usd: e.target.value === "" ? null : e.target.valueAsNumber })} />
+              </label>
+            )}
+          </div>
+        </>
+      )}
+      <MenuSep />
+      {(problem || error) && <div role="alert">{problem || error}</div>}
+      <div className="combo-quick-footer">
+        <Button type="button" size="sm" variant="ghost" onClick={() => edit({ ...combo, scope: saved.scope })}>
+          Edit combo…
+        </Button>
+        {draft ? (
+          <Button type="button" size="sm" variant="primary" disabled={!!problem} onClick={save}>
+            {saved.scope === "project" ? "Save to project" : "Save"}
+          </Button>
+        ) : review}
+      </div>
+    </fieldset>
   );
 }

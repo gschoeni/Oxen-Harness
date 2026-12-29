@@ -790,7 +790,7 @@ a stronger model, and saves everything under `generations/` in the project
 ### Plan mode
 
 On desktop, choose **Plan first** before sending a request. In a combo,
-find it under **Combo options** beside the model name. The read-only bar
+check **Plan** in **Combo options** beside the model name. The read-only bar
 explains whether implementation waits for approval or starts automatically.
 **Keep planning** collapses the draft. **View plan** brings it back.
 **Approve and run** starts implementation from the displayed plan.
@@ -824,8 +824,7 @@ where its judgement matters:
 
 **Plan and Implement** are on by default, including for older saved combos
 without a `steps` list. Review adds calls for finding and verifying problems.
-Enable it in **Edit combo steps…** under **Combo options** or with
-`/combo steps`. Naming a reviewer inline also enables Review unless you give
+Enable it under **Combo options** or with `/combo steps`. Naming a reviewer inline also enables Review unless you give
 an explicit list such as `steps=implement+review`. Turning a step off keeps
 its model settings for later.
 
@@ -841,6 +840,7 @@ chat was already planning, leave plan mode explicitly to unlock it.
 /combo steps implement skip planning and review
 /combo show            this chat's combo: each stage, its model and its rate
 /combo stage fix       move by hand: plan (locks the tree), implement or fix
+/combo smart on        let a utility model decide whether to plan first
 /combo auto on         run enabled steps without stopping for approval
 /combo cap 5           stop an auto run once the chat has spent $5 (or its spend can't be priced)
 /combo off             back to one model (so does /model)
@@ -850,14 +850,18 @@ In the desktop app, combos sit above the models in the composer's model
 picker. **Manage models…** at the bottom of that menu opens Settings → Models,
 where you make and edit combos, set up local models and choose cloud ones.
 
-A chat on a combo moves between stages by itself:
+Open **Combo options** beside the model name to check steps, pick each
+model, set automatic approval and cap spending. **Save** updates the saved
+combo. **Edit combo…** also lets you choose separate Verify and Fix models.
+In the terminal, use `/combo steps`, move with the arrow keys, toggle with
+Space and confirm with Enter.
 
-- **Plan.** Before each new prompt, the combo's utility model (`smol=`, else
-  the chat's model) makes one small call to decide whether the task is worth
-  planning. If so, plan mode turns on and the planning model takes the turn;
-  `/plan off` skips it. The check is skipped when plan and implement are the
-  same model, and a failed check never holds a turn back. `/plan` still
-  turns plan mode on by hand.
+- **Plan.** When checked, each new request starts with a read-only plan,
+  even when both steps use one model. For conditional planning, enable
+  **Plan only when needed** in the full editor, use `/combo smart on` or
+  add `smart` to an inline combo. This asks the utility model whether to
+  plan and goes straight to implementation if the models match or the
+  check fails.
 - **Implement.** `/plan approve` (or **Approve and run** on the plan card)
   hands the plan to the implementing model.
 - **Review and verify.** `/code-review` runs its finders on the review model

@@ -1,9 +1,17 @@
 # Working Decisions & Rationale
 
 **Purpose:** Currently relevant decisions with enough "why" to be useful during implementation. For full deep-dive analysis, cite the source in each entry.
-**Updated:** 2026-12-28
+**Updated:** 2026-12-29
 
 ---
+
+## Combo planning — 2026-12-29
+
+A checked Plan starts each new request in read-only mode, even when both
+steps use one model. Approved plans and the follow-up fix turn bypass it.
+The utility check is opt-in (`smart_plan`) so the default checklist predicts
+the order of work. Existing combos inherit this behavior. Its impact on
+live cost and quality remains unmeasured.
 
 ## Model combo steps — 2026-12-28
 
