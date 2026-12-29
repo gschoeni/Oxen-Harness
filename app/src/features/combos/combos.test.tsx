@@ -202,6 +202,7 @@ describe("StagePicker", () => {
     expect(choices).toHaveLength(4);
     expect(choices[3]).toContain("Review changes");
     expect(choices.slice(0, 3).map((c) => /^(Plan|Implement|Fix)/.exec(c)?.[0])).toEqual(["Plan", "Implement", "Fix"]);
+    expect(screen.getByRole("option", { name: /Plan/ })).toHaveTextContent("planner");
     expect(screen.getByTitle("Verify with finder")).toHaveTextContent("Review changes");
     const fix = screen.getByRole("option", { name: /Fix/ });
     expect(within(fix).getByText("coder")).toBeInTheDocument();
@@ -257,12 +258,12 @@ describe("PlanModeButton", () => {
     );
   });
 
-  it("names the planning model for a chat on a combo, and reports a refusal in the chat", async () => {
-    open({ combo: ipc.comboInfo() });
+  it("reports a refusal to enter plan mode in the chat", async () => {
+    open();
     ipc.setPlanMode.mockRejectedValueOnce("plan mode needs the permission gate");
     render(<PlanModeButton disabled={false} />);
     const button = screen.getByRole("button", { name: "Plan" });
-    expect(button.title).toContain("on planner");
+    expect(button.title).toContain("read-only");
     await userEvent.click(button);
     await waitFor(() => {
       const thread = useStore.getState().threads[SESSION];

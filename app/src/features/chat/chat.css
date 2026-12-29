@@ -1142,6 +1142,8 @@
 /* Trigger buttons share the quiet pill treatment; the popover chrome is the
    shared .menu primitive (ui.css) — only its anchoring lives here. */
 .composer-toolbar {
+  position: relative;
+  container: composer-tools / inline-size;
   max-width: var(--chat-column);
   margin: var(--space-2) auto 0;
   display: flex;
@@ -1217,6 +1219,18 @@
   overflow: hidden;
 }
 
+/* A menu anchored to a later button can hang outside a narrow chat pane.
+   In that case align it to the whole toolbar, even when the buttons wrap. */
+@container composer-tools (max-width: 700px) {
+  .composer-toolbar > .picker {
+    position: static;
+  }
+  .composer-toolbar .picker-menu {
+    min-width: 0;
+    width: min(100%, 440px);
+  }
+}
+
 /* The model list — the only scrolling part of the picker menu. The footer
    ("Manage models…") lives outside it and never scrolls away, even with a long catalog. */
 .picker-scroll {
@@ -1228,8 +1242,6 @@
   padding: var(--space-1);
 }
 
-/* A model combo: its name in line with the model names, then a line per stage
-   whose price falls in the same columns as the models' prices. */
 .combo-option {
   align-items: flex-start;
 }
@@ -1239,7 +1251,7 @@
 .combo-details {
   border: 0;
   background: none;
-  padding: 0;
+  padding: var(--space-1) 0;
   font: inherit;
   color: var(--text-secondary);
   cursor: pointer;

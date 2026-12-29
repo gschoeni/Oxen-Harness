@@ -193,7 +193,7 @@ export function ModelPicker({
       return <span className="menu-rate-note">not in catalog</span>;
     return undefined;
   };
-  // The unit legend sits on whichever priced section comes first.
+  // A filtered list may have only combos, with no cloud heading for the unit.
   const unit = priced && "$ per 1M tokens";
   const cloudHead = shownCloud.length > 0 || !needle;
   const nothingFound =
@@ -254,7 +254,7 @@ export function ModelPicker({
       )}
 
       {open && (
-        <Menu className="picker-menu model-menu">
+        <Menu className="picker-menu">
           {/* Only the model list scrolls — "Manage models…" below stays pinned
               so it's never pushed off-screen by a long catalog. */}
           <input
@@ -271,12 +271,21 @@ export function ModelPicker({
           <div className="picker-scroll">
             {shownCombos.length > 0 && (
               <>
-                <MenuHead aside={
-                  <button type="button" className="combo-details" aria-expanded={details}
-                    onClick={() => setDetails(!details)}>
-                    {details ? "Hide details" : "Show details"}
-                  </button>
-                }>Model combos</MenuHead>
+                <MenuHead
+                  aside={
+                    <button
+                      type="button"
+                      className="combo-details"
+                      aria-expanded={details}
+                      onClick={() => setDetails(!details)}
+                    >
+                      {details ? "Hide details" : "Show details"}
+                    </button>
+                  }
+                >
+                  Model combos
+                </MenuHead>
+                {details && unit && !cloudHead && <MenuHead aside={unit}>Stage rates</MenuHead>}
                 {shownCombos.map((l) => (
                   <MenuItem
                     key={`${l.scope}:${l.name}`}
