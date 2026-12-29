@@ -70,6 +70,18 @@ pub(crate) fn handle_repl(
     let refused = |error: &PlanModeError| {
         println!("  {} {}", ui.red("✗"), ui.dim(&error.to_string()));
     };
+    if let Some(chat) = crate::combo::chat(agent) {
+        use harness_runtime::combos::Stage;
+        match action {
+            Action::Approve(_) if !chat.combo.steps.includes(Stage::Implement) => {
+                anyhow::bail!("Enable Implement with /combo steps first.")
+            }
+            Action::On if !chat.combo.steps.includes(Stage::Plan) => {
+                anyhow::bail!("Enable Plan with /combo steps first.")
+            }
+            _ => {}
+        }
+    }
     match action {
         Action::On => match agent.enter_plan_mode() {
             Ok(()) => println!(

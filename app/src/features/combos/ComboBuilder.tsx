@@ -8,6 +8,10 @@ import {
   STAGE_PARENT,
   blankCombo,
   comboProblems,
+  comboSteps,
+  enabledStages,
+  stepLabel,
+  toggleStep,
   ownModel,
   stageModel,
   stageName,
@@ -15,7 +19,7 @@ import {
 } from "../../lib/combos";
 import { ratesById } from "../../lib/rates";
 import { useStore } from "../../lib/store";
-import { COMBO_STAGES } from "../../lib/types";
+import { COMBO_STEPS } from "../../lib/types";
 import type { Combo, ComboEntry, ComboStage, ModelRef } from "../../lib/types";
 import "./combos.css";
 
@@ -86,7 +90,7 @@ export function ComboBuilder({
     return [
       {
         value: INHERIT,
-        label: parent ? `Same as ${parent}` : "The chat's model",
+        label: parent ? (enabledStages(combo).includes(parent) ? `Same as ${parent}` : inherited) : "The chat's model",
         description: inherited,
       },
       ...missing,
@@ -95,6 +99,9 @@ export function ComboBuilder({
   };
 
   const taken = combos.filter((l) => l.name !== editing?.name).map((l) => l.name);
+  const steps = comboSteps(combo);
+  const implementsCode = steps.includes("implement");
+  const reviews = steps.includes("review");
   const problems = comboProblems(combo, taken);
 
   async function save() {
@@ -121,10 +128,6 @@ export function ComboBuilder({
           void save();
         }}
       >
-        <p className="combo-lede">
-          A model combo puts a different model on each stage of the work, so the expensive one is only
-          paid where it matters. Pick as few or as many as you like.
-        </p>
         <label className="field">
           <span className="field-name">Name</span>
           <input
@@ -138,8 +141,39 @@ export function ComboBuilder({
           />
         </label>
 
+        <div role="group" aria-label="Combo steps">
+          <div className="combo-route" aria-live="polite">
+            <strong>{steps.length} {steps.length === 1 ? "step" : "steps"}</strong>
+            {stepLabel(combo)}
+          </div>
+          <div className="combo-steps">
+            {COMBO_STEPS.map((step) => (
+              <label key={step}>
+                <input
+                  type="checkbox"
+                  aria-label={stageName(step)}
+                  checked={steps.includes(step)}
+                  disabled={steps.length === 1 && steps.includes(step)}
+                  onChange={() => setCombo(toggleStep(combo, step))}
+                />
+                <b>{stageName(step)}</b>
+                <small>{step === "plan" ? (implementsCode ? "When needed" : "Read-only")
+                  : step === "implement" ? "Write code" : "Extra model calls"}</small>
+              </label>
+            ))}
+          </div>
+          <p className="combo-lede">
+            {!implementsCode && "No code changes. "}
+            {reviews
+              ? combo.auto && implementsCode
+                ? "After edits, review the diff, verify findings and fix confirmed issues."
+                : "Use /code-review to inspect the diff and verify findings."
+              : "Review is off. No automatic review, verification or fixes."}
+          </p>
+        </div>
+
         <div className="combo-stages" role="group" aria-label="Stage models">
-          {COMBO_STAGES.map((stage) => (
+          {enabledStages(combo).map((stage) => (
             <div className="combo-stage" key={stage}>
               <div className="combo-stage-what">
                 <span className="combo-stage-name">{stageName(stage)}</span>
@@ -158,7 +192,7 @@ export function ComboBuilder({
         </div>
 
         <div className="combo-options">
-          <label className="combo-check">
+          {implementsCode && steps.length > 1 && <label className="combo-check">
             <input
               type="checkbox"
               checked={!!combo.auto}
@@ -167,12 +201,11 @@ export function ComboBuilder({
             <span>
               <b>Run without stopping</b>
               <small>
-                Approve the plan, review the changes and fix what the review confirms, all without
-                asking.
+                Advance through enabled steps without asking for approval.
               </small>
             </span>
-          </label>
-          {combo.auto && (
+          </label>}
+          {implementsCode && steps.length > 1 && combo.auto && (
             <label className="field combo-cap">
               <span className="field-name">Stop at ($)</span>
               <input

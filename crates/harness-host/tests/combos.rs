@@ -446,6 +446,22 @@ async fn a_chat_on_a_combo_runs_each_stage_on_its_own_model() {
         &row("", "turn", "solo")
     );
 
+    // Only enabled steps appear in the chat. A hidden model stays configured.
+    let solo = parse_inline("solo", "implement=coder,review=finder,steps=implement").unwrap();
+    let info = service
+        .set_session_combo(&chat, ComboChoice::Inline(solo))
+        .await
+        .unwrap();
+    let seats = info.combo.unwrap().seats;
+    assert_eq!(seats.len(), 1);
+    assert_eq!(seats[0].stage, "implement");
+    assert!(service.set_session_stage(&chat, "fix").await.is_err());
+    assert!(service.set_plan_mode(&chat, true).await.is_err());
+    service
+        .set_session_combo(&chat, ComboChoice::Off)
+        .await
+        .unwrap();
+
     // --- Turning a combo off returns the chat to the model it came from. ---
     let other = service.new_session().await.unwrap().session_id;
     service

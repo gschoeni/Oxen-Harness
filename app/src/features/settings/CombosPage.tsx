@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Layers, Pencil, Plus, Trash2 } from "lucide-react";
 import { Button, IconButton } from "../../components/ui";
 import { usageReport } from "../../lib/ipc";
-import { comboSummary } from "../../lib/combos";
+import { comboSummary, stepLabel } from "../../lib/combos";
 import { useStore } from "../../lib/store";
 import { useModelName } from "../../lib/useModelName";
 import type { ComboEntry, UsageReport } from "../../lib/types";
@@ -59,10 +59,8 @@ export function CombosPage() {
       <section className="settings-section">
         <div className="settings-label">Model combos</div>
         <p className="hint">
-          A model combo puts a different model on each stage of the work: one to <strong>plan</strong>,
-          one to <strong>implement</strong>, one to <strong>review</strong>, one to{" "}
-          <strong>verify</strong> the review's findings and one to <strong>fix</strong> them. Pay
-          for a strong model where its judgement matters and a fast, cheap one everywhere else.
+          Choose the steps and models for each combo. Start with Plan and Implement.
+          Add Review to check the diff and verify findings with additional model calls.
           Pick a combo from the model picker in any chat, or with <code>/combo</code> in the
           terminal.
         </p>
@@ -83,7 +81,7 @@ export function CombosPage() {
                   <Layers size={15} aria-hidden="true" />
                   <div className="combo-row-what">
                     <span className="combo-row-name">
-                      {l.name}
+                      {l.name} <small> · {stepLabel(l)}</small>
                       {l.scope === "project" && <small> · saved with this project</small>}
                       {l.auto && <small> · runs without stopping</small>}
                       {l.max_usd != null && <small> · stops at ${l.max_usd.toFixed(2)}</small>}
@@ -149,7 +147,7 @@ export function CombosPage() {
       {editing && (
         <ComboBuilder
           editing={editing === "new" ? undefined : editing}
-          useIt={editing === "new" && !!session}
+          useIt={editing === "new" ? !!session : editing.name === current}
           onClose={() => setEditing(null)}
         />
       )}

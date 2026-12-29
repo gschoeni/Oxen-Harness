@@ -664,6 +664,7 @@ export const setServiceTier = vi.fn(swapTier);
 // Combos: named sets of stage models.
 export const sampleCombo: ComboEntry = {
   name: "frugal",
+  steps: ["plan", "implement", "review"],
   scope: "user",
   stages: [
     { stage: "plan", model: "planner" },

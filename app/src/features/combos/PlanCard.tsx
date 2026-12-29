@@ -12,6 +12,7 @@ import "./combos.css";
 export function PlanCard({ busy }: { busy: boolean }) {
   const session = useStore((s) => s.session?.session_id);
   const plan = useStore((s) => (s.session ? s.plans[s.session.session_id] : undefined));
+  const combo = useStore((s) => s.session?.combo);
   const implementer = useStore(
     (s) => s.session?.combo?.seats.find((seat) => seat.stage === "implement")?.model,
   );
@@ -55,7 +56,7 @@ export function PlanCard({ busy }: { busy: boolean }) {
         <Button type="button" size="sm" variant="ghost" onClick={() => dismissPlan(session)}>
           Keep planning
         </Button>
-        <Button
+        {(!combo || implementer) && <Button
           type="button"
           size="sm"
           variant="primary"
@@ -70,7 +71,7 @@ export function PlanCard({ busy }: { busy: boolean }) {
           }
         >
           {approving ? "Starting…" : "Approve and run"}
-        </Button>
+        </Button>}
       </div>
       {error && (
         <p className="plan-card-error" role="alert">

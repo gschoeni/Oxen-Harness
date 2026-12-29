@@ -95,6 +95,22 @@ describe("ModelPicker: an unreadable combos file", () => {
 });
 
 describe("ComboBuilder", () => {
+  it("starts with two steps and keeps disabled model choices", async () => {
+    open();
+    render(<ComboBuilder onClose={() => {}} />);
+    const step = (name: string) => screen.getByRole("checkbox", { name });
+    expect(step("Plan")).toBeChecked();
+    expect(step("Implement")).toBeChecked();
+    expect(step("Review")).not.toBeChecked();
+    expect(screen.queryByRole("combobox", { name: "Review model" })).toBeNull();
+    await userEvent.click(step("Review"));
+    expect(screen.getByRole("combobox", { name: "Verify model" })).toBeInTheDocument();
+    await userEvent.click(step("Implement"));
+    expect(screen.queryByRole("combobox", { name: "Fix model" })).toBeNull();
+    await userEvent.click(step("Plan"));
+    expect(step("Review")).toBeDisabled();
+  });
+
   it("says what is missing instead of saving a combo with no name or models", async () => {
     open();
     render(<ComboBuilder onClose={() => {}} />);
@@ -153,6 +169,20 @@ describe("ComboBuilder", () => {
 });
 
 describe("StagePicker", () => {
+  it("edits the active combo without losing a disabled review model", async () => {
+    ipc.listCombos.mockResolvedValue([ipc.sampleCombo]);
+    open({ combo: ipc.comboInfo() });
+    render(<StagePicker disabled={false} />);
+    await userEvent.click(screen.getByText("Implement"));
+    await userEvent.click(await screen.findByText("Edit combo steps…"));
+    await userEvent.click(screen.getByRole("checkbox", { name: "Review" }));
+    await userEvent.click(screen.getByText("Save and use"));
+    await waitFor(() => expect(ipc.setSessionCombo).toHaveBeenCalledWith(SESSION, "frugal"));
+    const [, saved] = ipc.saveCombo.mock.calls[0];
+    expect(saved.steps).toEqual(["plan", "implement"]);
+    expect(saved.stages.find((s) => s.stage === "review")?.model).toBe("finder");
+  });
+
   it("stays out of the toolbar for a chat on one model", () => {
     open();
     const { container } = render(<StagePicker disabled={false} />);

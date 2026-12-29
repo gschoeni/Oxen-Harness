@@ -311,11 +311,12 @@ pub(crate) const SLASH_COMMANDS: &[SlashSpec] = &[
         build: Command::Combo,
         completer: ArgCompleter::Static(&[
             ("new", "build one: /combo new NAME plan=MODEL implement=MODEL …"),
+            ("steps", "choose steps or type /combo steps plan+implement"),
             ("show", "this chat's combo, stage by stage, with rates"),
             ("list", "every saved combo"),
             ("off", "back to one model"),
             ("stage", "move to a stage by hand: plan, implement, review, verify, fix"),
-            ("auto", "on|off: run every stage without stopping for approval"),
+            ("auto", "on|off: run enabled steps without stopping for approval"),
             ("cap", "DOLLARS|off: stop an auto run at this spend"),
             ("rm", "delete a saved combo"),
         ]),

@@ -93,10 +93,14 @@ export interface ComboStageSpec {
 }
 
 /** A named set of stage models, as saved. */
+export const COMBO_STEPS = ["plan", "implement", "review"] as const;
+export type ComboStep = (typeof COMBO_STEPS)[number];
+
 export interface Combo {
+  steps?: ComboStep[];
   name: string;
   description?: string;
-  /** Run every stage without stopping for approval. */
+  /** Run enabled steps without stopping for approval. */
   auto?: boolean;
   /** Stop an auto run once the chat has spent this many dollars. */
   max_usd?: number | null;

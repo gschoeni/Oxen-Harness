@@ -1,9 +1,10 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ChevronDown, Milestone } from "lucide-react";
 import { Button } from "../../components/ui";
 import { Menu, MenuHead, MenuItem, useMenuState } from "../../components/ui/Menu";
 import { MANUAL_STAGES, STAGE_BLURB, stageName } from "../../lib/combos";
 import { useStore } from "../../lib/store";
+import { ComboBuilder } from "./ComboBuilder";
 import type { ComboStage } from "../../lib/types";
 
 /** Beside the model picker, for a chat on a combo: the stage it is in, and
@@ -19,7 +20,16 @@ export function StagePicker({ disabled }: { disabled: boolean }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const loadCombos = useStore((s) => s.loadCombos);
+  const saved = useStore((s) => s.combos.find((c) => c.name === combo?.name));
+  const startReview = useStore((s) => s.startCodeReview);
+  const [editing, setEditing] = useState(false);
+  useEffect(() => {
+    if (open) void loadCombos();
+  }, [open, loadCombos]);
+
   if (!combo) return null;
+  const reviews = combo.seats.some((seat) => seat.stage === "review");
 
   async function pick(stage: ComboStage) {
     if (stage === combo?.stage) {
@@ -79,7 +89,7 @@ export function StagePicker({ disabled }: { disabled: boolean }) {
                 onSelect={() => pick(seat.stage)}
               />
             ))}
-          <MenuHead aside="run with /code-review">Review</MenuHead>
+          {reviews && <MenuHead aside="run with /code-review">Review</MenuHead>}
           {combo.seats
             .filter((seat) => !MANUAL_STAGES.includes(seat.stage))
             .map((seat) => (
@@ -90,6 +100,24 @@ export function StagePicker({ disabled }: { disabled: boolean }) {
                 <span className="menu-rate-note">{seat.model}</span>
               </div>
             ))}
+          {reviews && (
+            <Button type="button" size="sm" variant="ghost" onClick={() => {
+              setOpen(false);
+              startReview();
+            }}>
+              Review changes now
+            </Button>
+          )}
+          {saved && (
+            <MenuItem
+              name="Edit combo steps…"
+              description={reviews ? "Change steps and models" : "Review is off"}
+              onSelect={() => {
+                setOpen(false);
+                setEditing(true);
+              }}
+            />
+          )}
           {error && (
             <div className="menu-empty menu-error" role="alert">
               {error}
@@ -97,6 +125,7 @@ export function StagePicker({ disabled }: { disabled: boolean }) {
           )}
         </Menu>
       )}
+      {editing && saved && <ComboBuilder editing={saved} onClose={() => setEditing(false)} />}
     </div>
   );
 }

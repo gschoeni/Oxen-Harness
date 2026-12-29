@@ -11,6 +11,7 @@ import type { Combo } from "./types";
 
 const frugal: Combo = {
   name: "frugal",
+  steps: ["plan", "implement", "review"],
   stages: [
     { stage: "plan", model: "fable" },
     { stage: "implement", model: "flash" },

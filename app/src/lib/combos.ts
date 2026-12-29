@@ -1,5 +1,5 @@
-import { COMBO_STAGES } from "./types";
-import type { Combo, ComboStage } from "./types";
+import { COMBO_STAGES, COMBO_STEPS } from "./types";
+import type { Combo, ComboStage, ComboStep } from "./types";
 
 /** What each stage's model does, for pickers and the builder. */
 export const STAGE_BLURB: Record<ComboStage, string> = {
@@ -31,7 +31,30 @@ export const stageName = (stage: string) => stage.charAt(0).toUpperCase() + stag
 /** A combo with every stage listed and nothing chosen: each stage starts
  *  out on the chat's model. */
 export function blankCombo(name = ""): Combo {
-  return { name, stages: COMBO_STAGES.map((stage) => ({ stage })) };
+  return { name, steps: ["plan", "implement"], stages: COMBO_STAGES.map((stage) => ({ stage })) };
+}
+
+export function comboSteps(combo: Combo): ComboStep[] {
+  return combo.steps ?? ["plan", "implement"];
+}
+
+export function stepLabel(combo: Combo): string {
+  return comboSteps(combo).map(stageName).join(" → ");
+}
+
+export function toggleStep(combo: Combo, step: ComboStep): Combo {
+  const selected = comboSteps(combo);
+  const steps = COMBO_STEPS.filter((s) => selected.includes(s) !== (s === step));
+  return steps.length ? { ...combo, steps } : combo;
+}
+
+export function enabledStages(combo: Combo): ComboStage[] {
+  const steps = comboSteps(combo);
+  return COMBO_STAGES.filter((stage) => {
+    if (stage === "verify") return steps.includes("review");
+    if (stage === "fix") return steps.includes("review") && steps.includes("implement");
+    return steps.includes(stage);
+  });
 }
 
 /** Stage names match as the backend matches them: case and padding aside.
@@ -70,7 +93,7 @@ export function withStageModel(combo: Combo, stage: ComboStage, model: string | 
 
 /** The stages that name a model of their own, in running order. */
 export function ownStages(combo: Combo): { stage: ComboStage; model: string }[] {
-  return COMBO_STAGES.flatMap((stage) => {
+  return enabledStages(combo).flatMap((stage) => {
     const model = ownModel(combo, stage);
     return model ? [{ stage, model }] : [];
   });
@@ -93,7 +116,8 @@ export function comboProblems(combo: Combo, taken: string[] = []): string[] {
   else if (/[=,]/.test(name)) out.push("A name can't contain = or a comma.");
   else if (taken.some((t) => t.trim().toLowerCase() === name.toLowerCase()))
     out.push(`There is already a combo called ${name}.`);
-  if (!COMBO_STAGES.some((stage) => ownModel(combo, stage)))
+  if (!comboSteps(combo).length) out.push("Choose at least one step.");
+  if (!enabledStages(combo).some((stage) => stageModel(combo, stage, "")))
     out.push("Pick a model for at least one stage.");
   if (combo.max_usd != null && !(combo.max_usd > 0)) out.push("The spending cap must be more than $0.");
   return out;

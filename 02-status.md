@@ -1,9 +1,15 @@
 # Project Status & Roadmap
 
 **Purpose:** Where we are, what's next, what's done. Pull this in for any working session.
-**Updated:** 2026-12-27
+**Updated:** 2026-12-28
 
 ---
+
+## Model combo steps — 2026-12-28
+
+Choose Plan, Implement and Review in the desktop builder, the chat stage
+menu or `/combo steps`. Plan and Implement start enabled. Review is optional
+and adds verification, with fixes available when Implement is enabled.
 
 ## First full evaluation review — 2026-12-27
 

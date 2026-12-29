@@ -131,13 +131,86 @@ impl Utility {
     }
 }
 
+/// The user-facing steps. Verify belongs to review, and fixing findings
+/// requires both a review and permission to implement.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "Vec<Stage>")]
+pub struct Steps(Vec<Stage>);
+
+impl Default for Steps {
+    fn default() -> Self {
+        Self(vec![Stage::Plan, Stage::Implement])
+    }
+}
+
+impl TryFrom<Vec<Stage>> for Steps {
+    type Error = String;
+
+    fn try_from(stages: Vec<Stage>) -> Result<Self, String> {
+        let ordered: Vec<_> = [Stage::Plan, Stage::Implement, Stage::Review]
+            .into_iter()
+            .filter(|s| stages.contains(s))
+            .collect();
+        if ordered.is_empty() || ordered.len() != stages.len() {
+            return Err("choose one or more of plan, implement and review, each once".into());
+        }
+        Ok(Self(ordered))
+    }
+}
+
+impl Steps {
+    pub fn parse(value: &str) -> Result<Self, RuntimeError> {
+        value
+            .split(['+', ',', ' '])
+            .filter(|v| !v.is_empty())
+            .map(|v| {
+                Stage::parse(v).ok_or_else(|| {
+                    RuntimeError::Invalid(format!(
+                        "unknown step `{v}`: choose plan, implement or review"
+                    ))
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?
+            .try_into()
+            .map_err(RuntimeError::Invalid)
+    }
+
+    pub fn includes(&self, stage: Stage) -> bool {
+        match stage {
+            Stage::Verify => self.0.contains(&Stage::Review),
+            Stage::Fix => self.0.contains(&Stage::Review) && self.0.contains(&Stage::Implement),
+            _ => self.0.contains(&stage),
+        }
+    }
+
+    pub fn label(&self) -> String {
+        self.0
+            .iter()
+            .map(|s| s.name())
+            .collect::<Vec<_>>()
+            .join(" → ")
+    }
+
+    pub fn starting_stage(&self, locked: bool) -> Stage {
+        if locked || (!self.includes(Stage::Implement) && self.includes(Stage::Plan)) {
+            Stage::Plan
+        } else if self.includes(Stage::Implement) {
+            Stage::Implement
+        } else {
+            Stage::Review
+        }
+    }
+}
+
 /// A named set of stage models.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Combo {
     pub name: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
-    /// Run every stage without stopping for approval: the plan is accepted
+    #[serde(default)]
+    pub steps: Steps,
+    /// Run enabled steps without stopping for approval: the plan is accepted
     /// as written, and review, verify and fix follow the implementation.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub auto: bool,
@@ -278,6 +351,7 @@ impl Combo {
     pub fn summary(&self) -> String {
         let parts: Vec<String> = Stage::ALL
             .into_iter()
+            .filter(|stage| self.steps.includes(*stage))
             .filter_map(|stage| {
                 let model = self.spec(stage)?.model.as_deref()?.trim();
                 (!model.is_empty()).then(|| format!("{} {model}", stage.name()))
@@ -342,6 +416,7 @@ pub fn parse_inline(name: &str, spec: &str) -> Result<Combo, RuntimeError> {
         name: name.trim().to_string(),
         ..Default::default()
     };
+    let mut steps = None;
     let invalid = |msg: String| RuntimeError::Invalid(msg);
     for part in spec
         .split([',', ' '])
@@ -362,6 +437,7 @@ pub fn parse_inline(name: &str, spec: &str) -> Result<Combo, RuntimeError> {
             return Err(invalid(format!("`{key}=` names no model")));
         }
         match key.to_ascii_lowercase().as_str() {
+            "steps" => steps = Some(Steps::parse(value)?),
             "max" | "max_usd" => {
                 let cap: f64 = value
                     .trim_start_matches('$')
@@ -385,6 +461,12 @@ pub fn parse_inline(name: &str, spec: &str) -> Result<Combo, RuntimeError> {
         return Err(invalid(
             "a combo needs at least one `stage=model`, e.g. plan=MODEL,implement=MODEL".into(),
         ));
+    }
+    // Naming a reviewer inline is itself an opt-in, unless steps override it.
+    if let Some(steps) = steps {
+        combo.steps = steps;
+    } else if combo.spec(Stage::Review).is_some() {
+        combo.steps.0.push(Stage::Review);
     }
     combo.check()?;
     Ok(combo)
@@ -669,19 +751,25 @@ pub fn follow_up(chat: Option<&ChatCombo>, end: TurnEnd) -> Follow {
         return Follow::Wait;
     }
     let auto = end.unattended || chat.is_some_and(|chat| chat.combo.auto);
+    let implement = chat.is_some_and(|c| c.combo.steps.includes(Stage::Implement));
     if end.plan_mode {
         return match (end.wrote_plan, auto) {
             (true, approve) => Follow::PlanReady {
                 // Only a combo has an implementing stage to hand the plan to.
-                approve: approve && chat.is_some(),
+                approve: approve && implement,
             },
-            (false, true) if chat.is_some() => Follow::PlanMissing,
+            (false, true) if implement => Follow::PlanMissing,
             (false, _) => Follow::Wait,
         };
     }
     match chat {
         Some(chat)
-            if auto && !end.reviewed && end.changed_tree && chat.stage == Stage::Implement =>
+            if auto
+                && implement
+                && chat.combo.steps.includes(Stage::Review)
+                && !end.reviewed
+                && end.changed_tree
+                && chat.stage == Stage::Implement =>
         {
             Follow::Review
         }
@@ -700,8 +788,8 @@ pub struct TurnPlan {
 impl ChatCombo {
     pub fn new(combo: Combo, base_model: impl Into<String>, saved: bool) -> Self {
         ChatCombo {
+            stage: combo.steps.starting_stage(false),
             combo,
-            stage: Stage::Implement,
             base_model: base_model.into(),
             fix_next: false,
             plan_approved: false,
@@ -733,14 +821,15 @@ impl ChatCombo {
         let approved = std::mem::take(&mut self.plan_approved);
         let stage = if plan_mode {
             Stage::Plan
-        } else if fix && self.stage == Stage::Fix {
+        } else if fix && self.stage == Stage::Fix && self.combo.steps.includes(Stage::Fix) {
             Stage::Fix
         } else {
-            Stage::Implement
+            self.combo.steps.starting_stage(false)
         };
         TurnPlan {
             stage,
             check_for_plan: stage == Stage::Implement
+                && self.combo.steps.includes(Stage::Plan)
                 && !approved
                 && self.seat(Stage::Plan).model != self.seat(Stage::Implement).model,
         }
@@ -775,6 +864,75 @@ mod tests {
             project: Some(dir.join("repo").join(PROJECT_COMBOS_FILE)),
             snapshot: false,
         }
+    }
+
+    #[test]
+    fn default_combo_skips_review_even_unattended() {
+        let combo = parse_inline("simple", "plan=a,implement=b,auto").unwrap();
+        let chat = ChatCombo::new(combo, "base", false);
+        assert_eq!(
+            follow_up(
+                Some(&chat),
+                TurnEnd {
+                    changed_tree: true,
+                    unattended: true,
+                    ..Default::default()
+                }
+            ),
+            Follow::Wait
+        );
+    }
+
+    #[test]
+    fn steps_override_stored_models_and_survive_reopening() {
+        for (steps, stage) in [
+            ("plan", Stage::Plan),
+            ("implement", Stage::Implement),
+            ("review", Stage::Review),
+        ] {
+            let combo = parse_inline(
+                "single",
+                &format!("steps={steps},plan=a,implement=b,review=c,auto"),
+            )
+            .unwrap();
+            let mut chat = ChatCombo::new(
+                serde_json::from_str(&serde_json::to_string(&combo).unwrap()).unwrap(),
+                "base",
+                true,
+            );
+            let turn = chat.next_turn(false);
+            assert_eq!(turn.stage, stage);
+            assert!(!turn.check_for_plan);
+            assert_eq!(
+                follow_up(
+                    Some(&chat),
+                    TurnEnd {
+                        changed_tree: true,
+                        ..Default::default()
+                    }
+                ),
+                Follow::Wait
+            );
+            if stage == Stage::Plan {
+                for wrote_plan in [true, false] {
+                    let end = TurnEnd {
+                        plan_mode: true,
+                        wrote_plan,
+                        unattended: true,
+                        ..Default::default()
+                    };
+                    assert_eq!(
+                        follow_up(Some(&chat), end),
+                        if wrote_plan {
+                            Follow::PlanReady { approve: false }
+                        } else {
+                            Follow::Wait
+                        }
+                    );
+                }
+            }
+        }
+        assert!(parse_inline("bad", "implement=a,steps=fix").is_err());
     }
 
     fn frugal() -> Combo {

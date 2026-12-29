@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use anyhow::{anyhow, bail, Result};
 use harness_agent::{Agent, ModelRoles, PlanVerdict, StageModel};
 use harness_runtime::combos::{
-    follow_up, parse_inline, ChatCombo, Combo, Files, Follow, Scope, Stage, TurnEnd,
+    follow_up, parse_inline, ChatCombo, Combo, Files, Follow, Scope, Stage, Steps, TurnEnd,
     AUTO_FIX_PROMPT, NO_PLAN_PROMPT,
 };
 use harness_store::{COMBO_STATE, MODE_CLOUD, PLAN_MODE_STATE};
@@ -251,7 +251,6 @@ async fn enter_stage(
     why: &str,
     ui: &Ui,
 ) -> Result<()> {
-    chat.refresh(&files(agent));
     let target = stage_model(chat, stage);
     let moved = agent.model() != target.model;
     if moved {
@@ -330,11 +329,7 @@ async fn use_combo(agent: &mut Agent, combo: Combo, saved: bool, ui: &Ui) -> Res
         .map(|c| c.base_model)
         .unwrap_or_else(|| agent.model().to_string());
     let mut next = ChatCombo::new(combo, base_model, saved);
-    let stage = if agent.plan_mode() {
-        Stage::Plan
-    } else {
-        Stage::Implement
-    };
+    let stage = next.combo.steps.starting_stage(agent.plan_mode());
     // Force the announcement even when the stage's model is the chat's.
     next.stage = if stage == Stage::Plan {
         Stage::Implement
@@ -435,7 +430,18 @@ pub(crate) async fn before_turn(agent: &mut Agent, prompt: Option<&str>, ui: &Ui
     let Some(mut current) = chat(agent) else {
         return Ok(());
     };
+    current.refresh(&files(agent));
     let turn = current.next_turn(agent.plan_mode());
+    if turn.stage == Stage::Plan && !current.combo.steps.includes(Stage::Plan) {
+        bail!("Plan is off but this chat is read-only. Use /plan off to unlock it.");
+    }
+    if turn.stage == Stage::Review {
+        bail!("Review only. Use /code-review to inspect the diff.");
+    }
+    if turn.stage == Stage::Plan && !agent.plan_mode() {
+        agent.enter_plan_mode()?;
+        record_plan_mode(agent)?;
+    }
     let mut stage = turn.stage;
     let mut why = match stage {
         Stage::Fix => "fixing review findings",
@@ -480,7 +486,7 @@ pub(crate) async fn after_plan_command(agent: &mut Agent, approved: bool, ui: &U
         current.plan_approved = true;
         (Stage::Implement, "plan approved")
     } else {
-        (Stage::Implement, "plan mode off")
+        (current.combo.steps.starting_stage(false), "plan mode off")
     };
     enter_stage(agent, &mut current, stage, why, ui).await
 }
@@ -490,6 +496,9 @@ pub(crate) fn review_models(agent: &Agent) -> Result<Option<harness_review::Revi
     let Some(current) = chat(agent) else {
         return Ok(None);
     };
+    if !current.combo.steps.includes(Stage::Review) {
+        bail!("Review is off. Enable it with /combo steps first.");
+    }
     let models = harness_review::ReviewModels {
         review: stage_model(&current, Stage::Review),
         verify: stage_model(&current, Stage::Verify),
@@ -518,7 +527,7 @@ pub(crate) async fn after_review(agent: &mut Agent, findings: usize, ui: &Ui) ->
     let Some(mut current) = chat(agent) else {
         return Ok(());
     };
-    if findings == 0 {
+    if findings == 0 || !current.combo.steps.includes(Stage::Fix) {
         return Ok(());
     }
     current.fix_next = true;
@@ -532,7 +541,7 @@ pub(crate) async fn after_review(agent: &mut Agent, findings: usize, ui: &Ui) ->
 /// never pay for the diff.
 pub(crate) fn watch_tree(agent: &Agent, unattended: bool) -> Option<u64> {
     let current = chat(agent)?;
-    if !(current.combo.auto || unattended) {
+    if !current.combo.steps.includes(Stage::Fix) || !(current.combo.auto || unattended) {
         return None;
     }
     // No repository: one fixed value, so "nothing to review" reads as
@@ -653,9 +662,13 @@ pub(crate) async fn after_turn(
                 println!(
                     "  {} {}",
                     ui.brown("🗺 plan ready:"),
-                    ui.cream(&format!(
-                        "{path} — /plan show to read it, /plan approve to run it"
-                    ))
+                    ui.cream(
+                        &if current.is_some_and(|c| !c.combo.steps.includes(Stage::Implement)) {
+                            format!("{path} — /plan show to read it · Implement is off")
+                        } else {
+                            format!("{path} — /plan show to read it, /plan approve to run it")
+                        }
+                    )
                 );
                 return Ok(Next::Wait);
             }
@@ -735,12 +748,20 @@ fn print_seats(current: &ChatCombo, ui: &Ui) {
         "  {} {}",
         ui.brown(&format!("🐂 {}", current.combo.name)),
         ui.dim(if current.combo.auto {
-            "· auto: runs every stage without asking"
+            "· auto"
         } else {
-            "· stops for you to approve the plan and pick findings"
+            "· manual approvals"
         })
     );
+    println!(
+        "    {}  {}",
+        ui.green(&current.combo.steps.label()),
+        ui.dim("/combo steps to edit")
+    );
     for stage in Stage::ALL {
+        if !current.combo.steps.includes(stage) {
+            continue;
+        }
         let seat = current.seat(stage);
         let own = current
             .combo
@@ -783,7 +804,7 @@ fn print_list(agent: &Agent, ui: &Ui) {
     if entries.is_empty() {
         println!(
             "  {}",
-            ui.dim("no combos yet — /combo new NAME plan=MODEL implement=MODEL review=MODEL")
+            ui.dim("no combos yet — /combo new NAME plan=MODEL implement=MODEL")
         );
         return;
     }
@@ -807,7 +828,42 @@ fn print_list(agent: &Agent, ui: &Ui) {
     }
 }
 
-/// Build a combo by picking a model for each stage. `None` when cancelled.
+/// Keep the current choice first, so Enter preserves it.
+fn pick_steps(ui: &Ui, current: &Steps) -> Result<Option<Steps>> {
+    let mut choices = [
+        (
+            "plan+implement",
+            "Plan as needed, then write code · default",
+        ),
+        ("implement", "Write code directly"),
+        ("plan", "Read-only · stop with a plan"),
+        (
+            "plan+implement+review",
+            "Full run · review adds model calls",
+        ),
+        ("implement+review", "Skip planning, check the changes"),
+        ("review", "Inspect the diff with /code-review · no fixes"),
+        (
+            "plan+review",
+            "Plan read-only · /code-review for an existing diff",
+        ),
+    ]
+    .map(|(value, hint)| Choice::new(value, hint));
+    let selected = current.label().replace(" → ", "+");
+    choices.sort_by_key(|c| c.label != selected);
+    let pick = picker::select(
+        ui,
+        "Combo steps",
+        "Which steps? Review includes verification. Auto runs can also fix.",
+        &choices,
+        false,
+    )?;
+    Ok(pick
+        .and_then(|rows| rows.into_iter().next())
+        .map(|v| Steps::parse(&v))
+        .transpose()?)
+}
+
 fn build_interactively(agent: &Agent, name: Option<&str>, ui: &Ui) -> Result<Option<Combo>> {
     let name = match name {
         Some(name) => name.to_string(),
@@ -833,8 +889,15 @@ fn build_interactively(agent: &Agent, name: Option<&str>, ui: &Ui) -> Result<Opt
     };
     let mut combo = Combo::blank(name);
     combo.check()?;
+    let Some(steps) = pick_steps(ui, &combo.steps)? else {
+        return Ok(None);
+    };
+    combo.steps = steps;
     let rows = crate::commands::model::model_rows();
     for stage in Stage::ALL {
+        if !combo.steps.includes(stage) {
+            continue;
+        }
         let inherited = combo.seat(stage, agent.model()).model;
         let keep = match stage.inherits() {
             Some(parent) => format!("same as {} ({inherited})", parent.name()),
@@ -867,7 +930,7 @@ fn build_interactively(agent: &Agent, name: Option<&str>, ui: &Ui) -> Result<Opt
 }
 
 const USAGE: &str = "usage: /combo [NAME | off | list | show | new [NAME] [plan=MODEL …] \
-    | stage STAGE | auto on|off | cap DOLLARS|off | rm NAME]";
+    | steps [plan+implement+review] | stage STAGE | auto on|off | cap DOLLARS|off | rm NAME]";
 
 /// `/combo`: pick, build, inspect or leave a combo.
 pub(crate) async fn handle_repl(rest: Option<String>, agent: &mut Agent, ui: &Ui) -> Result<()> {
@@ -895,6 +958,22 @@ pub(crate) async fn handle_repl(rest: Option<String>, agent: &mut Agent, ui: &Ui
             Ok(())
         }
         ("new", spec) => new_combo(agent, spec, ui).await,
+        ("steps", value) => {
+            let current = chat(agent).ok_or_else(|| anyhow!("pick a combo first with /combo"))?;
+            let steps = if value.is_empty() {
+                let Some(steps) = pick_steps(ui, &current.combo.steps)? else {
+                    return Ok(());
+                };
+                steps
+            } else {
+                Steps::parse(value)?
+            };
+            edit_current(agent, ui, |combo| combo.steps = steps)?;
+            let mut updated = chat(agent).ok_or_else(|| anyhow!("couldn't reload this combo"))?;
+            let stage = updated.combo.steps.starting_stage(agent.plan_mode());
+            updated.fix_next = false;
+            enter_stage(agent, &mut updated, stage, "steps changed", ui).await
+        }
         ("stage", name) => {
             let stage = Stage::parse(name).ok_or_else(|| {
                 anyhow!("`{name}` isn't a stage; stages are plan, implement, review, verify, fix")
@@ -948,8 +1027,14 @@ pub(crate) async fn handle_repl(rest: Option<String>, agent: &mut Agent, ui: &Ui
 /// implement leaves it, fix puts the next turn on the fix model. Review and
 /// verify are not places a chat can sit: they run when a review is asked for.
 async fn move_to(agent: &mut Agent, stage: Stage, ui: &Ui) -> Result<()> {
-    if chat(agent).is_none() {
-        bail!("this chat isn't on a combo");
+    let mut current = chat(agent).ok_or_else(|| anyhow!("this chat isn't on a combo"))?;
+    if !current.combo.steps.includes(stage)
+        && matches!(stage, Stage::Plan | Stage::Implement | Stage::Fix)
+    {
+        bail!(
+            "{} is off. Use /combo steps to change the run.",
+            stage.name()
+        );
     }
     match stage {
         Stage::Review | Stage::Verify => bail!(
@@ -967,7 +1052,6 @@ async fn move_to(agent: &mut Agent, stage: Stage, ui: &Ui) -> Result<()> {
         agent.leave_plan_mode()?;
         record_plan_mode(agent)?;
     }
-    let mut current = chat(agent).ok_or_else(|| anyhow!("this chat isn't on a combo"))?;
     current.fix_next = stage == Stage::Fix;
     enter_stage(agent, &mut current, stage, "stage chosen", ui).await
 }
@@ -1051,7 +1135,11 @@ async fn pick(agent: &mut Agent, ui: &Ui) -> Result<()> {
             };
             Choice::new(
                 entry.combo.name.clone(),
-                format!("{}{mark}", entry.combo.summary()),
+                format!(
+                    "{} · {}{mark}",
+                    entry.combo.steps.label(),
+                    entry.combo.summary()
+                ),
             )
         })
         .collect();
@@ -1210,10 +1298,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn changing_steps_keeps_the_models_and_respects_the_plan_lock() {
+        let ws = tempfile::tempdir().unwrap();
+        let mut agent = gated_agent_in(ws.path());
+        let ui = Ui::plain();
+        on_combo(&agent, "implement=chat-model,review=costly,auto");
+        handle_repl(Some("steps plan".into()), &mut agent, &ui)
+            .await
+            .unwrap();
+        before_turn(&mut agent, Some("propose changes"), &ui)
+            .await
+            .unwrap();
+        assert!(agent.plan_mode());
+        assert!(review_models(&agent).is_err());
+        assert!(watch_tree(&agent, true).is_none());
+        handle_repl(Some("steps implement".into()), &mut agent, &ui)
+            .await
+            .unwrap();
+        assert!(before_turn(&mut agent, Some("edit"), &ui).await.is_err());
+        assert!(agent.plan_mode());
+        agent.leave_plan_mode().unwrap();
+        before_turn(&mut agent, Some("edit"), &ui).await.unwrap();
+        let current = chat(&agent).unwrap();
+        assert_eq!(current.stage, Stage::Implement);
+        assert_eq!(current.seat(Stage::Review).model, "costly");
+    }
+
+    #[tokio::test]
     async fn a_changed_tree_is_reviewed_once_and_findings_are_fixed_once() {
         let ws = tempfile::tempdir().unwrap();
         let mut agent = agent_in(ws.path());
-        on_combo(&agent, "implement=chat-model,auto");
+        on_combo(&agent, "implement=chat-model,review=chat-model,auto");
         let ui = Ui::plain();
         let mut reviewed = false;
 
@@ -1409,7 +1524,10 @@ mod tests {
 
         // The planner spent, and wrote no plan.
         let mut agent = gated_agent_in(ws.path());
-        on_combo(&agent, "plan=chat-model,implement=chat-model,max=5");
+        on_combo(
+            &agent,
+            "plan=chat-model,implement=chat-model,review=chat-model,max=5",
+        );
         agent.enter_plan_mode().unwrap();
         spend_unpriced(&agent);
         let error = after_turn(&mut agent, false, &mut false, HEADLESS, &ui)
@@ -1461,7 +1579,7 @@ mod tests {
     async fn a_cap_stops_a_run_whose_spend_cant_be_priced() {
         let ws = tempfile::tempdir().unwrap();
         let mut agent = agent_in(ws.path());
-        on_combo(&agent, "implement=chat-model,auto,max=5");
+        on_combo(&agent, "implement=chat-model,review=chat-model,auto,max=5");
         spend_unpriced(&agent);
         let mut reviewed = false;
         let next = after_turn(&mut agent, true, &mut reviewed, Run::Attended, &Ui::plain())
@@ -1513,7 +1631,7 @@ mod tests {
             .await;
         let mut agent = gated_agent_at(&server.url(), ws.path());
         // A review just found problems: one turn on the fix stage, no more.
-        let mut current = on_combo(&agent, "implement=chat-model");
+        let mut current = on_combo(&agent, "implement=chat-model,review=chat-model");
         current.stage = Stage::Fix;
         current.fix_next = true;
         save(&agent, &current).unwrap();

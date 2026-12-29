@@ -5,6 +5,15 @@
 
 ---
 
+## Model combo steps — 2026-12-28
+
+Save a nonempty list of steps separately from stage models so turning a
+step off preserves model settings and inheritance. Missing lists select
+Plan and Implement. Review is opt-in because it starts multiple fresh
+contexts. Verification belongs to Review and fixing also needs Implement.
+Auto and unattended runs respect the same selection. An existing read-only
+plan lock always requires explicit release when switching off Plan.
+
 ## Released history migrations are frozen — 2026-12-28
 
 A schema change is always a new step at the end of the chain, and a test pins

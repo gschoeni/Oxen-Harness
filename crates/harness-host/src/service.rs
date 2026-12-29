@@ -2589,7 +2589,12 @@ impl SessionService {
     /// they never pay for the diff.
     fn auto_tree_fingerprint(&self, session: &str) -> Option<u64> {
         let chat = self.chat_combo(session).ok().flatten()?;
-        if !chat.combo.auto {
+        if !chat.combo.auto
+            || !chat
+                .combo
+                .steps
+                .includes(harness_runtime::combos::Stage::Fix)
+        {
             return None;
         }
         // No repository: one fixed value, so "nothing to review" reads as

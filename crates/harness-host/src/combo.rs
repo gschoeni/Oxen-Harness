@@ -67,6 +67,7 @@ pub(crate) fn combo_info(chat: &ChatCombo) -> ComboInfo {
         auto: chat.combo.auto,
         seats: Stage::ALL
             .into_iter()
+            .filter(|stage| chat.combo.steps.includes(*stage))
             .map(|stage| {
                 let seat = chat.seat(stage);
                 ComboSeat {
@@ -213,11 +214,7 @@ impl SessionService {
             .map(|chat| chat.base_model)
             .unwrap_or_else(|| agent.model().to_string());
         let mut chat = ChatCombo::new(combo, base_model, saved);
-        let stage = if agent.plan_mode() {
-            Stage::Plan
-        } else {
-            Stage::Implement
-        };
+        let stage = chat.combo.steps.starting_stage(agent.plan_mode());
         self.enter_stage(&mut agent, &mut chat, stage, "combo chosen")
             .await?;
         if saved {
@@ -299,6 +296,9 @@ impl SessionService {
         let mut chat = self
             .chat_combo(session)?
             .ok_or_else(|| "this chat has no combo; pick one first".to_string())?;
+        if !chat.combo.steps.includes(stage) {
+            return Err(format!("Enable {} in this combo first.", stage.name()));
+        }
         if agent.plan_mode() {
             agent.leave_plan_mode().map_err(|e| e.to_string())?;
             self.record_plan_mode(session, false)?;
@@ -316,6 +316,13 @@ impl SessionService {
         let arc = self.agent_or_build(session).await?;
         let mut agent = lock_between_turns(&arc)?;
         self.restore_combo(session, &mut agent)?;
+        if on
+            && self
+                .chat_combo(session)?
+                .is_some_and(|c| !c.combo.steps.includes(Stage::Plan))
+        {
+            return Err("Enable Plan in this combo first.".into());
+        }
         if on {
             agent.enter_plan_mode()
         } else {
@@ -327,7 +334,7 @@ impl SessionService {
             let (stage, reason) = if on {
                 (Stage::Plan, "plan mode on")
             } else {
-                (Stage::Implement, "plan mode off")
+                (chat.combo.steps.starting_stage(false), "plan mode off")
             };
             self.enter_stage(&mut agent, &mut chat, stage, reason)
                 .await?;
@@ -390,6 +397,12 @@ impl SessionService {
     ) -> Result<harness_agent::plan_mode::ApprovedPlan, String> {
         let session = agent.session_id().to_string();
         let root = self.session_workspace(&session);
+        if self
+            .chat_combo(&session)?
+            .is_some_and(|c| !c.combo.steps.includes(Stage::Implement))
+        {
+            return Err("Enable Implement in this combo to run the plan.".into());
+        }
         let approved = agent
             .approve_plan(&root, plan.to_str())
             .map_err(|e| e.to_string())?;
@@ -433,7 +446,6 @@ impl SessionService {
         reason: &str,
     ) -> Result<(), String> {
         let session = agent.session_id().to_string();
-        chat.refresh(&self.combo_files(&session));
         let target = stage_model(chat, stage);
         let moved = agent.model() != target.model;
         if moved {
@@ -500,8 +512,9 @@ impl SessionService {
             return;
         };
         let mut chat = ChatCombo::new(combo, agent.model().to_string(), true);
+        let stage = chat.stage;
         if let Err(e) = self
-            .enter_stage(agent, &mut chat, Stage::Implement, "combo chosen")
+            .enter_stage(agent, &mut chat, stage, "combo chosen")
             .await
         {
             self.sink.emit(ProtocolEvent::Notice {
@@ -524,7 +537,20 @@ impl SessionService {
         let Some(mut chat) = self.chat_combo(&session)? else {
             return Ok(());
         };
+        chat.refresh(&self.combo_files(&session));
         let turn = chat.next_turn(agent.plan_mode());
+        if turn.stage == Stage::Plan && !chat.combo.steps.includes(Stage::Plan) {
+            return Err(
+                "Plan is off but this chat is read-only. Leave plan mode to unlock it.".into(),
+            );
+        }
+        if turn.stage == Stage::Review {
+            return Err("Review only. Use /code-review to inspect the diff.".into());
+        }
+        if turn.stage == Stage::Plan && !agent.plan_mode() {
+            agent.enter_plan_mode().map_err(|e| e.to_string())?;
+            self.record_plan_mode(&session, true)?;
+        }
         let mut stage = turn.stage;
         let mut reason = match stage {
             Stage::Fix => "fixing review findings",
@@ -564,6 +590,9 @@ impl SessionService {
         let Some(chat) = self.chat_combo(session)? else {
             return Ok(None);
         };
+        if !chat.combo.steps.includes(Stage::Review) {
+            return Err("Review is off. Enable Review in this combo first.".into());
+        }
         let models = harness_review::ReviewModels {
             review: stage_model(&chat, Stage::Review),
             verify: stage_model(&chat, Stage::Verify),
@@ -601,7 +630,7 @@ impl SessionService {
         let Some(mut chat) = self.chat_combo(&session)? else {
             return Ok(());
         };
-        if findings == 0 {
+        if findings == 0 || !chat.combo.steps.includes(Stage::Fix) {
             return Ok(());
         }
         // `enter_stage` records the stage; only the one-turn flag is set

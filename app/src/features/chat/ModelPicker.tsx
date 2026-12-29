@@ -3,7 +3,7 @@ import { Button } from "../../components/ui";
 import { ChevronDown, Cloud, Cpu, Layers, Loader, Settings2 } from "lucide-react";
 import { Menu, MenuHead, MenuItem, MenuSep, useMenuState } from "../../components/ui/Menu";
 import { installedLocalModels, searchOxenModels } from "../../lib/ipc";
-import { comboSummary, ownStages, stageName } from "../../lib/combos";
+import { comboSummary, ownStages, stageName, stepLabel } from "../../lib/combos";
 import { catalogById } from "../../lib/rates";
 import type { RateParts } from "../../lib/rates";
 import { useStore } from "../../lib/store";
@@ -278,8 +278,8 @@ export function ModelPicker({
                     className="combo-option"
                     name={
                       <>
-                        {l.name}
-                        {l.auto && <small title="Runs every stage without stopping">auto</small>}
+                        {l.name} <small>{stepLabel(l)}</small>
+                        {l.auto && <small title="Runs enabled steps without stopping">auto</small>}
                       </>
                     }
                     description={

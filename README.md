@@ -814,14 +814,26 @@ where its judgement matters:
 | `verify` | checks each finding is real, in a fresh context | same as review |
 | `fix` | fixes the findings you choose | same as implement |
 
-Make one in a line, or pick one like a model:
+**Plan and Implement** are on by default, including for older saved combos
+without a `steps` list. Review adds calls for finding and verifying problems.
+Enable it in **Edit combo steps…** in the chat's stage menu or with
+`/combo steps`. Naming a reviewer inline also enables Review unless you give
+an explicit list such as `steps=implement+review`. Turning a step off keeps
+its model settings for later.
+
+Keep at least one step. Plan alone stays read-only. Implement alone skips
+the planning check. With Implement off, use **Review changes now** or
+`/code-review` to inspect an existing diff without starting fixes. If the
+chat was already planning, leave plan mode explicitly to unlock it.
 
 ```
 /combo new frugal plan=claude-fable-5-2 implement=deepseek-4.1-flash review=gpt-6.3-astra
 /combo                 pick a saved combo, or build one stage by stage
+/combo steps           choose the steps for this combo
+/combo steps implement skip planning and review
 /combo show            this chat's combo: each stage, its model and its rate
 /combo stage fix       move by hand: plan (locks the tree), implement or fix
-/combo auto on         run every stage without stopping for approval
+/combo auto on         run enabled steps without stopping for approval
 /combo cap 5           stop an auto run once the chat has spent $5 (or its spend can't be priced)
 /combo off             back to one model (so does /model)
 ```
@@ -845,8 +857,8 @@ A chat on a combo moves between stages by itself:
 - **Fix.** The turn after a review that found problems runs on the fix
   model; the chat then returns to implement.
 
-With `auto`, none of that waits for you: the plan is approved as written, the
-changes are reviewed once, and confirmed findings are fixed. Stopping a turn
+With `auto`, a plan is approved when Implement is enabled. With Review
+also enabled, changes are reviewed once and confirmed findings are fixed. Stopping a turn
 stops the run: nothing follows a turn you interrupted, or one a budget ended. A headless run
 is always unattended, and ends with what each stage cost. It exits non-zero
 when its changes couldn't be reviewed, or when the combo's dollar cap stopped
@@ -866,6 +878,7 @@ repository; a name in both resolves to the project's.
 ```json
 { "combos": [{
   "name": "frugal",
+  "steps": ["plan", "implement", "review"],
   "stages": [
     { "stage": "plan", "model": "claude-fable-5-2", "effort": "high" },
     { "stage": "implement", "model": "deepseek-4.1-flash" },

@@ -13,6 +13,7 @@ import { useStore } from "../../lib/store";
 export function PlanModeButton({ disabled }: { disabled: boolean }) {
   const session = useStore((s) => s.session?.session_id);
   const on = useStore((s) => !!s.session?.plan_mode);
+  const combo = useStore((s) => s.session?.combo);
   const planner = useStore((s) => s.session?.combo?.seats.find((seat) => seat.stage === "plan")?.model);
   const changePlanMode = useStore((s) => s.changePlanMode);
   const approvePlan = useStore((s) => s.approvePlan);
@@ -34,6 +35,8 @@ export function PlanModeButton({ disabled }: { disabled: boolean }) {
     }
   }
 
+  if (combo && !planner && !on) return null;
+  const canImplement = !combo || combo.seats.some((seat) => seat.stage === "implement");
   const title = disabled
     ? "Finish the current turn to change plan mode"
     : on
@@ -64,12 +67,12 @@ export function PlanModeButton({ disabled }: { disabled: boolean }) {
       {on && open && session && (
         <Menu className="picker-menu">
           <MenuHead>Plan mode · the tree is read-only</MenuHead>
-          <MenuItem
+          {canImplement && <MenuItem
             checkSlot={<Check size={15} className="menu-check" />}
             name="Approve the newest plan and run it"
             description="Unlocks the tree and hands the plan over"
             onSelect={() => run("approve the plan", () => approvePlan(session))}
-          />
+          />}
           <MenuItem
             checkSlot={<X size={15} className="menu-check" />}
             name="Leave plan mode"

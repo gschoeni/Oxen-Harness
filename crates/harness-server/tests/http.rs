@@ -997,6 +997,7 @@ async fn combos_stages_plan_mode_and_usage_over_http() {
     // Put the chat on an unsaved combo: it moves to the implementing model.
     let combo = json!({
         "name": "http-inline",
+        "steps": ["plan", "implement", "review"],
         "stages": [
             {"stage": "plan", "model": "planner", "effort": "high"},
             {"stage": "implement", "model": "coder"},
