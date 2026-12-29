@@ -423,24 +423,27 @@ describe("SpendReport", () => {
   it("draws each group's share of the cost and of the tokens on one scale", () => {
     const { container } = render(<SpendReport report={report([row("review", 1000, 3), row("implement", 4000, 1)], 4)} caption="spend" />);
     // Shares: 75% and 25% of the cost, 20% and 80% of the tokens.
-    expect(bars(container, "cost")).toEqual([0.75 / 0.8, 0.25 / 0.8]);
-    expect(bars(container, "used")).toEqual([0.2 / 0.8, 1]);
+    expect(bars(container, "lead")).toEqual([0.75 / 0.8, 0.25 / 0.8]);
+    expect(bars(container, "rest")).toEqual([0.2 / 0.8, 1]);
     expect(container.querySelector(".spend-total")).toHaveTextContent("$4.00");
     expect(container.querySelector("details")).not.toHaveAttribute("open");
   });
 
   it("sorts by cost, then by tokens when asked, the table along with the bars", async () => {
-    render(<SpendReport report={report([row("review", 1000, 3), row("implement", 4000, 1)], 4)} caption="spend" />);
+    const { container } = render(<SpendReport report={report([row("review", 1000, 3), row("implement", 4000, 1)], 4)} caption="spend" />);
     const first = () => screen.getAllByRole("listitem")[0];
     expect(first()).toHaveTextContent("Review");
     await userEvent.click(screen.getByRole("button", { name: "Tokens" }));
     expect(first()).toHaveTextContent("Implement");
+    // The measure sorted by is the one highlighted, in the totals and the bars.
+    expect(container.querySelector(".spend-key.lead")).toHaveTextContent("5.0K tokens");
+    expect(bars(container, "lead")).toEqual([1, 0.2 / 0.8]);
     expect(screen.getAllByRole("row", { hidden: true })[1]).toHaveTextContent("implement");
   });
 
   it("draws no cost bar for a missing price, and opens the details that explain it", () => {
     const { container } = render(<SpendReport report={report([row("review", 1000, null), row("plan", 1000, 1)], 1)} caption="spend" />);
-    expect(bars(container, "cost")).toHaveLength(1);
+    expect(bars(container, "lead")).toHaveLength(1);
     expect(container.querySelector("details")).toHaveAttribute("open");
   });
 });

@@ -123,8 +123,8 @@ p.combo-problems {
 }
 
 /* Spend by stage (the meter's breakdown and Settings → Models → Model combos). */
-/* What a report cost: the total, then a cost bar over a token bar per group.
-   The total doubles as the key to the two colours. */
+/* What a report cost: the totals, then two bars per group. The measure sorted
+   by leads, in the accent; the totals double as the key to the colours. */
 .spend-total {
   display: flex;
   align-items: baseline;
@@ -134,7 +134,7 @@ p.combo-problems {
 .spend-key {
   color: var(--text-secondary);
 }
-.spend-key.cost {
+.spend-key.lead {
   font-size: var(--text-xl);
   font-weight: 600;
   color: var(--text);
@@ -148,12 +148,12 @@ p.combo-problems {
   border-radius: var(--radius-pill);
   vertical-align: middle;
 }
-.spend-key.cost::before,
-.spend-pair .cost {
+.spend-key.lead::before,
+.spend-pair .lead {
   background: var(--accent);
 }
-.spend-key.used::before,
-.spend-pair .used {
+.spend-key.rest::before,
+.spend-pair .rest {
   background: var(--text-tertiary);
 }
 .spend-rows {
@@ -182,8 +182,11 @@ p.combo-problems {
 .spend-figures {
   font-variant-numeric: tabular-nums;
 }
-.spend-figures small {
-  margin-right: var(--space-3);
+/* One width for each, so the columns hold still from row to row. */
+.spend-figures > * {
+  display: inline-block;
+  min-width: 4.5rem;
+  text-align: right;
 }
 .spend-pair {
   flex: 0 0 100%;
@@ -195,6 +198,7 @@ p.combo-problems {
   width: max(3px, calc(100% * var(--of)));
   border-radius: 0 var(--radius-pill) var(--radius-pill) 0;
   transform-origin: left;
+  transition: width 0.3s var(--ease);
   animation: spend-bar-in 0.5s var(--ease) both;
   animation-delay: calc(var(--row) * 45ms);
 }
@@ -208,6 +212,7 @@ p.combo-problems {
 }
 @media (prefers-reduced-motion: reduce) {
   .spend-pair i {
+    transition: none;
     animation: none;
   }
 }
