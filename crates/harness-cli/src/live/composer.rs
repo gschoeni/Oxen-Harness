@@ -132,16 +132,19 @@ impl LineInput {
     }
 
     pub(crate) fn render(&self, width: usize, mask: bool) -> String {
+        if width == 0 {
+            return String::new();
+        }
         let c = &self.0;
-        let masked;
-        let chars = if mask {
-            masked = vec!['•'; c.buf.len()];
-            &masked[..]
-        } else {
-            c.chars()
-        };
-        let room = width.saturating_sub(usize::from(c.cursor == chars.len()));
-        render_text_line(chars, Some(c.cursor), 0..0, room).0
+        // The renderer adds a blank caret cell after the final character.
+        let room = width - usize::from(c.cursor == c.buf.len());
+        if mask {
+            // Build only the visible bullets, even for a large paste.
+            let masked = vec!['•'; c.buf.len().min(room)];
+            let cursor = c.cursor.min(width - 1);
+            return render_text_line(&masked, Some(cursor), 0..0, room).0;
+        }
+        render_text_line(c.chars(), Some(c.cursor), 0..0, room).0
     }
 }
 

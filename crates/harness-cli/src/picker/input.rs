@@ -9,7 +9,7 @@
 
 use std::io::{self, IsTerminal, Write};
 
-use crossterm::event::{self, KeyCode, KeyModifiers};
+use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use crossterm::{cursor, terminal};
 
 use crate::live::LineInput;
@@ -27,8 +27,7 @@ pub(crate) struct CardInputSpec<'a> {
     pub(crate) help: &'a [String],
     /// The input row's prompt label (e.g. "key ❯").
     pub(crate) prompt: &'a str,
-    /// A value the card opens pre-filled with — Enter accepts it as-is,
-    /// Backspace/Ctrl-U edit it away. Empty opens a blank card.
+    /// The initial text, with the cursor at its end. Enter accepts it as-is.
     pub(crate) initial: &'a str,
     /// Echo typed characters as `•` and never print the value afterwards.
     pub(crate) mask: bool,
@@ -77,19 +76,14 @@ pub(crate) fn card_input(ui: &Ui, spec: &CardInputSpec) -> io::Result<CardInput>
         prev_lines = draw_block(&mut out, &lines, prev_lines)?;
 
         match event::read()? {
-            crossterm::event::Event::Paste(text) => {
-                value.paste(&text);
-            }
-            crossterm::event::Event::Key(k) if k.kind != event::KeyEventKind::Release => {
-                match k.code {
-                    KeyCode::Esc => break None,
-                    KeyCode::Char('c') if k.modifiers.contains(KeyModifiers::CONTROL) => {
-                        break None
-                    }
-                    KeyCode::Enter => break Some(value.text().trim().to_string()),
-                    _ => value.edit(k.code, k.modifiers),
-                }
-            }
+            Event::Paste(text) => value.paste(&text),
+            Event::Key(k) if k.kind == KeyEventKind::Repeat => value.edit(k.code, k.modifiers),
+            Event::Key(k) if k.kind == KeyEventKind::Press => match k.code {
+                KeyCode::Esc => break None,
+                KeyCode::Char('c') if k.modifiers.contains(KeyModifiers::CONTROL) => break None,
+                KeyCode::Enter => break Some(value.text().trim().to_string()),
+                _ => value.edit(k.code, k.modifiers),
+            },
             _ => {}
         }
     };
@@ -241,6 +235,13 @@ mod tests {
     }
 
     #[test]
+    fn card_text_is_literal_even_when_it_looks_like_a_chat_attachment() {
+        let mut name = LineInput::new("[Image #1]");
+        name.edit(KeyCode::Backspace, KeyModifiers::NONE);
+        assert_eq!(name.text(), "[Image #1");
+    }
+
+    #[test]
     fn long_inputs_keep_the_caret_visible_and_secrets_masked_mid_line() {
         let mut name = LineInput::new("long name before 星!");
         name.edit(KeyCode::Left, KeyModifiers::NONE);
@@ -252,6 +253,8 @@ mod tests {
         assert!(masked.contains("\x1b[7m•\x1b[0m"));
         assert!(!masked.contains('星'));
         assert!(!masked.contains('!'));
+        name.edit(KeyCode::End, KeyModifiers::NONE);
+        assert_eq!(name.render(5, true), "••••\x1b[7m \x1b[0m");
     }
 
     #[test]
