@@ -88,6 +88,7 @@ oxen-harness/
     web-chat.html            — Dependency-free single-file web client for the HTTP
                                protocol (SSE + REST); the "build your own UI" demo.
   plans/                     — Actionable execution docs. Pull in per-topic.
+    rpc-mode-audit.md        — Pi and Paseo integration audit, proposed ACP adapter, native RPC and SDK options.
     harness-eval-2026-12-22.md — Paired hosted results, offline replay, routing failures and reproduction commands.
     archive/                 — Deprecated plans, kept for historical reference.
   RELEASING.md               — Tag/version strategy + the release walkthrough (both paths).
