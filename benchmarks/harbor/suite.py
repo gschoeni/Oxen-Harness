@@ -265,27 +265,26 @@ def planned(jobs, batch, attempts):
 
 
 def pop_ready(queue, active_tasks, storage, jobs, workers):
+    # A worker owns its image through cleanup, even on a resumed batch.
+    first = next((i for i, (_, t) in queue.items() if t not in active_tasks), None)
+    if first is None:
+        return None
+    attempt, task = queue[first]
     # Simultaneous launches can see the same free space before Docker
     # allocates any of their working sets.
     free = shutil.disk_usage(jobs).free
     available = free - DISK_FLOOR - sum(storage[t] for t in active_tasks)
-    blocked = None
-    for position, (attempt, task) in queue.items():
-        # A worker owns its image through cleanup, even on a resumed batch.
-        if task in active_tasks:
+    # Bound overtaking by original positions. A sliding window over
+    # the remaining list could let every small job jump the same one.
+    for position in range(first, first + workers):
+        if position not in queue:
             continue
-        if blocked is not None:
-            first, first_pass = blocked
-            if attempt != first_pass or position - first >= workers:
-                break
-        if storage[task] <= available:
+        candidate_attempt, candidate = queue[position]
+        if candidate_attempt != attempt:
+            break
+        if candidate not in active_tasks and storage[candidate] <= available:
             return queue.pop(position)
-        # Bound overtaking by original positions. A sliding window over
-        # the remaining list could let every small job jump the same one.
-        if blocked is None:
-            blocked = position, attempt
-    if blocked is not None and not active_tasks:
-        task = queue[blocked[0]][1]
+    if not active_tasks:
         needed = DISK_FLOOR + storage[task]
         raise RuntimeError(
             f"{task} needs {needed / 1024**3:.1f} GiB including "
