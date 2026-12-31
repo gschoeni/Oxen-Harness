@@ -5,10 +5,12 @@
 
 ---
 
-## Terminal combo naming — 2026-12-31
+## Terminal combo setup — 2026-12-31
 
-The interactive combo builder suggests a name after the steps and models
-are chosen. The final card shows inherited models too. Users can edit the
+New combos show `TBD` while choosing steps. Editing with `/combo steps`
+shows the effective models. The checklist and model picker use spare rows
+for spacing. After model selection the builder suggests a name and shows
+the final lineup, including inherited models. Users can edit the
 name before saving, and a duplicate name prompts them to try again.
 
 ## Terminal usage reports — 2026-12-31

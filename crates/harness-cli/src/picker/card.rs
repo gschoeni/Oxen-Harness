@@ -187,6 +187,12 @@ fn render(ui: &Ui, q: &Question, s: &State, width: usize, height: usize) -> (Vec
     if rows.iter().map(Vec::len).sum::<usize>() > budget {
         rows = option_rows(false);
     }
+    let gaps = rows.len().saturating_sub(1);
+    if s.fixed && rows.iter().map(Vec::len).sum::<usize>() + gaps <= budget {
+        for row in rows.iter_mut().take(gaps) {
+            row.push(format!("  {bar}"));
+        }
+    }
     let total: usize = rows.iter().map(Vec::len).sum();
     let mut body = Vec::new();
     let from = head.len();
@@ -288,14 +294,26 @@ fn option_lines(
     if !has_desc && label_w <= room
         || has_desc && label_w + 4 + crate::width::str_width(desc) <= room
     {
+        let padding = if s.fixed && has_desc {
+            let widest = q
+                .options
+                .iter()
+                .map(|o| crate::width::str_width(&o.label))
+                .max()
+                .unwrap_or(0);
+            (widest.saturating_sub(label_w)).min(room - label_w - 4 - crate::width::str_width(desc))
+        } else {
+            0
+        };
         let desc = if has_desc {
             ui.dim(&format!("— {desc}"))
         } else {
             String::new()
         };
         return vec![format!(
-            "  {bar}  {pointer} {marker} {}  {desc}",
-            style_label(&opt.label)
+            "  {bar}  {pointer} {marker} {}  {:padding$}{desc}",
+            style_label(&opt.label),
+            ""
         )];
     }
 
@@ -613,6 +631,31 @@ mod tests {
         assert!(lines
             .iter()
             .any(|l| l.contains("│") && l.contains("Which backend?")));
+    }
+
+    #[test]
+    fn checklist_aligns_descriptions_and_only_spaces_rows_when_they_fit() {
+        let opts = ["plan", "implement", "review"].map(|label| Choice::new(label, "TBD"));
+        let q = question("Steps", "Choose steps", &opts, true);
+        let mut s = State::checklist(&[true, true, false]);
+        s.cursor = 1;
+        for (height, spacing) in [(24, 2), (11, 1)] {
+            let lines = card(&Ui::plain(), &q, &s, 80, height);
+            assert!(lines.len() < height);
+            let rows: Vec<_> = lines
+                .iter()
+                .enumerate()
+                .filter(|(_, line)| line.contains("TBD"))
+                .collect();
+            assert_eq!(rows.len(), 3);
+            for pair in rows.windows(2) {
+                assert_eq!(pair[1].0 - pair[0].0, spacing);
+                assert_eq!(
+                    crate::width::str_width(pair[0].1),
+                    crate::width::str_width(pair[1].1)
+                );
+            }
+        }
     }
 
     #[test]

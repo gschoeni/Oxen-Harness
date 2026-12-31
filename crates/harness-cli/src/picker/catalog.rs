@@ -314,7 +314,13 @@ impl<'a> Catalog<'a> {
             .max(1);
         let label = |i| self.choice(i).map_or("Use ID", |row| row.label.as_str());
         let bounds = (self.len() > 1).then(|| (label(0), label(self.len() - 1)));
-        let (page, mut sections) = ModelSections::layout(available, bounds);
+        let (mut page, mut sections) = ModelSections::layout(available, bounds);
+        // Keep all nine numbered shortcuts visible before spending rows on gaps.
+        if page >= 9 + 2 {
+            lines.insert(lines.len() - 1, format!("  {bar}"));
+            foot.insert(0, format!("  {bar}"));
+            page -= 2;
+        }
         let window = centered_window(self.cursor, self.len(), page);
         let from = lines.len();
         let mut keep = Keep { from, focus: from };
@@ -417,6 +423,19 @@ mod tests {
         assert!(!render(&list).lines.join("\n").contains("Combos"));
         press(&mut list, KeyCode::Esc);
         assert_eq!(list.cursor, 0);
+    }
+
+    #[test]
+    fn model_picker_spaces_the_prompt_and_hints_without_crowding_out_shortcuts() {
+        let choices = options();
+        let list = Catalog::new(&choices);
+        for (height, spaced) in [(24, true), (15, false)] {
+            let view = list.render(&Ui::plain(), "plan", "Choose", 80, height);
+            assert_eq!(view.lines[2].trim() == "│", spaced);
+            assert_eq!(view.lines[view.lines.len() - 3].trim() == "│", spaced);
+            assert!(view.lines.iter().any(|line| line.contains("9. model-8")));
+            assert!(view.lines.len() < height);
+        }
     }
 
     #[test]

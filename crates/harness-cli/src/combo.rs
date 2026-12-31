@@ -838,18 +838,29 @@ fn print_list(agent: &Agent, ui: &Ui) {
     }
 }
 
-fn pick_steps(ui: &Ui, combo: &Combo, base: &str) -> Result<Option<Steps>> {
-    let stages = [Stage::Plan, Stage::Implement, Stage::Review];
-    let choices = stages.map(|stage| {
-        let seat = combo.seat(stage, base);
-        Choice::new(stage.name(), seat.model)
-    });
-    let checked = stages.map(|stage| combo.steps.includes(stage));
+const STEP_STAGES: [Stage; 3] = [Stage::Plan, Stage::Implement, Stage::Review];
+
+fn step_choices(current: Option<&ChatCombo>) -> [Choice; 3] {
+    STEP_STAGES.map(|stage| {
+        let model = current.map_or_else(|| "TBD".into(), |chat| chat.seat(stage).model);
+        Choice::new(stage.name(), model)
+    })
+}
+
+fn pick_steps(ui: &Ui, current: Option<&ChatCombo>) -> Result<Option<Steps>> {
+    let defaults = Steps::default();
+    let steps = current.map_or(&defaults, |chat| &chat.combo.steps);
+    let checked = STEP_STAGES.map(|stage| steps.includes(stage));
+    let prompt = if current.is_some() {
+        "Keep at least one step."
+    } else {
+        "Choose at least one step. You'll pick models next."
+    };
     let pick = picker::card::checklist(
         ui,
         "Combo steps",
-        "Keep at least one step. Review adds verification and extra model calls.",
-        &choices,
+        &format!("{prompt}\nReview adds verification and extra model calls."),
+        &step_choices(current),
         &checked,
     )?;
     Ok(pick.map(|rows| Steps::parse(&rows.join("+"))).transpose()?)
@@ -922,27 +933,44 @@ fn suggested_name(seats: &[(Stage, String)], rows: &[ModelRow], taken: &[String]
     }
 }
 
+fn inherited_choice(combo: &Combo, stage: Stage, base: &str) -> Choice {
+    let parent = stage.inherits().filter(|&p| combo.steps.includes(p));
+    match parent {
+        // Plan is picked before the model it can inherit.
+        Some(Stage::Implement) if stage == Stage::Plan => {
+            Choice::new("same as implement", "choose that model next")
+        }
+        Some(parent) => Choice::new(
+            format!(
+                "same as {} ({})",
+                parent.name(),
+                combo.seat(parent, base).model
+            ),
+            "use the same model",
+        ),
+        None => Choice::new(format!("the chat's model ({base})"), "use the chat model"),
+    }
+}
+
 fn build_interactively(agent: &Agent, name: Option<&str>, ui: &Ui) -> Result<Option<Combo>> {
     let mut combo = Combo::blank(name.unwrap_or_default());
     if name.is_some() {
         combo.check()?;
     }
-    let base = combo_base(agent);
-    let Some(steps) = pick_steps(ui, &combo, &base)? else {
+    if std::io::stdout().is_terminal() && std::io::stdin().is_terminal() {
+        println!();
+    }
+    let Some(steps) = pick_steps(ui, None)? else {
         return Ok(None);
     };
     combo.steps = steps;
+    let base = combo_base(agent);
     let rows = crate::commands::model::model_rows();
     for stage in Stage::ALL {
         if !combo.steps.includes(stage) {
             continue;
         }
-        let inherited = combo.seat(stage, &base).model;
-        let keep = match stage.inherits() {
-            Some(parent) => format!("same as {} ({inherited})", parent.name()),
-            None => format!("the chat's model ({inherited})"),
-        };
-        let mut options = vec![Choice::new(keep.clone(), "no model of its own")];
+        let mut options = vec![inherited_choice(&combo, stage, &base)];
         options.extend(rows.iter().map(|r| {
             let price = crate::pricing::session_rate(&r.id)
                 .and_then(|rate| crate::pricing::format_rate(&rate))
@@ -957,16 +985,18 @@ fn build_interactively(agent: &Agent, name: Option<&str>, ui: &Ui) -> Result<Opt
             Choice::new(r.id.clone(), format!("{}{price}", r.describe()))
         }));
         let question = format!("Which model {}?", stage.blurb());
+        println!();
         let Some(picked) = picker::select_model(ui, stage.name(), &question, &options)? else {
             return Ok(None);
         };
-        if !picked.trim().is_empty() && picked != keep {
+        if !picked.trim().is_empty() && picked != options[0].label {
             combo.set_model(stage, Some(picked));
         }
     }
     if name.is_some() {
         return Ok(Some(combo));
     }
+    println!();
     name_combo(combo, &base, &rows, &files(agent), ui)
 }
 
@@ -980,10 +1010,13 @@ fn name_combo(
     let seats = builder_models(&combo, base);
     let taken: Vec<_> = files.list().into_iter().map(|e| e.combo.name).collect();
     combo.name = suggested_name(&seats, rows, &taken);
-    let mut help: Vec<_> = seats
-        .iter()
-        .map(|(stage, model)| format!("{} · {model}", stage.name()))
-        .collect();
+    let mut help = vec![String::new()];
+    help.extend(
+        seats
+            .iter()
+            .map(|(stage, model)| format!("{} · {model}", stage.name())),
+    );
+    let summary_len = help.len();
     loop {
         let entered = picker::card_input(
             ui,
@@ -1002,7 +1035,7 @@ fn name_combo(
             return Ok(None);
         };
         combo.name = entered;
-        help.truncate(seats.len());
+        help.truncate(summary_len);
         if let Err(error) = combo.check() {
             help.push(error.to_string());
         } else if files.find(&combo.name).is_some() {
@@ -1138,7 +1171,7 @@ async fn change_steps(agent: &mut Agent, ui: &Ui, value: &str) -> Result<()> {
     let mut current = chat(agent).ok_or_else(|| anyhow!("pick a combo first with /combo"))?;
     current.refresh(&files(agent));
     current.combo.steps = if value.is_empty() {
-        let Some(steps) = pick_steps(ui, &current.combo, &current.base_model)? else {
+        let Some(steps) = pick_steps(ui, Some(&current))? else {
             return Ok(());
         };
         steps
@@ -1409,6 +1442,32 @@ mod tests {
         let chat = ChatCombo::new(parse_inline("t", spec).unwrap(), "chat-model", false);
         save(agent, &chat).unwrap();
         chat
+    }
+
+    #[test]
+    fn only_new_combos_show_pending_step_models() {
+        let descriptions = |current| step_choices(current).map(|row| row.description);
+        assert_eq!(descriptions(None), ["TBD", "TBD", "TBD"]);
+        let combo = parse_inline("Team", "plan=planner,implement=coder").unwrap();
+        let chat = ChatCombo::new(combo, "chat-model", true);
+        assert_eq!(descriptions(Some(&chat)), ["planner", "coder", "coder"]);
+    }
+
+    #[test]
+    fn builder_only_previews_inherited_models_once_known() {
+        let mut combo = Combo::blank("");
+        let plan = inherited_choice(&combo, Stage::Plan, "chat-model");
+        assert_eq!(plan.label, "same as implement");
+        assert!(plan.description.contains("next"));
+        combo.steps = Steps::parse("plan").unwrap();
+        assert!(inherited_choice(&combo, Stage::Plan, "chat-model")
+            .label
+            .contains("chat-model"));
+        combo.steps = Steps::parse("implement+review").unwrap();
+        combo.set_model(Stage::Implement, Some("coder".into()));
+        assert!(inherited_choice(&combo, Stage::Review, "chat-model")
+            .label
+            .contains("coder"));
     }
 
     #[test]
