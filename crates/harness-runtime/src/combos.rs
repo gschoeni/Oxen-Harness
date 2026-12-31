@@ -241,6 +241,9 @@ pub struct Seat {
 }
 
 impl Combo {
+    /// Character limit shared by name suggestions and saved combos.
+    pub const MAX_NAME_CHARS: usize = 40;
+
     /// A combo with every built-in stage listed and nothing chosen yet, so
     /// each stage starts out on the chat's model.
     pub fn blank(name: impl Into<String>) -> Self {
@@ -379,8 +382,11 @@ impl Combo {
         let name = self.name.trim();
         if name.is_empty() {
             out.push("a combo needs a name".to_string());
-        } else if name.chars().count() > 40 {
-            out.push("a combo's name can be at most 40 characters".to_string());
+        } else if name.chars().count() > Self::MAX_NAME_CHARS {
+            out.push(format!(
+                "a combo's name can be at most {} characters",
+                Self::MAX_NAME_CHARS
+            ));
         } else if name.contains(['=', ',']) || name.chars().any(char::is_control) {
             out.push("a combo's name can't contain `=`, `,` or control characters".to_string());
         }

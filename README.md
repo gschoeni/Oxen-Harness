@@ -840,8 +840,12 @@ name to filter. Move with ↑/↓, Page Up/Page Down or
 the mouse wheel. Home and End jump to the first and last rows. Enter selects
 the highlighted row. Esc clears a filter, then closes the picker.
 
-Pick a saved combo here or in **`/combo`**. Select **+ New combo…** to build
-one. The live composer also filters as you type. An exact model ID wins in
+Pick a saved combo here or in **`/combo`**. Select **+ New combo…** or type
+`/combo new` to choose the steps and models first. Review the lineup, then
+press Enter to save the suggested name, edit it, or press Ctrl-U to replace
+it. Esc cancels without saving.
+
+The live composer also filters as you type. An exact model ID wins in
 `/model`. Use `/combo use NAME` to select a combo whose name is also a
 command, such as `off`. A saved choice carries over to new chats.
 

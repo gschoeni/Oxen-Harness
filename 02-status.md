@@ -5,6 +5,12 @@
 
 ---
 
+## Terminal combo naming — 2026-12-31
+
+The interactive combo builder suggests a name after the steps and models
+are chosen. The final card shows inherited models too. Users can edit the
+name before saving, and a duplicate name prompts them to try again.
+
 ## Terminal usage reports — 2026-12-31
 
 `/usage session` shows the current chat and its subagents by stage.

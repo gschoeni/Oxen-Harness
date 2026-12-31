@@ -189,7 +189,9 @@ fn render_card(ui: &Ui, spec: &CardInputSpec, value: &str, width: usize) -> Vec<
     let mut lines = vec![top, format!("  {bar}")];
     lines.push(format!("  {bar}  {}", ui.strong(spec.title)));
     for help in spec.help {
-        lines.push(format!("  {bar}  {}", ui.dim(help)));
+        for line in super::wrap(help, super::card::card_text_width(width)) {
+            lines.push(format!("  {bar}  {}", ui.dim(&line)));
+        }
     }
     lines.push(format!("  {bar}"));
     lines.push(format!("  {bar}  {} {shown}{caret}", ui.brown(spec.prompt)));
@@ -228,6 +230,20 @@ mod tests {
         assert!(joined.contains("••••••"));
         assert!(joined.contains("esc cancel"));
         assert!(!joined.contains("sk-"), "masked value must never echo");
+    }
+
+    #[test]
+    fn long_model_summaries_fit_the_name_card() {
+        let help = [format!("implement · {}", "x".repeat(90))];
+        let mut spec = spec(&help, false);
+        spec.title = "Name this combo";
+        let lines = render_card(&Ui::plain(), &spec, "Planner + Coder", 54);
+        assert!(
+            lines
+                .iter()
+                .all(|line| crate::width::display_width(line) < 54),
+            "{lines:?}"
+        );
     }
 
     #[test]

@@ -849,32 +849,77 @@ fn pick_steps(ui: &Ui, combo: &Combo, base: &str) -> Result<Option<Steps>> {
     Ok(pick.map(|rows| Steps::parse(&rows.join("+"))).transpose()?)
 }
 
-fn build_interactively(agent: &Agent, name: Option<&str>, ui: &Ui) -> Result<Option<Combo>> {
-    let name = match name {
-        Some(name) => name.to_string(),
-        None => {
-            let entered = picker::card_input(
-                ui,
-                &picker::CardInputSpec {
-                    header: "Model combo",
-                    title: "Name this combo",
-                    help: &["A short name you'll pick it by, like `frugal` or `careful`.".into()],
-                    prompt: "name ❯",
-                    initial: "",
-                    mask: false,
-                    collapse_label: "🐂 combo:",
-                },
-            )?
-            .entered();
-            match entered {
-                Some(name) => name,
-                None => return Ok(None),
+fn builder_models(combo: &Combo, base: &str) -> Vec<(Stage, String)> {
+    Stage::ALL
+        .into_iter()
+        .filter(|stage| combo.steps.includes(*stage))
+        .map(|stage| (stage, combo.seat(stage, base).model))
+        .collect()
+}
+
+fn suggested_name(
+    seats: &[(Stage, String)],
+    rows: &[crate::commands::model::ModelRow],
+    taken: &[String],
+) -> String {
+    let mut families: Vec<String> = Vec::new();
+    for (_, id) in seats {
+        let title = rows
+            .iter()
+            .find(|r| r.id == *id)
+            .map(|r| r.title.trim())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(id);
+        let word = title
+            .rsplit('/')
+            .next()
+            .unwrap_or(title)
+            .split(|c: char| !c.is_alphanumeric())
+            .find(|part| !part.is_empty())
+            .unwrap_or("Model");
+        if !families.iter().any(|f| f.eq_ignore_ascii_case(word)) {
+            let mut chars = word.chars();
+            if let Some(first) = chars.next() {
+                families.push(format!("{}{}", first.to_uppercase(), chars.as_str()));
             }
         }
-    };
-    let mut combo = Combo::blank(name);
-    combo.check()?;
-    let Some(steps) = pick_steps(ui, &combo, agent.model())? else {
+    }
+    if families.is_empty() {
+        families.push("Combo".into());
+    }
+    // Share the character budget so even a long custom ID leaves space for
+    // the other models and for a disambiguating number.
+    let mut suffix = String::new();
+    let mut number = 1;
+    loop {
+        let room = Combo::MAX_NAME_CHARS - suffix.len() - 3 * (families.len() - 1);
+        let part = room / families.len();
+        let stem = families
+            .iter()
+            .map(|f| f.chars().take(part).collect::<String>())
+            .collect::<Vec<_>>()
+            .join(" + ");
+        let name = format!("{stem}{suffix}");
+        if !taken
+            .iter()
+            .any(|other| other.trim().eq_ignore_ascii_case(&name))
+        {
+            return name;
+        }
+        number += 1;
+        suffix = format!(" {number}");
+    }
+}
+
+fn build_interactively(agent: &Agent, name: Option<&str>, ui: &Ui) -> Result<Option<Combo>> {
+    let mut combo = Combo::blank(name.unwrap_or_default());
+    if name.is_some() {
+        combo.check()?;
+    }
+    let base = chat(agent)
+        .map(|c| c.base_model)
+        .unwrap_or_else(|| agent.model().to_string());
+    let Some(steps) = pick_steps(ui, &combo, &base)? else {
         return Ok(None);
     };
     combo.steps = steps;
@@ -883,7 +928,7 @@ fn build_interactively(agent: &Agent, name: Option<&str>, ui: &Ui) -> Result<Opt
         if !combo.steps.includes(stage) {
             continue;
         }
-        let inherited = combo.seat(stage, agent.model()).model;
+        let inherited = combo.seat(stage, &base).model;
         let keep = match stage.inherits() {
             Some(parent) => format!("same as {} ({inherited})", parent.name()),
             None => format!("the chat's model ({inherited})"),
@@ -908,6 +953,43 @@ fn build_interactively(agent: &Agent, name: Option<&str>, ui: &Ui) -> Result<Opt
         };
         if !picked.trim().is_empty() && picked != keep {
             combo.set_model(stage, Some(picked));
+        }
+    }
+    if name.is_none() {
+        let seats = builder_models(&combo, &base);
+        let files = files(agent);
+        let taken: Vec<_> = files.list().into_iter().map(|e| e.combo.name).collect();
+        combo.name = suggested_name(&seats, &rows, &taken);
+        let mut help: Vec<_> = seats
+            .iter()
+            .map(|(stage, model)| format!("{} · {model}", stage.name()))
+            .collect();
+        loop {
+            let entered = picker::card_input(
+                ui,
+                &picker::CardInputSpec {
+                    header: "Model combo",
+                    title: "Name this combo",
+                    help: &help,
+                    prompt: "name ❯",
+                    initial: &combo.name,
+                    mask: false,
+                    collapse_label: "🐂 combo:",
+                },
+            )?
+            .entered();
+            let Some(entered) = entered else {
+                return Ok(None);
+            };
+            combo.name = entered;
+            help.truncate(seats.len());
+            if let Err(error) = combo.check() {
+                help.push(error.to_string());
+            } else if files.find(&combo.name).is_some() {
+                help.push("That name already exists. Choose a different name.".into());
+            } else {
+                break;
+            }
         }
     }
     Ok(Some(combo))
@@ -1309,6 +1391,49 @@ mod tests {
         let chat = ChatCombo::new(parse_inline("t", spec).unwrap(), "chat-model", false);
         save(agent, &chat).unwrap();
         chat
+    }
+
+    #[test]
+    fn name_uses_enabled_models_in_stage_order_and_collapses_inheritance() {
+        let mut combo = Combo::blank("");
+        combo.set_model(Stage::Plan, Some("gemini-4-neon".into()));
+        combo.set_model(Stage::Review, Some("ignored".into()));
+        let rows = [crate::commands::model::ModelRow {
+            id: "deepseek-v4".into(),
+            title: "DeepSeek V4".into(),
+            source: "cloud".into(),
+            local: false,
+        }];
+        let seats = builder_models(&combo, "deepseek-v4");
+        assert_eq!(suggested_name(&seats, &rows, &[]), "Gemini + DeepSeek");
+        combo.set_model(Stage::Plan, None);
+        combo.set_model(Stage::Implement, Some("deepseek-v4".into()));
+        combo.steps = Steps::parse("plan+implement+review").unwrap();
+        combo.set_model(Stage::Review, Some("org/claude-opus-5".into()));
+        let seats = builder_models(&combo, "chat");
+        assert_eq!(seats.len(), 5);
+        assert_eq!(seats[0].1, "deepseek-v4");
+        assert_eq!(suggested_name(&seats, &rows, &[]), "DeepSeek + Claude");
+    }
+
+    #[test]
+    fn a_suggested_name_is_valid_and_does_not_replace_a_saved_combo() {
+        let seats = [
+            (Stage::Plan, "planner".into()),
+            (Stage::Implement, "coder".into()),
+        ];
+        let taken = ["planner + coder".into(), "Planner + Coder 2".into()];
+        assert_eq!(suggested_name(&seats, &[], &taken), "Planner + Coder 3");
+        let long = [
+            (Stage::Plan, "界".repeat(60)),
+            (Stage::Implement, "org/coder,=v2".into()),
+        ];
+        let first = suggested_name(&long, &[], &[]);
+        let second = suggested_name(&long, &[], std::slice::from_ref(&first));
+        assert_ne!(first, second);
+        assert!(second.contains("Coder"));
+        Combo::blank(first).check().unwrap();
+        Combo::blank(second).check().unwrap();
     }
 
     #[test]
