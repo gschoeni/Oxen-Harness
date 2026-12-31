@@ -903,7 +903,7 @@ fn build_interactively(agent: &Agent, name: Option<&str>, ui: &Ui) -> Result<Opt
             Choice::new(r.id.clone(), format!("{}{price}", r.describe()))
         }));
         let question = format!("Which model {}?", stage.blurb());
-        let Some(picked) = picker::select_model(ui, stage.name(), &question, &options, 0)? else {
+        let Some(picked) = picker::select_model(ui, stage.name(), &question, &options)? else {
             return Ok(None);
         };
         if !picked.trim().is_empty() && picked != keep {
@@ -1154,6 +1154,10 @@ pub(crate) const NEW: &str = "+ New combo…";
 pub(crate) const OFF: &str = "Back to one model";
 const STEPS: &str = "Edit combo steps…";
 pub(crate) const PREFIX: &str = "Combo · ";
+
+pub(crate) fn is_menu_label(label: &str) -> bool {
+    label.starts_with(PREFIX) || matches!(label, NEW | STEPS | OFF)
+}
 
 pub(crate) fn menu(agent: &Agent, current: Option<&ChatCombo>) -> Vec<Choice> {
     let name = current.filter(|c| c.saved).map(|c| c.combo.name.as_str());

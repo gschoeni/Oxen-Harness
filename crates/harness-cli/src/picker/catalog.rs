@@ -14,12 +14,40 @@ use super::card::{card_rules, card_text_width, clear_block, draw_card, finish};
 use super::core::{Outcome, Question};
 use super::{centered_window, wrap_step, Choice, InputGuard};
 
+/// Headings take screen rows, never choice indices. Leave room for both
+/// even while scrolling through just one section so page jumps stay stable.
+pub(crate) fn section_rows(room: usize, first: &str, last: &str) -> usize {
+    if room >= 4 && crate::combo::is_menu_label(first) != crate::combo::is_menu_label(last) {
+        2
+    } else {
+        0
+    }
+}
+
+pub(crate) fn section_heading(
+    ui: &Ui,
+    label: &str,
+    previous: Option<&str>,
+    width: usize,
+) -> Option<String> {
+    let combo = crate::combo::is_menu_label(label);
+    if previous.is_some_and(|prev| crate::combo::is_menu_label(prev) == combo) {
+        return None;
+    }
+    let title = if combo { "Combos" } else { "Models" };
+    let rule = "─".repeat(width.saturating_sub(title.len() + 2));
+    Some(format!(
+        "{}  {}",
+        ui.strong(&ui.accent(title)),
+        ui.dim(&rule)
+    ))
+}
+
 pub(crate) fn select_model(
     ui: &Ui,
     header: &str,
     question: &str,
     options: &[Choice],
-    initial: usize,
 ) -> io::Result<Option<String>> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() || options.is_empty() {
         return Ok(None);
@@ -28,7 +56,7 @@ pub(crate) fn select_model(
     let mut out = io::stdout();
     crossterm::execute!(out, event::EnableMouseCapture)?;
     let _mouse = MouseCapture;
-    let mut list = Catalog::new(options, initial);
+    let mut list = Catalog::new(options);
     let mut prev = 0;
     loop {
         let (cols, rows) = crossterm::terminal::size().unwrap_or((80, 24));
@@ -78,7 +106,6 @@ struct View {
 
 struct Catalog<'a> {
     options: &'a [Choice],
-    initial: usize,
     query: String,
     matches: Vec<&'a Choice>,
     custom: bool,
@@ -86,15 +113,13 @@ struct Catalog<'a> {
 }
 
 impl<'a> Catalog<'a> {
-    fn new(options: &'a [Choice], initial: usize) -> Self {
-        let initial = initial.min(options.len().saturating_sub(1));
+    fn new(options: &'a [Choice]) -> Self {
         Self {
             options,
-            initial,
             query: String::new(),
             matches: options.iter().collect(),
             custom: false,
-            cursor: initial,
+            cursor: 0,
         }
     }
 
@@ -125,7 +150,13 @@ impl<'a> Catalog<'a> {
         };
         self.matches.sort_by_cached_key(rank);
         self.custom = !typed.is_empty() && self.matches.first().is_none_or(|row| rank(row) > 1);
-        self.cursor = if typed.is_empty() { self.initial } else { 0 };
+        // Keep the best match first without interleaving the two sections.
+        if let Some(best) = self.matches.first() {
+            let combos_first = crate::combo::is_menu_label(&best.label);
+            self.matches
+                .sort_by_key(|row| crate::combo::is_menu_label(&row.label) != combos_first);
+        }
+        self.cursor = 0;
     }
 
     fn len(&self) -> usize {
@@ -249,15 +280,18 @@ impl<'a> Catalog<'a> {
         if height >= 7 {
             foot.push(bottom);
         }
-        let page = height
+        let available = height
             .saturating_sub(lines.len() + foot.len() + details.len() + 1)
             .max(1);
+        let headings = match (self.matches.first(), self.matches.last()) {
+            (Some(first), Some(last)) => section_rows(available, &first.label, &last.label),
+            _ => 0,
+        };
+        let page = available - headings;
         let window = centered_window(self.cursor, self.len(), page);
         let from = lines.len();
-        let keep = Keep {
-            from,
-            focus: from + self.cursor - window.start,
-        };
+        let mut keep = Keep { from, focus: from };
+        let mut previous = None;
         for i in window {
             let selected = i == self.cursor;
             let pointer = if selected { "❯" } else { " " };
@@ -268,10 +302,26 @@ impl<'a> Catalog<'a> {
             };
             let prefix = format!("{pointer} {number}");
             let body = match self.matches.get(i) {
-                Some(row) if selected && !details.is_empty() => row.label.clone(),
-                Some(row) => format!("{}  — {}", row.label, row.description),
+                Some(row) => {
+                    let mut label = row.label.as_str();
+                    if headings > 0 {
+                        if let Some(title) = section_heading(ui, label, previous, room) {
+                            lines.push(format!("  {bar}  {title}"));
+                        }
+                        previous = Some(label);
+                        label = label.strip_prefix(crate::combo::PREFIX).unwrap_or(label);
+                    }
+                    if selected && !details.is_empty() {
+                        label.to_string()
+                    } else {
+                        format!("{label}  — {}", row.description)
+                    }
+                }
                 None => format!("Use ID  — {}", self.query.trim()),
             };
+            if selected {
+                keep.focus = lines.len();
+            }
             let row = fit(&format!("{prefix}{body}"), room);
             let styled = if selected {
                 if ui.colored() {
@@ -317,9 +367,42 @@ mod tests {
     }
 
     #[test]
+    fn model_sections_do_not_take_a_number_or_a_cursor_stop() {
+        let choices = [
+            Choice::new("Combo · Team", "plan → implement"),
+            Choice::new(crate::combo::NEW, "choose steps"),
+            Choice::new("fast", "cloud"),
+            Choice::new("large", "local ← current"),
+        ];
+        let mut list = Catalog::new(&choices);
+        let render = |list: &Catalog| list.render(&Ui::plain(), "Model or combo", "Choose", 80, 24);
+        let view = render(&list);
+        let shown = view.lines.join("\n");
+        let combos = shown.find("Combos").expect("combo heading");
+        let models = shown.find("Models").expect("model heading");
+        assert!(combos < shown.find("1. Team").unwrap());
+        assert!(shown.find("2. + New combo").unwrap() < models);
+        assert!(models < shown.find("3. fast").unwrap());
+        assert!(view.lines[view.keep.focus].contains("❯  1. Team"));
+        assert!(shown.contains("← current"));
+        press(&mut list, KeyCode::Down);
+        press(&mut list, KeyCode::Down);
+        assert!(render(&list).lines[render(&list).keep.focus].contains("❯  3. fast"));
+        assert!(matches!(press(&mut list, KeyCode::Enter), Outcome::Submit(v) if v == ["fast"]));
+        assert!(
+            matches!(press(&mut list, KeyCode::Char('1')), Outcome::Submit(v) if v == ["Combo · Team"])
+        );
+        list.handle(Event::Paste("large".into()), 6);
+        assert!(!render(&list).lines.join("\n").contains("Combos"));
+        press(&mut list, KeyCode::Esc);
+        assert_eq!(list.cursor, 0);
+    }
+
+    #[test]
     fn scrolling_always_keeps_the_selected_model_in_view() {
         let choices = options();
-        let mut list = Catalog::new(&choices, 19);
+        let mut list = Catalog::new(&choices);
+        list.cursor = 19;
         let ui = Ui::plain();
         for (code, expected) in [
             (KeyCode::Down, 20),
@@ -365,7 +448,8 @@ mod tests {
     #[test]
     fn filtering_narrows_by_title_and_preserves_custom_ids_and_shortcuts() {
         let choices = options();
-        let mut list = Catalog::new(&choices, 20);
+        let mut list = Catalog::new(&choices);
+        list.cursor = 20;
         for c in "friendly 3".chars() {
             assert!(matches!(
                 press(&mut list, KeyCode::Char(c)),
@@ -377,8 +461,7 @@ mod tests {
             matches!(press(&mut list, KeyCode::Enter), Outcome::Submit(v) if v == ["model-30"])
         );
         assert!(matches!(press(&mut list, KeyCode::Esc), Outcome::Continue));
-        assert_eq!(list.cursor, 20);
-        press(&mut list, KeyCode::Home);
+        assert_eq!(list.cursor, 0);
         assert!(
             matches!(press(&mut list, KeyCode::Char('2')), Outcome::Submit(v) if v == ["model-1"])
         );
@@ -393,7 +476,8 @@ mod tests {
     #[test]
     fn wheel_stops_at_the_edges_and_digits_never_choose_an_invisible_row() {
         let choices = options();
-        let mut list = Catalog::new(&choices, 43);
+        let mut list = Catalog::new(&choices);
+        list.cursor = 43;
         let wheel = |kind| {
             Event::Mouse(event::MouseEvent {
                 kind,
@@ -420,7 +504,7 @@ mod tests {
             "org/model-with-long-version-suffix",
             "Model Long Edition · oxen · $3/M in · $15/M out",
         )];
-        let list = Catalog::new(&choices, 0);
+        let list = Catalog::new(&choices);
         let view = list.render(&Ui::plain(), "Model", "Choose", 80, 24);
         assert!(view.lines[view.keep.focus + 1].contains("$15/M out"));
     }
@@ -431,7 +515,7 @@ mod tests {
             Choice::new("Combo · Team", "plan"),
             Choice::new("other", "cloud"),
         ];
-        let mut list = Catalog::new(&choices, 0);
+        let mut list = Catalog::new(&choices);
         list.handle(Event::Paste("team".into()), 6);
         assert_eq!(list.len(), 1);
         press(&mut list, KeyCode::Backspace);
@@ -446,9 +530,13 @@ mod tests {
             Choice::new("fast-plus", "cloud"),
             Choice::new("fast", "local"),
         ];
-        let mut list = Catalog::new(&choices, 0);
+        let mut list = Catalog::new(&choices);
         list.handle(Event::Paste("fast".into()), 6);
         assert!(matches!(press(&mut list, KeyCode::Enter), Outcome::Submit(v) if v == ["fast"]));
+        press(&mut list, KeyCode::Down);
+        assert!(
+            matches!(press(&mut list, KeyCode::Enter), Outcome::Submit(v) if v == ["fast-plus"])
+        );
         press(&mut list, KeyCode::Down);
         assert!(
             matches!(press(&mut list, KeyCode::Enter), Outcome::Submit(v) if v == ["Combo · fast"])

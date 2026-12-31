@@ -204,11 +204,6 @@ pub(crate) async fn handle_repl(rest: Option<String>, agent: &mut Agent, ui: &Ui
                 }
             };
             let mut options = crate::combo::menu(agent, current.as_ref());
-            let initial = if current.is_some() {
-                0
-            } else {
-                options.len() + rows.iter().position(|r| r.id == agent.model()).unwrap_or(0)
-            };
             options.extend(rows.iter().map(|r| {
                 let price = price_tag(r, pricing.as_ref())
                     .map(|p| format!(" · {p}"))
@@ -230,7 +225,7 @@ pub(crate) async fn handle_repl(rest: Option<String>, agent: &mut Agent, ui: &Ui
                     agent.model()
                 ),
             };
-            match picker::select_model(ui, "Model or combo", &question, &options, initial)? {
+            match picker::select_model(ui, "Model or combo", &question, &options)? {
                 Some(label) => {
                     if let Some(arg) = crate::combo::menu_argument(&label, &options) {
                         return crate::combo::handle_repl(Some(arg), agent, ui).await;

@@ -19,7 +19,8 @@ checklist to see its steps. The model still receives the full approved plan.
 
 ## Terminal model picker — 2026-12-31
 
-`/model` opens on the current model. Type or paste to filter, use arrows,
+`/` highlights the first command. `/model` opens on the first choice with
+separate sections for combos and models. Type or paste to filter, use arrows,
 page keys or the wheel to move, then Enter to select. The combo builder uses
 the same picker for stage models. Inline lists adapt to short terminals.
 

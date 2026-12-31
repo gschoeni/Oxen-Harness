@@ -1278,7 +1278,8 @@ mod tests {
         }
         let plan = l.pinned_plan();
         l.paint_screen(&plan, true);
-        let (row, column) = cell(&l, &format!("❯ Combo · team-{}", index + 6));
+        let (row, column) = cell(&l, &format!("❯ team-{}", index + 6));
+        assert!(cell(&l, "Combos").0 < row);
         use crossterm::event::{KeyModifiers, MouseEvent, MouseEventKind};
         let wheel = |row, kind| MouseEvent {
             row,

@@ -145,11 +145,18 @@ impl Live {
         !self.owns_screen() || list + under < self.rows as usize
     }
 
-    fn completion_room(&self) -> usize {
+    fn completion_room(&self) -> (usize, usize) {
         // Keep a row for the conversation, the heading and both overflow
         // markers, so moving into the middle never makes the list disappear.
         let under = self.draft_rows().rows.len() + usize::from(self.notice.is_some());
-        (self.rows as usize).saturating_sub(under + 4).max(1)
+        let room = (self.rows as usize).saturating_sub(under + 4).max(1);
+        let headings = match self.completion.as_ref().map(|st| st.items.as_slice()) {
+            Some([first, .., last]) if self.was_picking_models => {
+                crate::picker::section_rows(room, &first.label, &last.label)
+            }
+            _ => 0,
+        };
+        (room - headings, headings)
     }
 
     /// Page keys normally scroll the conversation. Only a visible argument
@@ -163,7 +170,7 @@ impl Live {
         {
             return false;
         }
-        let room = self.completion_room();
+        let (room, _) = self.completion_room();
         let Some(st) = self.completion.as_mut().filter(|st| st.picker) else {
             return false;
         };
@@ -200,11 +207,17 @@ impl Live {
         let Some(st) = self.completion.as_ref() else {
             return Vec::new();
         };
-        let visible = st.window(self.completion_room());
+        let (room, headings) = self.completion_room();
+        let visible = st.window(room);
         let total = st.items.len();
         let current = st.highlight();
         let mut lines = Vec::new();
-        let (title, hint) = if st.picker {
+        let (title, hint) = if self.composer.text() == "/" {
+            (
+                format!("commands {}/{}", current + 1, total),
+                "tab/↑↓ choose · enter run",
+            )
+        } else if st.picker {
             let text = self.composer.text();
             let cmd = text
                 .split_whitespace()
@@ -242,19 +255,33 @@ impl Live {
                 self.ui.dim(&format!("… {} more above", visible.start))
             ));
         }
+        let mut previous = None;
         for i in visible.start..visible.end {
             let item = &st.items[i];
+            let mut name = item.label.as_str();
+            if headings > 0 {
+                if let Some(title) = crate::picker::section_heading(
+                    &self.ui,
+                    name,
+                    previous,
+                    box_w.saturating_sub(2),
+                ) {
+                    lines.push(format!("  {title}"));
+                }
+                previous = Some(name);
+                name = name.strip_prefix(crate::combo::PREFIX).unwrap_or(name);
+            }
             let selected = i == current;
             let pointer = if selected {
                 self.ui.accent("❯")
             } else {
                 " ".into()
             };
-            let label = fit_text(&item.label, box_w / 2).max_width(8);
+            let label = fit_text(name, box_w / 2).max_width(8);
             let detail_budget = box_w.saturating_sub(label.width + 8).max(8);
             let detail = fit_text(&item.detail, detail_budget);
             if selected {
-                let plain = format!("❯ {} — {}", item.label, item.detail);
+                let plain = format!("❯ {name} — {}", item.detail);
                 let fitted = fit_text(&plain, box_w.saturating_sub(2));
                 // Pad by cells, not chars, so the reverse-video band spans the
                 // same columns whatever glyphs the model name carries.
@@ -351,7 +378,7 @@ impl Live {
                             }),
                     )
                     .collect(),
-                false,
+                cmd == "/",
             ),
             // `/model <partial>` — complete model names (cloud + local). Match on
             // both the API id and the friendly display name so typing "sonnet" or
@@ -415,8 +442,8 @@ impl Live {
                         "type an id — it's switched to and saved to the catalog",
                     ));
                 }
-                items.splice(..0, combos);
                 if typed.is_empty() {
+                    items.splice(..0, combos);
                     return (items, true);
                 }
                 if let Some(exact) = items.iter().position(|m| m.label == typed) {
@@ -425,7 +452,9 @@ impl Live {
                     // substring of.
                     let row = items.remove(exact);
                     items.insert(0, row);
+                    items.extend(combos);
                 } else {
+                    items.splice(..0, combos);
                     // The typed id itself is always runnable — the endpoint may
                     // serve models we don't know about. An explicit row keeps it
                     // reachable (↑ once) even when fuzzy matches exist; picking
@@ -550,7 +579,7 @@ impl Live {
     /// On Enter, fold the **visible** completion into the submission so Enter
     /// both completes and runs in one stroke:
     ///
-    /// - a row the user navigated to (↑/↓/Tab) always runs;
+    /// - a bare slash or a row the user navigated to (↑/↓/Tab) runs the highlight;
     /// - an argument picker's auto-highlighted top row runs when an argument
     ///   was typed (`/model sonnet` ↵ runs the highlighted match — an exact id
     ///   is hoisted to that row first, so it can't lose to a longer match);
@@ -572,7 +601,7 @@ impl Live {
         let Some(st) = self.completion.as_ref() else {
             return;
         };
-        let replacement = if st.navigated || (st.picker && has_arg) {
+        let replacement = if st.navigated || (st.picker && (has_arg || text == "/")) {
             st.index.and_then(|i| st.items.get(i))
         } else if !st.picker
             && st.items.len() == 1
@@ -929,6 +958,31 @@ mod tests {
         ]);
         l.model_items = Some(vec![CompletionItem::new("Team", "Team", "cloud")]);
         l
+    }
+
+    #[test]
+    fn bare_slash_selects_the_first_command_and_arrows_can_change_it() {
+        let mut l = live(80, 24);
+        type_line(&mut l, "/");
+        assert_eq!(l.comp_index(), Some(0));
+        assert_eq!(submit(&mut l), "/model");
+        type_line(&mut l, "/");
+        l.handle_key(key(KeyCode::Down), 0);
+        assert_eq!(submit(&mut l), "/theme");
+    }
+
+    #[test]
+    fn inline_model_sections_are_labels_only() {
+        let mut l = with_combos();
+        type_line(&mut l, "/model ");
+        let rows = l.completion_hint(78).join("\n");
+        assert!(rows.find("Combos").unwrap() < rows.find("Team Plus").unwrap());
+        assert!(rows.find("+ New combo").unwrap() < rows.find("Models").unwrap());
+        assert!(rows.find("Models").unwrap() < rows.find("cloud").unwrap());
+        for _ in 0..4 {
+            l.handle_key(key(KeyCode::Down), 0);
+        }
+        assert_eq!(submit(&mut l), "/model Team");
     }
 
     #[test]
