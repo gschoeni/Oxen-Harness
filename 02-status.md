@@ -5,6 +5,12 @@
 
 ---
 
+## Terminal plan display — 2026-12-31
+
+The TUI keeps plan mode instructions out of the conversation and shows the
+plan filename on approval. Use `/plan show` to read the file or open a folded
+checklist to see its steps. The model still receives the full approved plan.
+
 ## Terminal model picker — 2026-12-31
 
 `/model` opens on the current model. Type or paste to filter, use arrows,

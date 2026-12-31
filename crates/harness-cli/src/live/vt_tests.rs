@@ -77,6 +77,35 @@ fn a_tool_call_shows_while_the_model_writes_it() {
     assert_eq!(text(&handle).matches("writing a").count(), 1);
 }
 
+#[test]
+fn plan_text_stays_out_of_the_streaming_preview() {
+    let (mut live, handle) = capture_live(60, 24);
+    let paused = Arc::new(AtomicBool::new(false));
+    live.plan_mode = true;
+    live.begin_turn(&[]);
+    for name in ["write_file", "edit_file", harness_tools::PLAN_TOOL] {
+        live.on_event(
+            &AgentEvent::ToolPending {
+                index: 0,
+                name: name.into(),
+            },
+            &paused,
+        );
+        live.on_event(
+            &AgentEvent::ToolDelta {
+                index: 0,
+                name: name.into(),
+                delta: r#"{"content":"Use a cache"#.into(),
+            },
+            &paused,
+        );
+        live.flush_paint();
+        let text = rows_text(&screen(&handle, 60, 24, "")).join("\n");
+        assert!(text.contains(name), "{text}");
+        assert!(!text.contains("Use a cache"), "{text}");
+    }
+}
+
 /// Parallel calls to one tool can arrive a fragment at a time from each.
 #[test]
 fn interleaved_calls_keep_their_text_apart() {

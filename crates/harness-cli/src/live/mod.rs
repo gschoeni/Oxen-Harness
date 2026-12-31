@@ -298,6 +298,8 @@ struct Live {
     /// The calls the model is writing, the one it wrote to last at the end,
     /// which is the one on screen.
     writing: Vec<card::WritingCall>,
+    /// Plan contents can arrive before the filename in a streamed write.
+    plan_mode: bool,
     /// What the region's last write was, so the renderer can keep exactly one
     /// blank row between a run of streamed text and the tool/notice lines
     /// around it (see [`events::LastWrite`]).
@@ -393,6 +395,7 @@ impl Live {
             title: None,
             tool_card: None,
             writing: Vec::new(),
+            plan_mode: false,
             last_write: events::LastWrite::Blank,
             notice: None,
             screen: None,

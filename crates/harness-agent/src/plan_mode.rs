@@ -17,6 +17,15 @@ use harness_tools::fs::{EDIT_FILE_TOOL, WRITE_FILE_TOOL};
 
 use crate::{plan_approved_prompt, Agent, AgentError, PLAN_MODE_ENTER, PLAN_MODE_EXIT};
 
+/// Paired with [`PLAN_MODE_ENTER`] in the stored conversation.
+pub const PLAN_MODE_ENTER_ACK: &str =
+    "Understood — plan mode is on. I'll explore read-only and write the plan to \
+    `.oxen-harness/plans/` before touching anything.";
+
+/// Paired with [`PLAN_MODE_EXIT`] in the stored conversation.
+pub const PLAN_MODE_EXIT_ACK: &str =
+    "Understood — plan mode is off. I won't start any work until you ask.";
+
 /// Plan mode's one writable directory, relative to the workspace root. Must
 /// match the gate's own allowance in `harness-permissions`.
 pub const PLANS_DIR: &str = ".oxen-harness/plans";
@@ -72,11 +81,7 @@ impl Agent {
             return Ok(());
         }
         gate.set_plan_mode(true);
-        self.inject_exchange(
-            PLAN_MODE_ENTER,
-            "Understood — plan mode is on. I'll explore read-only and write the plan to \
-             `.oxen-harness/plans/` before touching anything.",
-        )?;
+        self.inject_exchange(PLAN_MODE_ENTER, PLAN_MODE_ENTER_ACK)?;
         Ok(())
     }
 
@@ -91,10 +96,7 @@ impl Agent {
             return Ok(());
         }
         gate.set_plan_mode(false);
-        self.inject_exchange(
-            PLAN_MODE_EXIT,
-            "Understood — plan mode is off. I won't start any work until you ask.",
-        )?;
+        self.inject_exchange(PLAN_MODE_EXIT, PLAN_MODE_EXIT_ACK)?;
         Ok(())
     }
 

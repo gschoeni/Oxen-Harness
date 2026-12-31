@@ -354,7 +354,7 @@ fn tool_start_cue(ui: &Ui, name: &str, arguments: &str) -> Cue {
     }
     // File writes/edits show a colored diff instead of the generic one-line
     // tool preview.
-    let lines = match crate::diff::render_file_change(ui, name, arguments) {
+    let lines = match crate::diff::render_file_preview(ui, name, arguments) {
         Some(block) => block,
         None => {
             let verbs = ui.tool_verbs(name);
@@ -458,6 +458,16 @@ mod tests {
             NextSpinner::Working { ref tool, ref target }
                 if tool == "shell" && target.as_deref() == Some("ls -la")
         ));
+    }
+
+    #[test]
+    fn plan_file_previews_show_only_the_path() {
+        let args = r#"{"path":"./.oxen-harness/plans/cache.md","contents":"Use a cache"}"#;
+        let Cue::Block { lines, .. } = tool_start_cue(&ui(), "write_file", args) else {
+            panic!("missing plan file preview")
+        };
+        assert!(lines[0].contains("cache.md"));
+        assert!(!lines.join("\n").contains("Use a cache"));
     }
 
     #[test]

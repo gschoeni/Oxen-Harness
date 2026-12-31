@@ -81,6 +81,63 @@ fn long_conversation(turns: i64) -> Vec<StoredMessage> {
 }
 
 #[test]
+fn plan_mode_instructions_are_not_questions_or_answers() {
+    let mut doc = doc(Detail::Steps, 120);
+    let turn = doc.turn;
+    for (seq, role, content) in [
+        (7, "user", harness_agent::PLAN_MODE_ENTER),
+        (8, "assistant", "Understood — plan mode is on. I'll explore read-only and write the plan to `.oxen-harness/plans/` before touching anything."),
+        (9, "user", harness_agent::PLAN_MODE_EXIT),
+        (10, "assistant", "Understood — plan mode is off. I won't start any work until you ask."),
+    ] {
+        doc.append(stored(seq, json!({"role": role, "content": content})));
+    }
+    assert_eq!(doc.turn, turn);
+    assert_eq!(doc.last_seq, 10);
+    assert!(!has(&mut doc, "<plan-mode>"));
+    assert!(!has(&mut doc, "Understood"));
+    doc.set_detail(Detail::Talk);
+    assert!(has(&mut doc, "Any time."));
+    doc.append(stored(
+        11,
+        json!({"role":"user","content":"<plan-mode>my example</plan-mode>"}),
+    ));
+    assert!(has(&mut doc, "my example"));
+}
+
+#[test]
+fn plan_approval_shows_the_path_until_explicitly_opened() {
+    let mut doc = doc(Detail::Steps, 80);
+    let path = ".oxen-harness/plans/cache.md";
+    let prompt = harness_agent::plan_approved_prompt(path, "Use a cache");
+    let pending = doc.unsaved_prompt(&prompt).join("\n");
+    assert!(pending.contains(path));
+    assert!(!pending.contains("Use a cache"));
+    doc.append(stored(7, json!({"role":"user","content":prompt})));
+    assert!(has(&mut doc, path));
+    assert!(!has(&mut doc, "<approved-plan"));
+    assert!(!has(&mut doc, "Use a cache"));
+    doc.step_to_edge(true);
+    doc.toggle_raw();
+    assert!(has(&mut doc, "Use a cache"));
+}
+
+#[test]
+fn plan_steps_open_on_request() {
+    let mut doc = doc(Detail::Steps, 80);
+    let args = json!({"plan":[{"content":"Use a cache","status":"pending"}]});
+    doc.append(stored(
+        7,
+        json!({"role":"assistant","tool_calls":[call("b", harness_tools::PLAN_TOOL, args)]}),
+    ));
+    assert!(has(&mut doc, "0/1"));
+    assert!(!has(&mut doc, "Use a cache"));
+    doc.step_to_edge(true);
+    doc.toggle();
+    assert!(has(&mut doc, "Use a cache"));
+}
+
+#[test]
 fn the_conversation_level_is_only_what_was_said() {
     let mut doc = doc(Detail::Talk, 40);
     assert_eq!(

@@ -7,6 +7,19 @@
 
 use crate::theme::Ui;
 
+pub(crate) fn progress(arguments: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(arguments).ok()?;
+    Some(tally(v.get("plan")?.as_array()?))
+}
+
+fn tally(items: &[serde_json::Value]) -> String {
+    let done = items
+        .iter()
+        .filter(|it| it.get("status").and_then(|s| s.as_str()) == Some("completed"))
+        .count();
+    format!("{done}/{}", items.len())
+}
+
 /// Render a checklist block from an `update_plan` call's raw JSON arguments, or
 /// `None` if the arguments don't parse into a non-empty plan.
 pub fn render_plan_block(ui: &Ui, arguments: &str) -> Option<Vec<String>> {
@@ -16,17 +29,11 @@ pub fn render_plan_block(ui: &Ui, arguments: &str) -> Option<Vec<String>> {
         return None;
     }
 
-    let total = items.len();
-    let done = items
-        .iter()
-        .filter(|it| it.get("status").and_then(|s| s.as_str()) == Some("completed"))
-        .count();
-
     let mut out = vec![format!(
         "  {} {}  {}",
         ui.green("◆"),
         ui.accent("Plan"),
-        ui.dim(&format!("· {done}/{total}")),
+        ui.dim(&format!("· {}", tally(items))),
     )];
 
     for it in items {

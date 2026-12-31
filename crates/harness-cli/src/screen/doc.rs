@@ -11,6 +11,8 @@ use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
 
+use harness_agent::plan_mode::{PLAN_MODE_ENTER_ACK, PLAN_MODE_EXIT_ACK};
+use harness_agent::{PLAN_MODE_ENTER, PLAN_MODE_EXIT};
 use harness_store::StoredMessage;
 use serde_json::Value;
 
@@ -384,12 +386,17 @@ impl Doc {
             part += PART_STEP;
         };
         match message.get("role").and_then(Value::as_str) {
+            // The command or combo already reports the mode change. Its
+            // injected exchange must not displace a real question or answer.
+            Some("user") if matches!(text.as_str(), PLAN_MODE_ENTER | PLAN_MODE_EXIT) => {}
+            Some("assistant")
+                if matches!(text.as_str(), PLAN_MODE_ENTER_ACK | PLAN_MODE_EXIT_ACK) => {}
             Some("system") => add(self, Body::System(text)),
             Some("user") => {
                 let yours = !stored.synthetic;
                 if yours {
                     self.turn += 1;
-                    add(self, Body::User(text));
+                    add(self, user_prompt(text));
                 } else {
                     add(self, Body::Told(text));
                 }
@@ -603,7 +610,7 @@ impl Doc {
         let item = Item {
             id,
             turn: 0,
-            body: Body::User(text.to_string()),
+            body: user_prompt(text.to_string()),
             answer: false,
         };
         self.draw(&item, Fold::Open, false)
@@ -839,6 +846,10 @@ impl Doc {
     ) -> Vec<String> {
         let ui = &self.ui;
         if name == harness_tools::PLAN_TOOL {
+            if !open {
+                let progress = crate::plan::progress(args).unwrap_or_default();
+                return vec![self.header("▸", "Plan", &progress, "", width)];
+            }
             if let Some(plan) = call_picture(ui, name, args) {
                 return plan.iter().flat_map(|l| wrap_drawn(l, width)).collect();
             }
@@ -1417,6 +1428,13 @@ fn rows_in(blocks: Vec<Block>) -> Vec<String> {
         out.extend(block.rows.iter().cloned());
     }
     out
+}
+
+fn user_prompt(text: String) -> Body {
+    match harness_agent::approved_plan_path(&text) {
+        Some(path) => Body::User(format!("Plan approved · {path} · /plan show")),
+        None => Body::User(text),
+    }
 }
 
 fn is_system(item: &Item) -> bool {

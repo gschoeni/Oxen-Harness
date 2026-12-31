@@ -633,6 +633,7 @@ async fn run_one_turn(
 
     {
         let mut s = state.borrow_mut();
+        s.plan_mode = agent.plan_mode();
         s.show_asked(&text);
         s.begin_turn(queue.items());
         // Start the meter line's elapsed clock and flip the title to working.

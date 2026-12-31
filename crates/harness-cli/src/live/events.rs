@@ -273,7 +273,14 @@ impl Live {
                     Some(at) => self.writing.remove(at),
                     None => super::card::WritingCall::new(*index, name),
                 };
-                writing.push(delta, self.cols as usize);
+                let plan_write = self.plan_mode
+                    && matches!(
+                        name.as_str(),
+                        harness_tools::WRITE_FILE_TOOL | harness_tools::EDIT_FILE_TOOL
+                    );
+                if !plan_write && name != harness_tools::PLAN_TOOL {
+                    writing.push(delta, self.cols as usize);
+                }
                 self.writing.push(writing);
             }
             // The next attempt writes the call again from the start, which ends

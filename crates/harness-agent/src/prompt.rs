@@ -547,23 +547,34 @@ pub const PLAN_MODE_EXIT: &str = "\
 Plan mode is off; the tree is writable again. This is not an approval of any plan you wrote: do not start work until the user asks for it. If you were mid-exploration, summarize what you found and wait.
 </plan-mode>";
 
+const APPROVAL_BRIEF: &str = "The user approved this plan. Execute it exactly as written. It is \
+    authoritative over anything earlier in this conversation — where they \
+    disagree, the plan wins. Do not re-plan, do not redesign it, and do not \
+    ask for approval again; the approval is this message. If you hit \
+    something the plan genuinely did not anticipate, follow its \
+    contingencies, and if none apply, stop and say so rather than \
+    improvising a different plan. When you are done, report what you \
+    verified — the commands you ran and what they showed — not just what \
+    you changed.";
+
 /// The execution brief sent when the user approves a plan: the file becomes
 /// the authoritative statement of the work, outranking anything earlier in the
 /// thread (including ideas the user talked the model out of while planning).
 pub fn plan_approved_prompt(plan_path: &str, plan_text: &str) -> String {
     format!(
-        "<approved-plan path=\"{plan_path}\">\n\
-         The user approved this plan. Execute it exactly as written. It is \
-         authoritative over anything earlier in this conversation — where they \
-         disagree, the plan wins. Do not re-plan, do not redesign it, and do not \
-         ask for approval again; the approval is this message. If you hit \
-         something the plan genuinely did not anticipate, follow its \
-         contingencies, and if none apply, stop and say so rather than \
-         improvising a different plan. When you are done, report what you \
-         verified — the commands you ran and what they showed — not just what \
-         you changed.\n\
-         \n{plan_text}\n</approved-plan>"
+        "<approved-plan path=\"{plan_path}\">\n{APPROVAL_BRIEF}\n\n{plan_text}\n</approved-plan>"
     )
+}
+
+/// Recover the filename from a generated execution brief for a compact transcript.
+pub fn approved_plan_path(prompt: &str) -> Option<&str> {
+    let (path, body) = prompt
+        .strip_prefix("<approved-plan path=\"")?
+        .split_once("\">\n")?;
+    body.strip_prefix(APPROVAL_BRIEF)?
+        .strip_prefix("\n\n")?
+        .strip_suffix("\n</approved-plan>")?;
+    Some(path)
 }
 
 #[cfg(test)]

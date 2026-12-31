@@ -79,8 +79,8 @@ pub use lane_tools::{ReadAgentTool, SendToAgentTool, READ_AGENT_TOOL, SEND_TO_AG
 pub use map_tool::{MapAgentsTool, MAP_AGENTS_TOOL};
 pub use prompt::subagent_appendix;
 pub use prompt::{
-    default_system_prompt, environment_section, plan_approved_prompt, system_prompt_with,
-    system_prompt_with_env, OptionalTools, PLAN_MODE_ENTER, PLAN_MODE_EXIT,
+    approved_plan_path, default_system_prompt, environment_section, plan_approved_prompt,
+    system_prompt_with, system_prompt_with_env, OptionalTools, PLAN_MODE_ENTER, PLAN_MODE_EXIT,
 };
 pub use throughput::Throughput;
 pub use tree::{TreeBudget, TreeLimits, TreeUsage};

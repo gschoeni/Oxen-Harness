@@ -17,15 +17,40 @@ const MAX_COLS: usize = 120;
 /// If `name`/`args` is a `write_file` or `edit_file` call, render its diff block;
 /// otherwise `None` (the caller falls back to the generic tool line).
 pub fn render_file_change(ui: &Ui, name: &str, args: &str) -> Option<Vec<String>> {
+    file_change(ui, name, args, false)
+}
+
+/// Automatic output keeps plan files closed. Opening the call still shows the diff.
+pub fn render_file_preview(ui: &Ui, name: &str, args: &str) -> Option<Vec<String>> {
+    file_change(ui, name, args, true)
+}
+
+fn file_change(ui: &Ui, name: &str, args: &str, preview: bool) -> Option<Vec<String>> {
+    if !matches!(
+        name,
+        harness_tools::WRITE_FILE_TOOL | harness_tools::EDIT_FILE_TOOL
+    ) {
+        return None;
+    }
     let v: serde_json::Value = serde_json::from_str(args).ok()?;
+    let path = v.get("path")?.as_str()?;
+    if preview
+        && std::path::Path::new(path)
+            .ancestors()
+            .any(|p| p.ends_with(harness_agent::plan_mode::PLANS_DIR))
+    {
+        return Some(vec![header(ui, "Plan", path, "/plan show")]);
+    }
     let get = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("");
     match name {
-        harness_tools::WRITE_FILE_TOOL => {
-            let path = v.get("path")?.as_str()?;
-            Some(render_write(ui, path, get("contents")))
-        }
+        harness_tools::WRITE_FILE_TOOL => Some(render_write(
+            ui,
+            path,
+            v.get("contents")
+                .and_then(|s| s.as_str())
+                .unwrap_or_else(|| get("content")),
+        )),
         harness_tools::EDIT_FILE_TOOL => {
-            let path = v.get("path")?.as_str()?;
             Some(render_edit(ui, path, get("old_string"), get("new_string")))
         }
         _ => None,
