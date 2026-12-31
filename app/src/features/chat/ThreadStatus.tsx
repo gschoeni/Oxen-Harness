@@ -34,7 +34,7 @@ export function ThreadStatus() {
     if (!sessionId || !running) return null;
     return (
       <div className="chat-status" aria-label="This chat's standing">
-        <SessionIdChip id={sessionId} />
+        <SessionIdChip key={sessionId} id={sessionId} />
         <span className="chat-status-text">{waiting ? "waiting on your approval" : "running"}</span>
       </div>
     );
@@ -42,7 +42,7 @@ export function ThreadStatus() {
 
   return (
     <div className="chat-status" aria-label="This chat's standing">
-      <SessionIdChip id={thread.entry.id} />
+      <SessionIdChip key={thread.entry.id} id={thread.entry.id} />
       <span className="chat-status-text">{statusLine(thread)}</span>
       {thread.state === "finished" ? (
         <Button size="sm" variant="ghost" onClick={() => void reopenThread(thread.entry.id)}>
@@ -76,24 +76,48 @@ export function statusLine(thread: Thread): string {
 
 /** The session id, tail-clipped, copied to the clipboard on click. */
 export function SessionIdChip({ id }: { id: string }) {
-  const [copied, setCopied] = useState(false);
+  const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
   const short = id.length > 12 ? `…${id.slice(-8)}` : id;
+  const copied = copyState === "copied";
+  const failed = copyState === "failed";
+  const label = failed
+    ? `Could not copy session id ${id}. Click to retry`
+    : copied
+      ? "Session id copied"
+      : `Copy session id ${id}`;
+
+  useEffect(() => {
+    if (!copied) return;
+    const timer = window.setTimeout(() => setCopyState("idle"), 1200);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
+
+  async function copy() {
+    try {
+      const clipboard = navigator.clipboard;
+      if (!clipboard || typeof clipboard.writeText !== "function") {
+        throw new Error("clipboard unavailable");
+      }
+      await clipboard.writeText(id);
+      setCopyState("copied");
+    } catch {
+      setCopyState("failed");
+    }
+  }
+
   return (
     <button
       type="button"
       className={`chat-session-id ${copied ? "copied" : ""}`}
-      title={copied ? "Copied" : `Copy session id ${id}`}
-      aria-label={copied ? "Session id copied" : `Copy session id ${id}`}
+      title={failed ? label : copied ? "Copied" : label}
+      aria-label={label}
       onClick={(e) => {
         e.stopPropagation();
-        void navigator.clipboard?.writeText(id).then(() => {
-          setCopied(true);
-          window.setTimeout(() => setCopied(false), 1200);
-        });
+        void copy();
       }}
     >
       {copied ? <Check size={11} /> : <Copy size={11} />}
-      <span>{copied ? "copied" : short}</span>
+      <span>{copied ? "copied" : failed ? "Copy failed" : short}</span>
     </button>
   );
 }

@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 vi.mock("../../lib/ipc", () => import("../../test/ipcMock"));
@@ -48,8 +48,27 @@ function seedChat(e: ThreadEntry, running: string[] = []) {
   vi.mocked(ipc.threadsSnapshot).mockResolvedValue(snapshot);
 }
 
+let clipboardDescriptor: PropertyDescriptor | undefined;
+
+function setClipboard(value: unknown) {
+  Object.defineProperty(navigator, "clipboard", { value, configurable: true });
+}
+
+function setSessionId(sessionId: string) {
+  const session = useStore.getState().session;
+  if (!session) throw new Error("seedChat must set a session");
+  useStore.setState({ session: { ...session, session_id: sessionId } });
+}
+
 beforeEach(() => {
   resetAll();
+  clipboardDescriptor = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+});
+
+afterEach(() => {
+  if (clipboardDescriptor) Object.defineProperty(navigator, "clipboard", clipboardDescriptor);
+  else Reflect.deleteProperty(navigator, "clipboard");
+  vi.useRealTimers();
 });
 
 describe("the chat's status strip", () => {
@@ -94,6 +113,98 @@ describe("the chat's status strip", () => {
     await waitFor(() => expect(writeText).toHaveBeenCalledWith("sess-0123456789abcdef"));
     expect(await screen.findByText("copied")).toBeTruthy();
     expect(ipc.sessionFinish).not.toHaveBeenCalled();
+  });
+
+  it("reports a denied clipboard write and lets the user retry", async () => {
+    seedChat(entry({ id: "sess-0123456789abcdef" }));
+    const writeText = vi.fn().mockRejectedValueOnce(new Error("denied")).mockResolvedValueOnce(undefined);
+    setClipboard({ writeText });
+    render(<ThreadStatus />);
+    fireEvent.click(screen.getByRole("button", { name: /copy session id sess-0123456789abcdef/i }));
+    expect(await screen.findByText("Copy failed")).toBeTruthy();
+    const retry = screen.getByRole("button", {
+      name: "Could not copy session id sess-0123456789abcdef. Click to retry",
+    });
+    expect(retry.getAttribute("title")).toBe("Could not copy session id sess-0123456789abcdef. Click to retry");
+    expect(writeText).toHaveBeenCalledWith("sess-0123456789abcdef");
+    fireEvent.click(retry);
+    expect(await screen.findByText("copied")).toBeTruthy();
+    expect(writeText).toHaveBeenCalledTimes(2);
+  });
+
+  it("reports failure when the clipboard is unavailable", async () => {
+    seedChat(entry({ id: "sess-0123456789abcdef" }));
+    setClipboard(undefined);
+    render(<ThreadStatus />);
+    fireEvent.click(screen.getByRole("button", { name: /copy session id sess-0123456789abcdef/i }));
+    expect(await screen.findByText("Copy failed")).toBeTruthy();
+    expect(
+      screen.getByRole("button", {
+        name: "Could not copy session id sess-0123456789abcdef. Click to retry",
+      }),
+    ).toBeTruthy();
+  });
+
+  it("treats a synchronous clipboard error as failure", async () => {
+    seedChat(entry({ id: "sess-0123456789abcdef" }));
+    setClipboard({
+      writeText: () => {
+        throw new Error("denied");
+      },
+    });
+    render(<ThreadStatus />);
+    fireEvent.click(screen.getByRole("button", { name: /copy session id sess-0123456789abcdef/i }));
+    expect(await screen.findByText("Copy failed")).toBeTruthy();
+  });
+
+  it("clears copy feedback when the chat changes", async () => {
+    seedChat(entry({ id: "sess-first" }));
+    setClipboard({ writeText: vi.fn().mockRejectedValue(new Error("denied")) });
+    const { rerender } = render(<ThreadStatus />);
+    fireEvent.click(screen.getByRole("button", { name: /copy session id sess-first/i }));
+    expect(await screen.findByText("Copy failed")).toBeTruthy();
+
+    const second = entry({ id: "sess-second" });
+    const secondSnapshot = { entries: [second], running: [] };
+    await act(async () => {
+      useStore.setState({ threadsSnapshot: secondSnapshot });
+      setSessionId("sess-second");
+      vi.mocked(ipc.threadsSnapshot).mockResolvedValue(secondSnapshot);
+      rerender(<ThreadStatus />);
+      await Promise.resolve();
+    });
+    expect(screen.getByRole("button", { name: /copy session id sess-second/i })).toBeTruthy();
+    expect(screen.queryByText("Copy failed")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: /copy session id sess-second/i }));
+    expect(await screen.findByText("Copy failed")).toBeTruthy();
+    const thirdSnapshot = { entries: [], running: ["sess-third"] };
+    await act(async () => {
+      useStore.setState({ threadsSnapshot: thirdSnapshot, runStatus: { "sess-third": "running" } });
+      setSessionId("sess-third");
+      vi.mocked(ipc.threadsSnapshot).mockResolvedValue(thirdSnapshot);
+      rerender(<ThreadStatus />);
+      await Promise.resolve();
+    });
+    expect(screen.getByRole("button", { name: /copy session id sess-third/i })).toBeTruthy();
+    expect(screen.queryByText("Copy failed")).toBeNull();
+  });
+
+  it("resets copied feedback after 1.2 seconds", async () => {
+    vi.useFakeTimers();
+    seedChat(entry({ id: "sess-0123456789abcdef" }));
+    setClipboard({ writeText: vi.fn().mockResolvedValue(undefined) });
+    render(<ThreadStatus />);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /copy session id sess-0123456789abcdef/i }));
+      await Promise.resolve();
+    });
+    expect(screen.getByText("copied")).toBeTruthy();
+    act(() => {
+      vi.advanceTimersByTime(1200);
+    });
+    expect(screen.queryByText("copied")).toBeNull();
+    expect(screen.getByRole("button", { name: /copy session id sess-0123456789abcdef/i })).toBeTruthy();
   });
 
   it("shows a new chat's first turn before the snapshot knows the thread", () => {
