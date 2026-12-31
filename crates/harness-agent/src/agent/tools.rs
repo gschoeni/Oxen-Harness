@@ -83,7 +83,7 @@ enum Prepared {
 /// What executing a prepared call produced.
 enum Executed {
     /// The call's result.
-    Done(String),
+    Done(Result<String, String>),
     /// The tool rejected the arguments and a schema repair produced new
     /// ones. They have not been through the permission gate, and the gate
     /// (with its approval prompt) only runs on the turn's task with the
@@ -193,6 +193,7 @@ impl Agent {
         match self
             .consult_gate(
                 gate,
+                None,
                 RUN_SHELL_TOOL,
                 &args,
                 ToolEffect::Mutating,
@@ -314,7 +315,14 @@ impl Agent {
             None => args,
             Some(gate) => {
                 match self
-                    .consult_gate(gate, &name, &args, effect_of(tool.as_ref()), on_event)
+                    .consult_gate(
+                        gate,
+                        Some(&call_id),
+                        &name,
+                        &args,
+                        effect_of(tool.as_ref()),
+                        on_event,
+                    )
                     .await
                 {
                     GateVerdict::Proceed => args,
@@ -369,8 +377,13 @@ impl Agent {
     }
 
     /// Announce a call's result.
-    pub(super) fn emit_tool_end<F>(call_id: &str, name: &str, result: &str, on_event: &mut F)
-    where
+    pub(super) fn emit_tool_end<F>(
+        call_id: &str,
+        name: &str,
+        result: &str,
+        failed: bool,
+        on_event: &mut F,
+    ) where
         F: FnMut(&AgentEvent),
     {
         // An attach-image marker is plumbing between the tool and the loop;
@@ -387,6 +400,7 @@ impl Agent {
             )
         };
         on_event(&AgentEvent::ToolEnd {
+            failed,
             call_id: call_id.to_string(),
             name: name.to_string(),
             result: preview,
@@ -397,17 +411,20 @@ impl Agent {
     /// …` results, so the model can read the error and self-correct in the
     /// turn. Owns nothing of the agent, so any number of these can run at
     /// once.
-    async fn execute_prepared(outcome: Prepared) -> Executed {
+    async fn execute_prepared(
+        outcome: Prepared,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> Executed {
         match outcome {
-            Prepared::Resolved(message) => Executed::Done(non_empty(message)),
+            Prepared::Resolved(message) => Executed::Done(Err(non_empty(message))),
             Prepared::Run {
                 tool,
                 args,
                 note,
                 context,
             } => {
-                let output = match tool.invoke(args.clone(), &context).await {
-                    Ok(output) => output,
+                let output = match invoke_tool(&*tool, args.clone(), &context, &cancel).await {
+                    Ok(output) => Ok(output),
                     // Rejected arguments get one repair pass against the
                     // tool's own schema ("20" → 20, "yes" → true, a JSON
                     // array sent as a string) before the error goes back.
@@ -419,7 +436,7 @@ impl Agent {
                                 if let Err(reason) =
                                     super::repair::normalize_aliases(tool.name(), &mut repaired)
                                 {
-                                    return Executed::Done(format!("tool error: {reason}"));
+                                    return Executed::Done(Err(format!("tool error: {reason}")));
                                 }
                                 return Executed::Regate(Repaired {
                                     tool,
@@ -428,12 +445,19 @@ impl Agent {
                                     context,
                                 });
                             }
-                            None => format!("tool error: {}", ToolError::InvalidArguments(reason)),
+                            None => Err(format!(
+                                "tool error: {}",
+                                ToolError::InvalidArguments(reason)
+                            )),
                         }
                     }
-                    Err(e) => format!("tool error: {e}"),
+                    Err(e) => Err(format!("tool error: {e}")),
                 };
-                Executed::Done(non_empty(with_note(note, output)))
+                Executed::Done(
+                    output
+                        .map(|s| non_empty(with_note(note.clone(), s)))
+                        .map_err(|e| non_empty(with_note(note, e))),
+                )
             }
         }
     }
@@ -448,7 +472,7 @@ impl Agent {
         name: &str,
         repair: Repaired,
         on_event: &mut F,
-    ) -> String
+    ) -> Result<String, String>
     where
         F: FnMut(&AgentEvent),
     {
@@ -462,7 +486,14 @@ impl Agent {
             None => (repaired, note),
             Some(gate) => {
                 match self
-                    .consult_gate(gate, name, &repaired, effect_of(tool.as_ref()), on_event)
+                    .consult_gate(
+                        gate,
+                        Some(call_id),
+                        name,
+                        &repaired,
+                        effect_of(tool.as_ref()),
+                        on_event,
+                    )
                     .await
                 {
                     GateVerdict::Proceed => (repaired, note),
@@ -470,19 +501,22 @@ impl Agent {
                         args,
                         note: gate_note,
                     } => (args, join_notes(note, Some(gate_note))),
-                    GateVerdict::Refused(message) => return message,
+                    GateVerdict::Refused(message) => return Err(message),
                 }
             }
         };
+        let cancel = self.cancel.clone();
         let work = async move {
-            match tool.invoke(args, &context).await {
-                Ok(output) => format!("{COERCED_NOTE}\n{output}"),
-                Err(e) => format!("tool error: {e}"),
+            match invoke_tool(&*tool, args, &context, &cancel).await {
+                Ok(output) => Ok(format!("{COERCED_NOTE}\n{output}")),
+                Err(e) => Err(format!("tool error: {e}")),
             }
         };
         match self.supervise(call_id, name, work, on_event).await {
-            Some(output) => non_empty(with_note(note, output)),
-            None => CRASHED_RESULT.to_string(),
+            Some(output) => output
+                .map(|s| non_empty(with_note(note.clone(), s)))
+                .map_err(|e| non_empty(with_note(note, e))),
+            None => Err(CRASHED_RESULT.to_string()),
         }
     }
 
@@ -502,12 +536,17 @@ impl Agent {
         F: FnMut(&AgentEvent),
     {
         let mut progress = self.tools.progress();
-        let mut handle = tokio::spawn(work);
+        let stop = Arc::new(tokio::sync::Notify::new());
+        let mut handle = tokio::spawn(harness_tools::shell::STOP.scope(stop.clone(), work));
         let joined = loop {
             match progress.as_mut() {
                 Some(rx) => tokio::select! {
                     biased;
                     joined = &mut handle => break joined,
+                    _=self.cancel.cancelled(), if name==harness_tools::RUN_SHELL_TOOL=>{
+                        stop.notify_one();
+                        break handle.await;
+                    }
                     received = rx.recv() => match received {
                         Ok(p) if p.name == name => on_event(&AgentEvent::ToolProgress {
                             call_id: call_id.to_string(),
@@ -565,12 +604,14 @@ impl Agent {
                 .supervise(
                     &call_id,
                     &name,
-                    Self::execute_prepared(prepared.outcome),
+                    Self::execute_prepared(prepared.outcome, self.cancel.clone()),
                     on_event,
                 )
                 .await;
             let result = self.settle(&call_id, &name, executed, on_event).await;
-            Self::emit_tool_end(&call_id, &name, &result, on_event);
+            let failed = result.is_err();
+            let result = result.unwrap_or_else(std::convert::identity);
+            Self::emit_tool_end(&call_id, &name, &result, failed, on_event);
             results.push((index, result));
             return results;
         }
@@ -587,7 +628,10 @@ impl Agent {
         let mut calls = std::collections::HashMap::new();
         for prepared in wave {
             let (index, call_id, name) = (prepared.index, prepared.call_id, prepared.name);
-            let handle = set.spawn(Self::execute_prepared(prepared.outcome));
+            let handle = set.spawn(Self::execute_prepared(
+                prepared.outcome,
+                self.cancel.clone(),
+            ));
             calls.insert(handle.id(), (index, call_id, name));
         }
         while let Some(joined) = set.join_next_with_id().await {
@@ -602,7 +646,9 @@ impl Agent {
                 continue;
             };
             let result = self.settle(&call_id, &name, executed, on_event).await;
-            Self::emit_tool_end(&call_id, &name, &result, on_event);
+            let failed = result.is_err();
+            let result = result.unwrap_or_else(std::convert::identity);
+            Self::emit_tool_end(&call_id, &name, &result, failed, on_event);
             results.push((index, result));
         }
         results
@@ -617,7 +663,7 @@ impl Agent {
         name: &str,
         executed: Option<Executed>,
         on_event: &mut F,
-    ) -> String
+    ) -> Result<String, String>
     where
         F: FnMut(&AgentEvent),
     {
@@ -626,7 +672,7 @@ impl Agent {
             Some(Executed::Regate(repair)) => {
                 self.run_repaired(call_id, name, repair, on_event).await
             }
-            None => CRASHED_RESULT.to_string(),
+            None => Err(CRASHED_RESULT.to_string()),
         }
     }
 
@@ -639,6 +685,7 @@ impl Agent {
     async fn consult_gate<F>(
         &self,
         gate: &std::sync::Arc<harness_permissions::PermissionGate>,
+        call_id: Option<&str>,
         name: &str,
         args: &serde_json::Value,
         effect: ToolEffect,
@@ -650,7 +697,8 @@ impl Agent {
         match gate.review(name, args, effect) {
             harness_permissions::GateReview::Allow => GateVerdict::Proceed,
             harness_permissions::GateReview::Deny { message } => GateVerdict::Refused(message),
-            harness_permissions::GateReview::Ask(request) => {
+            harness_permissions::GateReview::Ask(mut request) => {
+                request.call_id = call_id.map(str::to_owned);
                 let interactive = gate.is_interactive();
                 let command = request.command.clone();
                 if interactive {
@@ -659,7 +707,11 @@ impl Agent {
                         command: command.clone(),
                     });
                 }
-                let (outcome, decision) = gate.resolve(*request).await;
+                let (outcome, decision) = tokio::select! {
+                    biased;
+                    _=self.cancel.cancelled()=>return GateVerdict::Refused("cancelled".into()),
+                    resolution=gate.resolve(*request)=>resolution,
+                };
                 // A human's answer always shows; a headless gate's refusal
                 // (a lane's auto-deny) shows too, or the lane just looks
                 // quiet while it works around a command it couldn't run.
@@ -682,6 +734,27 @@ impl Agent {
                 }
             }
         }
+    }
+}
+
+/// Let in-flight local mutations finish atomically. A shell has its own process-group
+/// stop path, while external requests and read-only waits can drop their futures.
+async fn invoke_tool(
+    tool: &dyn Tool,
+    args: serde_json::Value,
+    context: &CallContext,
+    cancel: &tokio_util::sync::CancellationToken,
+) -> Result<String, ToolError> {
+    let interruptible = tool.concurrency() == Concurrency::Shared
+        || tool.name().starts_with("mcp__")
+        || tool.name() == harness_tools::TASK_OUTPUT_TOOL;
+    if cancel.is_cancelled() {
+        return Err(ToolError::Execution("cancelled".into()));
+    }
+    tokio::select! {
+        biased;
+        _=cancel.cancelled(), if interruptible=>Err(ToolError::Execution("cancelled".into())),
+        result=tool.invoke(args,context)=>result,
     }
 }
 

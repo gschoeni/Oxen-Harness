@@ -13,6 +13,7 @@ name = "oxen-harness"
 path = "src/main.rs"
 
 [dependencies]
+harness-rpc.workspace = true
 harness-core = { workspace = true }
 harness-config = { workspace = true }
 harness-crash = { workspace = true }

@@ -111,12 +111,14 @@ fn repeated_reads_count_once_per_repeat_and_reset_after_a_change() {
     events.observe(&read(r#"{"offset":1,"path":"a"}"#));
     events.observe(&read(r#"{"offset":2,"path":"a"}"#));
     events.observe(&AgentEvent::ToolEnd {
+        failed: false,
         call_id: "x".into(),
         name: "edit_file".into(),
         result: "tool error: no match".into(),
     });
     events.observe(&read(r#"{"path":"a","offset":1}"#));
     events.observe(&AgentEvent::ToolEnd {
+        failed: false,
         call_id: "x".into(),
         name: "edit_file".into(),
         result: "edited a".into(),

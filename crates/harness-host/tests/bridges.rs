@@ -20,6 +20,7 @@ impl EventSink for CollectingSink {
 
 fn request() -> ApprovalRequest {
     ApprovalRequest {
+        call_id: None,
         kind: ApprovalKind::Shell,
         tool: "run_shell".into(),
         command: "rm -rf build".into(),

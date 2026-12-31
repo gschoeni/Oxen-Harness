@@ -310,6 +310,7 @@ impl Live {
                 call_id,
                 name,
                 result,
+                ..
             } => {
                 if self
                     .tool_card

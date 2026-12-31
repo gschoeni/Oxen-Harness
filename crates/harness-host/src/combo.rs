@@ -305,6 +305,9 @@ impl SessionService {
     /// Remember the user's latest pick for new chats. A failed write keeps
     /// the pick for this chat and says so, as a model pick does.
     pub(crate) fn remember_combo(&self, session: &str, name: Option<&str>) {
+        if self.external.is_some() {
+            return;
+        }
         if let Err(e) = harness_runtime::models::set_selected_combo(name) {
             self.sink.emit(ProtocolEvent::Notice {
                 session: session.to_string(),

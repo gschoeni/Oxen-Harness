@@ -212,7 +212,9 @@ mod tests {
             "中".repeat(31_000)
         );
         let mut events = Vec::new();
-        Agent::emit_tool_end("c", "run_shell", &output, &mut |e| events.push(e.clone()));
+        Agent::emit_tool_end("c", "run_shell", &output, false, &mut |e| {
+            events.push(e.clone())
+        });
         let AgentEvent::ToolEnd { result, .. } = &events[0] else {
             panic!("expected a preview")
         };

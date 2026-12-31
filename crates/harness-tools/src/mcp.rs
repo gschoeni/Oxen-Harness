@@ -1,10 +1,13 @@
-//! Tools from MCP servers, reached over the protocol's streamable HTTP transport.
+//! MCP tools over streamable HTTP or a session-owned stdio process.
 //!
 //! Tools are named `mcp__<server>__<tool>` to match Claude Code, which lets a prompt written for one work in the
 //! other.
 //!
 //! An answer can come in an event stream, after progress and log messages, which are skipped. Reading stops at the
 //! answer, since a server may keep the stream open after it.
+
+mod stdio;
+pub use stdio::connect_stdio;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
@@ -139,9 +142,29 @@ pub async fn connect_all(
     connected
 }
 
-async fn connect(name: &str, server: &McpServer) -> Result<Connected, String> {
+pub async fn connect(name: &str, server: &McpServer) -> Result<Connected, String> {
     let client = Arc::new(Client::new(name, server)?);
     let init = client.open().await?;
+    discover(client, init).await
+}
+
+#[async_trait]
+trait Endpoint: Send + Sync {
+    fn name(&self) -> &str;
+    async fn call(&self, method: &str, params: Value, timeout: Duration) -> Result<Value, String>;
+}
+
+#[async_trait]
+impl Endpoint for Client {
+    fn name(&self) -> &str {
+        &self.server
+    }
+    async fn call(&self, method: &str, params: Value, timeout: Duration) -> Result<Value, String> {
+        Client::call(self, method, params, timeout).await
+    }
+}
+
+async fn discover(client: Arc<dyn Endpoint>, init: Value) -> Result<Connected, String> {
     let mut tools: Vec<Arc<dyn Tool>> = Vec::new();
     let mut params = json!({});
     let mut cursors = BTreeSet::new();
@@ -554,7 +577,7 @@ pub fn tool_name(server: &str, tool: &str) -> String {
 }
 
 pub struct McpTool {
-    client: Arc<Client>,
+    client: Arc<dyn Endpoint>,
     name: String,
     remote: String,
     description: String,
@@ -563,10 +586,10 @@ pub struct McpTool {
 }
 
 impl McpTool {
-    fn from_listing(client: &Arc<Client>, listing: &Value) -> Option<Self> {
+    fn from_listing(client: &Arc<dyn Endpoint>, listing: &Value) -> Option<Self> {
         let remote = listing.get("name")?.as_str()?.to_string();
         Some(Self {
-            name: tool_name(&client.server, &remote),
+            name: tool_name(client.name(), &remote),
             description: listing
                 .get("description")
                 .and_then(Value::as_str)
@@ -1086,7 +1109,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_nullable_enum_reaches_local_models_without_its_null() {
-        let client = Arc::new(Client::new("s", &Fake::default().server()).unwrap());
+        let client: Arc<dyn Endpoint> =
+            Arc::new(Client::new("s", &Fake::default().server()).unwrap());
         let listing = json!({"name": "t", "inputSchema": {"type": "object", "properties": {
             "speed": {"type": ["string", "null"], "enum": ["slow", "fast", null]}}}});
         let tool = McpTool::from_listing(&client, &listing).unwrap();

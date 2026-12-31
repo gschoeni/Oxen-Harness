@@ -1110,6 +1110,9 @@ impl Agent {
         let page_for = |name: &str| page.filter(|_| super::results::shares_result_budget(name));
         let mut prepared = Vec::with_capacity(calls.len());
         for (index, call) in calls.iter().enumerate() {
+            if self.cancel.is_cancelled() {
+                break;
+            }
             let page_bytes = page_for(&call.function.name);
             prepared.push(
                 self.prepare_tool(
@@ -1130,11 +1133,17 @@ impl Agent {
         let mut prepared: Vec<Option<super::tools::PreparedCall>> =
             prepared.into_iter().map(Some).collect();
         for wave in waves {
+            if self.cancel.is_cancelled() {
+                break;
+            }
             if wave
                 .iter()
                 .any(|&i| self.concurrency_of(&calls[i].function.name) == Concurrency::Exclusive)
             {
                 self.checkpoint_before_mutation(on_event).await;
+            }
+            if self.cancel.is_cancelled() {
+                break;
             }
             let batch: Vec<_> = wave
                 .into_iter()
@@ -1154,7 +1163,13 @@ impl Agent {
         for (call, result) in calls.iter().zip(results) {
             // A call whose task vanished (a panicking tool) still owes the
             // model a result, or the provider rejects the unpaired call.
-            let result = result.unwrap_or_else(|| super::tools::CRASHED_RESULT.to_string());
+            let result = result.unwrap_or_else(|| {
+                if self.cancel.is_cancelled() {
+                    "tool cancelled before execution".into()
+                } else {
+                    super::tools::CRASHED_RESULT.to_string()
+                }
+            });
             if self.config.remind_verification {
                 turn.verification
                     .observe(&call.function.name, &call.function.arguments, &result);

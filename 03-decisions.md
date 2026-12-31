@@ -5,6 +5,17 @@
 
 ---
 
+## Stdio clients and permissions — 2026-12-31
+
+Use ACP v1 for Paseo and a separate native JSONL surface for Oxen events,
+questions and steering. Both use the same dispatcher, one SessionService
+per open chat and a shared history store. This isolates client MCP tools,
+permissions and model choices while preserving cross-process resume.
+A bounded FIFO orders events before completion. Overload ends the connection
+because dropping an approval or a final event could strand a client.
+Only the outer run settles a prompt, including multi-stage combos.
+See the [audit](plans/rpc-mode-audit.md) and [client contract](RPC.md).
+
 ## Concurrent evaluation limits — 2026-12-31
 
 Treat task storage declarations as a conservative admission estimate

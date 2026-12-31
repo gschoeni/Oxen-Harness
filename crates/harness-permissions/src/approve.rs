@@ -32,6 +32,8 @@ pub enum ApprovalKind {
 /// Everything a host needs to render one approval prompt.
 #[derive(Debug, Clone)]
 pub struct ApprovalRequest {
+    /// Set for calls originating from the agent tool loop.
+    pub call_id: Option<String>,
     pub kind: ApprovalKind,
     /// The tool that wants to run (`run_shell`, `write_file`, …).
     pub tool: String,

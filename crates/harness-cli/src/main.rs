@@ -169,6 +169,14 @@ struct Args {
 
 #[derive(Debug, clap::Subcommand)]
 enum TopCommand {
+    /// Serve Agent Client Protocol v1 over stdin/stdout for Paseo and editors.
+    Acp {
+        /// Print a ready-to-merge Paseo provider configuration and exit.
+        #[arg(long)]
+        paseo_config: bool,
+    },
+    /// Serve the native Oxen JSONL protocol over stdin/stdout.
+    Rpc,
     /// Review Claude and Codex memories for this project without starting a model.
     Memories {
         #[command(subcommand)]
@@ -263,6 +271,20 @@ async fn main() -> Result<()> {
     // already set) so saved API keys are available before anything reads them.
     harness_config::secrets::load();
 
+    let mut args = Args::parse();
+    let protocol = match args.command {
+        Some(TopCommand::Acp { paseo_config: true }) => {
+            return harness_rpc::print_paseo_config();
+        }
+        Some(TopCommand::Acp { .. }) => Some(harness_rpc::Mode::Acp),
+        Some(TopCommand::Rpc) => Some(harness_rpc::Mode::Native),
+        _ => None,
+    };
+    if let Some(mode) = protocol {
+        harness_runtime::connection::load();
+        return harness_rpc::serve(mode, args.model).await;
+    }
+
     // Surface a crash from the previous run — a fatal signal leaves no other
     // trace — then arm the handler for this one. Check-before-install, so the
     // old marker is read before it could be clobbered.
@@ -296,10 +318,11 @@ async fn main() -> Result<()> {
         .map(|s| s.load_active())
         .unwrap_or_default();
     let mut ui = Ui::detect(Arc::new(theme));
-    let mut args = Args::parse();
-
     // Subcommands that manage state and exit before the REPL.
     match args.command.take() {
+        Some(TopCommand::Acp { .. } | TopCommand::Rpc) => {
+            anyhow::bail!("protocol already selected")
+        }
         Some(TopCommand::Memories { action }) => {
             let root = match args.workspace {
                 Some(p) => p,

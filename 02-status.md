@@ -5,6 +5,14 @@
 
 ---
 
+## Local app integrations — 2026-12-31
+
+[ACP and native RPC](RPC.md) support concurrent text sessions, model
+selection, tool permissions, cancellation and durable history over stdio.
+`acp --paseo-config` prints a ready-to-merge provider. Verified with
+Paseo 0.23.2's generic ACP client and a Python standard-library client
+against a mock model. Live account and graphical launcher checks remain open.
+
 ## Interrupted evaluation review — 2026-12-31
 
 The [single pass review](benchmarks/harbor/failure-review.md#interrupted-single-pass--fast27)

@@ -901,6 +901,7 @@ dependencies = [
  "harness-permissions",
  "harness-preview",
  "harness-review",
+ "harness-rpc",
  "harness-runtime",
  "harness-store",
  "harness-study",
@@ -1170,6 +1171,25 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.18",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
+name = "harness-rpc"
+version = "0.0.18"
+dependencies = [
+ "anyhow",
+ "harness-agent",
+ "harness-config",
+ "harness-host",
+ "harness-permissions",
+ "harness-protocol",
+ "harness-runtime",
+ "harness-store",
+ "harness-tools",
+ "serde",
+ "serde_json",
  "tokio",
  "tokio-util",
 ]

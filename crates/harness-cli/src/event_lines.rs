@@ -493,6 +493,7 @@ mod tests {
         let cue = cue_for(
             &ui(),
             &AgentEvent::ToolEnd {
+                failed: false,
                 call_id: "c".into(),
                 name: harness_tools::PLAN_TOOL.into(),
                 result: "plan updated".into(),
@@ -547,6 +548,7 @@ mod tests {
             cue_for(
                 &ui(),
                 &AgentEvent::ToolEnd {
+                    failed: false,
                     call_id: "c".into(),
                     name: harness_tools::ASK_USER_TOOL.into(),
                     result: "chose: yes".into()

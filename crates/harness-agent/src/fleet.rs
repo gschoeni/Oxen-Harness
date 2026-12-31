@@ -1055,6 +1055,7 @@ mod tests {
             arguments: String::new(),
         };
         let end = |name: &str| AgentEvent::ToolEnd {
+            failed: false,
             call_id: "c".into(),
             name: name.into(),
             result: String::new(),

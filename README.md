@@ -61,6 +61,16 @@ That's it — you're on the trail.
 oxen-harness --local qwen3-0.6b
 ```
 
+### Use with Paseo or another app
+
+Run `oxen-harness acp --paseo-config` to print a provider entry with the
+absolute path to your CLI. Merge `agents.providers.oxen` into
+`~/.paseo/config.json`, restart Paseo and select **Oxen Harness**.
+Other ACP clients can launch `oxen-harness acp` directly.
+
+For your own scripts, `oxen-harness rpc` streams JSON over stdin/stdout.
+See the [setup guide and protocol](RPC.md) and [Python example](examples/agent.py).
+
 ### Building from source
 
 ```bash

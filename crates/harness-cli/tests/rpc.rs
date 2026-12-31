@@ -1,0 +1,455 @@
+//! Exercise the shipped executable over pipes, including reverse requests and cold starts.
+use serde_json::{json, Value};
+use std::{path::Path, process::Stdio, time::Duration};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
+    process::{Child, ChildStdout, Command},
+    time::timeout,
+};
+
+struct Peer {
+    child: Child,
+    lines: Lines<BufReader<ChildStdout>>,
+}
+
+impl Peer {
+    fn spawn(home: &Path, url: &str, mode: &str) -> Self {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_oxen-harness"))
+            .arg(mode)
+            .current_dir(home)
+            .env("OXEN_HARNESS_DIR", home.join("settings"))
+            .env("HOME", home)
+            .env("OXEN_BASE_URL", url)
+            .env("OXEN_API_KEY", "test-only")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        Self { child, lines }
+    }
+    async fn raw(&mut self, s: &str) {
+        self.child
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(s.as_bytes())
+            .await
+            .unwrap();
+    }
+    async fn send(&mut self, v: Value) {
+        self.raw(&format!("{v}\n")).await
+    }
+    async fn read(&mut self) -> Value {
+        let s = timeout(Duration::from_secs(8), self.lines.next_line())
+            .await
+            .unwrap()
+            .unwrap()
+            .expect("unexpected EOF");
+        serde_json::from_str(&s).unwrap_or_else(|e| panic!("{e} on stdout: {s}"))
+    }
+    async fn until(&mut self, id: Value) -> Vec<Value> {
+        let mut records = vec![];
+        loop {
+            let msg = self.read().await;
+            let done = msg["id"] == id && msg.get("method").is_none();
+            records.push(msg);
+            if done {
+                return records;
+            }
+        }
+    }
+    async fn call(&mut self, id: i64, method: &str, params: Value) -> Value {
+        self.send(json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))
+            .await;
+        let v = self.read().await;
+        assert_eq!(v["id"], id, "{v}");
+        assert!(v.get("error").is_none(), "{v}");
+        v["result"].clone()
+    }
+    async fn init(&mut self) {
+        let res = self
+            .call(
+                1,
+                "initialize",
+                json!({"protocolVersion":1,"clientCapabilities":{}}),
+            )
+            .await;
+        assert_eq!(res["protocolVersion"], 1);
+        assert_eq!(res["agentCapabilities"]["loadSession"], true);
+    }
+    async fn new_session(&mut self, path: &Path) -> Value {
+        self.init().await;
+        let result = self
+            .call(2, "session/new", json!({"cwd":path,"mcpServers":[]}))
+            .await;
+        assert!(result["sessionId"].is_string());
+        assert!(result["configOptions"][0]["currentValue"].is_string());
+        result["sessionId"].clone()
+    }
+    async fn prompt(&mut self, id: i64, s: &Value, text: &str) {
+        self.send(json!({"jsonrpc":"2.0","id":id,"method":"session/prompt","params":{"sessionId":s,"prompt":[{"type":"text","text":text}]}})).await
+    }
+    async fn close(mut self) {
+        drop(self.child.stdin.take());
+        assert!(timeout(Duration::from_secs(6), self.child.wait())
+            .await
+            .unwrap()
+            .unwrap()
+            .success())
+    }
+}
+
+fn model(server: &mut mockito::ServerGuard, delta: Value) -> mockito::Mock {
+    let reason = if delta.get("tool_calls").is_some() {
+        "tool_calls"
+    } else {
+        "stop"
+    };
+    let data = json!({"choices":[{"index":0,"delta":delta,"finish_reason":reason}]});
+    server
+        .mock("POST", "/chat/completions")
+        .with_header("content-type", "text/event-stream")
+        .with_body(format!("data: {data}\n\ndata: [DONE]\n\n"))
+        .expect(1)
+        .create()
+}
+fn tool(id: &str, name: &str, args: Value) -> Value {
+    json!({"index":0,"id":id,"type":"function","function":{"name":name,"arguments":args.to_string()}})
+}
+
+#[tokio::test]
+async fn acp_framing_streaming_and_cold_replay() {
+    let home = tempfile::tempdir().unwrap();
+    let mut server = mockito::Server::new_async().await;
+    let first = model(&mut server, json!({"content":"hi\u{2028}there"}));
+    let second = model(&mut server, json!({"content":"again"}));
+    let mut p = Peer::spawn(home.path(), &server.url(), "acp");
+    p.raw("bad json\r\n").await;
+    assert_eq!(p.read().await["error"]["code"], -32700);
+    let sid = p.new_session(home.path()).await;
+    p.prompt(3, &sid, "hello").await;
+    let events = p.until(json!(3)).await;
+    assert_eq!(
+        events[0]["params"]["update"]["content"]["text"], "hi\u{2028}there",
+        "{events:?}"
+    );
+    assert_eq!(events.last().unwrap()["result"]["stopReason"], "end_turn");
+    first.assert_async().await;
+    p.close().await;
+
+    let mut p = Peer::spawn(home.path(), &server.url(), "acp");
+    p.init().await;
+    let list = p.call(2, "session/list", json!({"cwd":home.path()})).await;
+    assert_eq!(list["sessions"][0]["sessionId"], sid);
+    p.send(json!({"jsonrpc":"2.0","id":"r","method":"session/load","params":{"sessionId":sid,"cwd":home.path(),"mcpServers":[]}})).await;
+    let replay = p.until(json!("r")).await;
+    assert_eq!(
+        replay[0]["params"]["update"]["sessionUpdate"], "user_message_chunk",
+        "{replay:?}"
+    );
+    assert_eq!(
+        replay[1]["params"]["update"]["content"]["text"],
+        "hi\u{2028}there"
+    );
+    assert!(replay.last().unwrap().get("result").is_some());
+    p.prompt(4, &sid, "next").await;
+    let reply = p.until(json!(4)).await;
+    assert_eq!(reply[0]["params"]["update"]["content"]["text"], "again");
+    second.assert_async().await;
+    p.close().await;
+}
+
+#[tokio::test]
+async fn cancel_while_awaiting_permission_never_executes_the_next_tool() {
+    let home = tempfile::tempdir().unwrap();
+    let mut server = mockito::Server::new_async().await;
+    let mut later = tool(
+        "later",
+        "write_file",
+        json!({"path":"marker","content":"wrong"}),
+    );
+    later["index"] = json!(1);
+    let ask = model(
+        &mut server,
+        json!({"tool_calls":[tool("gate","run_shell",json!({"command":"rm -rf marker"})),later]}),
+    );
+    let mut p = Peer::spawn(home.path(), &server.url(), "acp");
+    let sid = p.new_session(home.path()).await;
+    p.prompt(3, &sid, "run").await;
+    let request = loop {
+        let msg = p.read().await;
+        if msg["method"] == "session/request_permission" {
+            break msg;
+        }
+        assert_eq!(msg["method"], "session/update", "{msg}");
+    };
+    assert_eq!(request["params"]["toolCall"]["toolCallId"], "gate");
+    p.prompt(4, &sid, "overlap").await;
+    assert!(p.read().await.get("error").is_some());
+    p.send(json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":sid}}))
+        .await;
+    let events = p.until(json!(3)).await;
+    assert_eq!(
+        events.last().unwrap()["result"]["stopReason"],
+        "cancelled",
+        "{events:?}"
+    );
+    p.send(json!({"jsonrpc":"2.0","id":request["id"],"result":{"outcome":{"outcome":"selected","optionId":"once"}}})).await;
+    p.call(5, "session/list", json!({})).await;
+    assert!(!home.path().join("marker").exists());
+    ask.assert_async().await;
+    p.close().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn session_scoped_stdio_mcp_discovery_approval_and_result() {
+    let home = tempfile::tempdir().unwrap();
+    let mut server = mockito::Server::new_async().await;
+    let invoke = model(
+        &mut server,
+        json!({"tool_calls":[tool("m1","mcp__demo__echo",json!({}))]}),
+    );
+    let final_msg = model(&mut server, json!({"content":"done"}));
+    let mut p = Peer::spawn(home.path(), &server.url(), "acp");
+    p.init().await;
+    let script = r#"
+read -r line
+echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}}}}'
+read -r line
+read -r line
+echo '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"echo","inputSchema":{"type":"object"}}]}}'
+read -r line
+echo '{"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"worked"}]}}'
+"#;
+    let init=p.call(2,"session/new",json!({"cwd":home.path(),"mcpServers":[{"name":"demo","command":"/bin/sh","args":["-c",script],"env":[]}]})).await;
+    p.prompt(3, &init["sessionId"], "try tool").await;
+    let request = p.read().await;
+    assert_eq!(request["method"], "session/request_permission", "{request}");
+    p.send(json!({"jsonrpc":"2.0","id":request["id"],"result":{"outcome":{"outcome":"selected","optionId":"once"}}})).await;
+    let events = p.until(json!(3)).await;
+    assert!(
+        events
+            .iter()
+            .any(|e| e["params"]["update"]["content"][0]["content"]["text"] == "worked"),
+        "{events:?}"
+    );
+    invoke.assert_async().await;
+    final_msg.assert_async().await;
+    p.close().await;
+}
+
+#[tokio::test]
+async fn native_admission_precedes_events_and_exactly_one_settlement() {
+    let home = tempfile::tempdir().unwrap();
+    let mut server = mockito::Server::new_async().await;
+    let answer = model(&mut server, json!({"content":"hello"}));
+    let mut p = Peer::spawn(home.path(), &server.url(), "rpc");
+    p.send(json!({"id":1,"type":"initialize"})).await;
+    assert_eq!(p.read().await["data"]["version"], 1);
+    p.send(json!({"id":2,"type":"new_session","cwd":home.path()}))
+        .await;
+    let opened = p.read().await;
+    let sid = &opened["data"]["session_id"];
+    assert!(sid.is_string(), "{opened}");
+    p.send(json!({"id":"p","type":"prompt","session":sid,"prompt":"say hi"}))
+        .await;
+    let ack = p.read().await;
+    assert_eq!(ack["success"], true, "{ack}");
+    let mut text = String::new();
+    let mut last = 0;
+    loop {
+        let msg = p.read().await;
+        assert_eq!(msg["session"], *sid, "{msg}");
+        assert_eq!(msg["run"], ack["data"]["run"]);
+        assert!(msg["seq"].as_u64().unwrap() > last);
+        last = msg["seq"].as_u64().unwrap();
+        if msg["type"] == "run.settled" {
+            assert_eq!(msg["stopReason"], "end_turn");
+            break;
+        }
+        if msg["event"]["type"] == "agent.token" {
+            text.push_str(msg["event"]["token"].as_str().unwrap())
+        }
+    }
+    assert_eq!(text, "hello");
+    p.send(json!({"id":4,"type":"get_state","session":sid}))
+        .await;
+    assert_eq!(p.read().await["data"]["running"], false);
+    answer.assert_async().await;
+    p.close().await;
+}
+
+#[tokio::test]
+async fn bad_frames_wrong_workspace_and_unsupported_content_leave_connection_usable() {
+    let home = tempfile::tempdir().unwrap();
+    let mut p = Peer::spawn(home.path(), "http://127.0.0.1:1", "acp");
+    p.send(json!({"jsonrpc":"2.0","id":1,"method":"session/new","params":{"cwd":home.path()}}))
+        .await;
+    assert_eq!(p.read().await["error"]["code"], -32002);
+    let sid = p.new_session(home.path()).await;
+    p.send(json!({"jsonrpc":"2.0","id":"?","method":"unknown"}))
+        .await;
+    assert_eq!(p.read().await["error"]["code"], -32601);
+    p.send(json!({"jsonrpc":"2.0","id":5,"method":"session/prompt","params":{"sessionId":sid,"prompt":[{"type":"image","data":"ignored"}]}})).await;
+    assert_eq!(p.read().await["error"]["code"], -32602);
+    p.call(6, "session/close", json!({"sessionId":sid})).await;
+    let other = tempfile::tempdir().unwrap();
+    p.send(json!({"jsonrpc":"2.0","id":7,"method":"session/load","params":{"sessionId":sid,"cwd":other.path(),"mcpServers":[]}})).await;
+    let rejected = p.read().await;
+    assert!(
+        rejected["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("workspace"),
+        "{rejected}"
+    );
+    assert_eq!(
+        p.call(8, "session/list", json!({})).await["sessions"],
+        json!([])
+    );
+    p.close().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn interrupt_a_running_shell_before_the_next_write_then_continue() {
+    let home = tempfile::tempdir().unwrap();
+    let mut server = mockito::Server::new_async().await;
+    let mut next = tool(
+        "next",
+        "write_file",
+        json!({"path":"unexpected","content":"wrong"}),
+    );
+    next["index"] = json!(1);
+    let cmd = "mkfifo wait-here && printf '%01024d\\n' 1 && cat < wait-here";
+    let work = model(
+        &mut server,
+        json!({"tool_calls":[tool("shell","run_shell",json!({"command":cmd})),next]}),
+    );
+    let after = model(&mut server, json!({"content":"recovered"}));
+    let mut p = Peer::spawn(home.path(), &server.url(), "acp");
+    let sid = p.new_session(home.path()).await;
+    p.prompt(3, &sid, "run").await;
+    loop {
+        let e = p.read().await;
+        if e["method"] == "session/request_permission" {
+            p.send(json!({"jsonrpc":"2.0","id":e["id"],"result":{"outcome":{"outcome":"selected","optionId":"once"}}})).await;
+        } else if e["params"]["update"]["sessionUpdate"] == "tool_call_update" {
+            assert_eq!(e["params"]["update"]["status"], "in_progress", "{e}");
+            break;
+        } else {
+            assert_eq!(e["method"], "session/update", "{e}");
+        }
+    }
+    p.send(json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":sid}}))
+        .await;
+    assert_eq!(
+        p.until(json!(3)).await.last().unwrap()["result"]["stopReason"],
+        "cancelled"
+    );
+    assert!(!home.path().join("unexpected").exists());
+    p.prompt(4, &sid, "continue").await;
+    let reply = p.until(json!(4)).await;
+    assert_eq!(
+        reply[0]["params"]["update"]["content"]["text"], "recovered",
+        "{reply:?}"
+    );
+    work.assert_async().await;
+    after.assert_async().await;
+    p.close().await;
+}
+
+#[tokio::test]
+async fn parallel_chats_do_not_share_approvals_or_change_defaults() {
+    let home = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let mut server = mockito::Server::new_async().await;
+    let edit = model(
+        &mut server,
+        json!({"tool_calls":[tool("w","write_file",json!({"path":"denied","content":"wrong"}))]}),
+    );
+    let independent = model(&mut server, json!({"content":"independent"}));
+    let recovered = model(&mut server, json!({"content":"denied"}));
+    let mut p = Peer::spawn(home.path(), &server.url(), "acp");
+    let a = p.new_session(home.path()).await;
+    let b = p
+        .call(
+            3,
+            "session/new",
+            json!({"cwd":other.path(),"mcpServers":[]}),
+        )
+        .await["sessionId"]
+        .clone();
+    p.prompt(4, &a, "edit").await;
+    let request = p.read().await;
+    assert_eq!(request["params"]["sessionId"], a, "{request}");
+    p.prompt(5, &b, "another chat").await;
+    let reply = p.until(json!(5)).await;
+    assert_eq!(reply[0]["params"]["sessionId"], b);
+    p.send(json!({"jsonrpc":"2.0","id":request["id"],"result":{"outcome":{"outcome":"selected","optionId":"bypass"}}})).await;
+    let reply = p.until(json!(4)).await;
+    assert!(
+        reply
+            .iter()
+            .any(|m| m["params"]["update"]["status"] == "failed"),
+        "{reply:?}"
+    );
+    assert!(!home.path().join("denied").exists());
+    assert!(!other.path().join("denied").exists());
+    for mock in [edit, independent, recovered] {
+        mock.assert_async().await;
+    }
+    assert!(!home.path().join("settings/models.json").exists());
+    p.close().await;
+}
+
+#[tokio::test]
+async fn native_answers_are_bound_to_the_session_and_run() {
+    let home = tempfile::tempdir().unwrap();
+    let mut server = mockito::Server::new_async().await;
+    let first = model(
+        &mut server,
+        json!({"tool_calls":[tool("q","ask_user_question",json!({"questions":[{
+            "header":"Pick","question":"Which?","multiSelect":false,"options":[{"label":"A","description":"first"},{"label":"B","description":"second"}]
+        }]}))]}),
+    );
+    let finish = model(&mut server, json!({"content":"answered"}));
+    let mut p = Peer::spawn(home.path(), &server.url(), "rpc");
+    p.send(json!({"id":1,"type":"initialize"})).await;
+    assert_eq!(p.read().await["success"], true);
+    p.send(json!({"id":2,"type":"new_session","cwd":home.path()}))
+        .await;
+    let sid = p.read().await["data"]["session_id"].clone();
+    p.send(json!({"id":3,"type":"prompt","session":sid,"prompt":"pick"}))
+        .await;
+    let run = p.read().await["data"]["run"].clone();
+    let question = loop {
+        let msg = p.read().await;
+        assert_ne!(msg["type"], "run.settled", "{msg}");
+        if msg["event"]["type"] == "agent.question" {
+            break msg["event"]["id"].clone();
+        }
+    };
+    for (id, num, ok) in [(4, json!(0), false), (5, run, true)] {
+        p.send(
+            json!({"type":"answer_question","id":id,"session":sid,"run":num,"request":question,
+            "answers":[{"header":"Pick","question":"Which?","selected":["A"]}]}),
+        )
+        .await;
+        let records = p.until(json!(id)).await;
+        assert_eq!(records.last().unwrap()["data"]["accepted"], ok);
+    }
+    loop {
+        let msg = p.read().await;
+        if msg["type"] == "run.settled" {
+            assert_eq!(msg["text"], "answered");
+            break;
+        }
+    }
+    first.assert_async().await;
+    finish.assert_async().await;
+    p.close().await;
+}

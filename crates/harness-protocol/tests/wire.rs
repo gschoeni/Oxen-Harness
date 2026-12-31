@@ -38,6 +38,7 @@ fn token_event_wire_shape() {
 #[test]
 fn tool_event_wire_shape() {
     let event = ProtocolEvent::Tool {
+        failed: false,
         session: "s1".into(),
         call_id: "call_1".into(),
         phase: ToolPhase::Start,
@@ -50,6 +51,7 @@ fn tool_event_wire_shape() {
     round_trips(event);
 
     let end = ProtocolEvent::Tool {
+        failed: false,
         session: "s1".into(),
         call_id: "call_1".into(),
         phase: ToolPhase::End,
@@ -255,6 +257,7 @@ fn question_matches_harness_tools_shape() {
 #[test]
 fn approval_request_wire_shape() {
     let event = ProtocolEvent::ApprovalRequest {
+        call_id: None,
         session: "s1".into(),
         id: "a0".into(),
         kind: ApprovalKind::Shell,
@@ -628,6 +631,7 @@ fn legacy_channel_names() {
         ),
         (
             ProtocolEvent::Tool {
+                failed: false,
                 session: "s".into(),
                 call_id: "c".into(),
                 phase: ToolPhase::Start,
@@ -730,6 +734,7 @@ fn legacy_channel_names() {
         ),
         (
             ProtocolEvent::ApprovalRequest {
+                call_id: None,
                 session: "s".into(),
                 id: "a".into(),
                 kind: ApprovalKind::Shell,

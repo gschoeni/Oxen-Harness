@@ -421,6 +421,7 @@ impl PermissionGate {
             )
         };
         GateReview::Ask(Box::new(ApprovalRequest {
+            call_id: None,
             kind: ApprovalKind::Shell,
             tool: "run_shell".to_string(),
             command: command.to_string(),
@@ -454,6 +455,7 @@ impl PermissionGate {
             return GateReview::Allow;
         }
         GateReview::Ask(Box::new(ApprovalRequest {
+            call_id: None,
             kind: ApprovalKind::FileEdit,
             tool: tool.to_string(),
             command: path.to_string(),
@@ -483,6 +485,7 @@ impl PermissionGate {
             .map(|t| t.to_string())
             .unwrap_or_else(|| "?".to_string());
         GateReview::Ask(Box::new(ApprovalRequest {
+            call_id: None,
             kind: ApprovalKind::TaskKill,
             tool: "kill_task".to_string(),
             command: format!("terminate background task {task}"),
@@ -517,6 +520,7 @@ impl PermissionGate {
             return GateReview::Allow;
         }
         GateReview::Ask(Box::new(ApprovalRequest {
+            call_id: None,
             kind: ApprovalKind::McpTool,
             tool: tool.to_string(),
             command,

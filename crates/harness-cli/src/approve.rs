@@ -159,6 +159,7 @@ mod tests {
 
     fn request(kind: ApprovalKind) -> ApprovalRequest {
         ApprovalRequest {
+            call_id: None,
             kind,
             tool: "run_shell".into(),
             command: "rm -rf ./build".into(),

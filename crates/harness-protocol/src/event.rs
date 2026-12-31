@@ -116,6 +116,8 @@ pub enum ProtocolEvent {
         #[serde(default)]
         call_id: String,
         phase: ToolPhase,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        failed: bool,
         name: String,
         detail: String,
     },
@@ -290,6 +292,8 @@ pub enum ProtocolEvent {
     /// answer-approval command with this `id`.
     #[serde(rename = "agent.approval_request")]
     ApprovalRequest {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        call_id: Option<String>,
         session: String,
         id: String,
         kind: ApprovalKind,

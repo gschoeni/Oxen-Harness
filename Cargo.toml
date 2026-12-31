@@ -18,6 +18,7 @@ members = [
     "crates/harness-agent",
     "crates/harness-runtime",
     "crates/harness-host",
+    "crates/harness-rpc",
     "crates/harness-server",
     "crates/harness-review",
     "crates/harness-preview",
@@ -57,6 +58,7 @@ harness-local = { path = "crates/harness-local" }
 harness-theme = { path = "crates/harness-theme" }
 harness-agent = { path = "crates/harness-agent" }
 harness-runtime = { path = "crates/harness-runtime" }
+harness-rpc = { path = "crates/harness-rpc" }
 harness-host = { path = "crates/harness-host" }
 harness-review = { path = "crates/harness-review" }
 harness-preview = { path = "crates/harness-preview" }

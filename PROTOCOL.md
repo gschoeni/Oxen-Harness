@@ -1,5 +1,7 @@
 # The oxen-harness wire protocol
 
+For Paseo or a child process over stdio, see [ACP and native RPC](RPC.md).
+
 How to build a UI on the harness without touching the desktop app: one SSE
 stream of events plus a small REST surface, served by `harness-server` and
 spoken natively by the desktop app (its Tauri events are the same shapes on a

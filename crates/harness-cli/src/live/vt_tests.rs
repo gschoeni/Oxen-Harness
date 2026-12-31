@@ -251,6 +251,7 @@ fn ctrl_o_prints_the_last_result_until_another_conversation_is_resumed() {
     live.begin_turn(&[]);
     live.on_event(
         &AgentEvent::ToolEnd {
+            failed: false,
             call_id: "c1".into(),
             name: "run_shell".into(),
             result: "exit_code: 0\nfirst\nsecond".into(),
@@ -1132,6 +1133,7 @@ fn a_closed_tool_card_leaves_no_void_under_the_spinner() {
     live.flush_paint();
     live.on_event(
         &AgentEvent::ToolEnd {
+            failed: false,
             call_id: "c1".into(),
             name: "run_shell".into(),
             result: "exit_code: 0\n--- stdout ---\nok".into(),

@@ -43,6 +43,7 @@ pub enum AgentEvent {
     },
     /// A tool finished, with its (possibly truncated for display) result.
     ToolEnd {
+        failed: bool,
         call_id: String,
         name: String,
         result: String,

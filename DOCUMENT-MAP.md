@@ -14,6 +14,7 @@ oxen-harness/
   04-backlog.md              — Ideas, links, future exploration. (Tier 2C)
   DOCUMENT-MAP.md            — This file. File index and loading strategy.
   ARCHITECTURE.md            — Crate layering, the lifecycle of a turn, and how to extend.
+  RPC.md                     — Connect Paseo, launch an ACP client or stream native JSONL.
   PROTOCOL.md                — The wire protocol (SSE events + REST) for building UIs on harness-server.
   AGENTS.md                  — The Ralph Wiggum dev loop + project conventions.
   CONTRIBUTING.md            — Contributor front door: orientation, build/verify, what a good change looks like.
@@ -53,6 +54,8 @@ oxen-harness/
                                  examples/context_cost.rs compares prompt and result sizes and times cache diagnostics on synthetic data offline.
     harness-protocol/        — The transport-neutral wire types every UI speaks: the tagged ProtocolEvent enum + command DTOs (serde + JSON Schema); tests/wire.rs is the spec.
     harness-host/            — The transport-agnostic host layer: SessionService (multi-session agent cache, turn driving, question/approval round-trips, model swaps, review/loop runners), generic over an EventSink; the Tauri app and HTTP server are both thin adapters over it.
+    harness-rpc/             — Stdio modes. src/lib.rs dispatches and orders requests, transport.rs bounds frames and queues, wire.rs decodes ACP and native commands, session.rs opens and lists chats, mcp.rs connects client tools, events.rs translates ACP updates and replay.
+    harness-cli/tests/rpc.rs — Process tests with a local scripted model.
     harness-server/          — The agent backend as a standalone HTTP server (axum): REST commands + an SSE protocol-event stream with Last-Event-ID replay; bearer-token auth; see PROTOCOL.md.
     harness-runtime/         — Front-end-agnostic services shared by CLI/desktop: connection settings + secrets (.env), cloud-model catalog, tool prefs + custom tools, skill discovery/prefs/authoring, opt-in Oxen versioning of ~/.oxen-harness,
                                  context_files.rs (AGENTS.md/CLAUDE.md/Cursor/Cline discovery → prompt section + path-scoped rules), rules.json discovery (global + per-project stream rules),
@@ -85,6 +88,7 @@ oxen-harness/
                                  tester that runs the agent's own regex engine), RuleChat (write a rule by talking to the model), RuleSuggestions, starters.ts.
                                  features/settings/PageNav.tsx — the card row linking sibling Settings pages: TeachingNav.tsx (Tools/Skills/Rules) and ModelsNav.tsx (cloud, local, combos; one "Models" rail entry).
   examples/
+    agent.py                 — Dependency-free native RPC streaming and resume example.
     web-chat.html            — Dependency-free single-file web client for the HTTP
                                protocol (SSE + REST); the "build your own UI" demo.
   plans/                     — Actionable execution docs. Pull in per-topic.
@@ -92,6 +96,7 @@ oxen-harness/
     harness-eval-2026-12-22.md — Paired hosted results, offline replay, routing failures and reproduction commands.
     archive/                 — Deprecated plans, kept for historical reference.
   RELEASING.md               — Tag/version strategy + the release walkthrough (both paths).
+  scripts/test-paseo.mjs     — Smoke check using Paseo’s generic ACP provider and a loopback model.
   scripts/harness-replay.py  — Offline model replays against the compiled CLI.
   scripts/                   — Release tooling: version.sh (print), bump-version.sh
                                (rewrite version files + lockfiles), release.sh (tag + push),
@@ -291,7 +296,8 @@ When adding a new file to the project, update this document map.
 | `crates/harness-runtime/src/view_packages.rs` | Reviewed content hashes, local package snapshots and permission manifests. |
 | `crates/harness-host/src/workbench.rs` | Session-scoped host tools, Oxen executors, document and workflow transport API. |
 | `crates/harness-tools/src/views.rs` | Host-neutral list/open/inspect/run workflow tool contracts. |
-| `crates/harness-tools/src/mcp.rs` | Client for MCP servers over streamable HTTP; each server's tools as harness tools. |
+| `crates/harness-tools/src/mcp.rs` | Shared MCP tool registration and streamable HTTP client. |
+| `crates/harness-tools/src/mcp/stdio.rs` | Private MCP helper process, framing and cleanup. |
 | `crates/harness-cli/src/mcp.rs` | Terminal startup: connects the servers in `~/.oxen-harness/mcp.json`. |
 | `crates/harness-tools/src/path_lock.rs` | File-write locks shared by independent agent and UI writers. |
 | `examples/views/notes/` | Ready-to-install plain-JavaScript document view. |

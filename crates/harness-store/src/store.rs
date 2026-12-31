@@ -881,6 +881,25 @@ impl HistoryStore {
         Ok(value)
     }
 
+    /// External clients may reopen native root chats, including empty ones, but never
+    /// imported transcripts or detached subagents.
+    pub fn resumable_workspace(&self, id: &str) -> Result<std::path::PathBuf, HistoryError> {
+        let workspace: String = self
+            .lock()?
+            .query_row(
+                "SELECT workspace FROM sessions WHERE id=?1 AND source='' AND parent_session=''",
+                [id],
+                |row| row.get(0),
+            )
+            .map_err(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => {
+                    HistoryError::SessionNotFound(id.to_owned())
+                }
+                other => HistoryError::Sqlite(other),
+            })?;
+        Ok(workspace.into())
+    }
+
     /// Look up a session's metadata, erroring if it does not exist.
     ///
     /// Used to resume a previous session (restoring its workspace + model).

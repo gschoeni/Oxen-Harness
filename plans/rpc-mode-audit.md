@@ -1,5 +1,7 @@
 # RPC mode audit for Oxen Harness
 
+> This audit predates implementation. See [RPC.md](../RPC.md) for the shipped commands, setup and current scope.
+
 **Recommendation for Paseo** — Ship `oxen-harness acp` as a long-lived stdio
 command using Agent Client Protocol (ACP) v1. Paseo already knows how to run
 [custom ACP providers](https://paseo.sh/docs/providers/custom). This gives

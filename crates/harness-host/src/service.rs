@@ -352,6 +352,18 @@ fn saved_service_tier(
     Ok(saved.filter(|tier| harness_local::limits::service_tiers(model).contains(tier)))
 }
 
+/// Session-scoped choices for a client that owns its model preferences and tools.
+pub struct ExternalClient {
+    pub questions: bool,
+    pub servers: Vec<harness_tools::mcp::Connected>,
+}
+
+/// The outer request may include multiple automatic stages.
+pub struct RunResult {
+    pub text: String,
+    pub stop: Option<harness_agent::TurnStop>,
+}
+
 /// Configures and builds a [`SessionService`].
 pub struct SessionServiceBuilder {
     sink: Arc<dyn EventSink>,
@@ -361,6 +373,7 @@ pub struct SessionServiceBuilder {
     store: Option<Arc<HistoryStore>>,
     client_factory: Option<ClientFactory>,
     hooks: HostHooks,
+    external: Option<ExternalClient>,
 }
 
 impl SessionServiceBuilder {
@@ -406,6 +419,12 @@ impl SessionServiceBuilder {
         self
     }
 
+    /// Run one externally owned chat without writing global model defaults.
+    pub fn external_client(mut self, client: ExternalClient) -> Self {
+        self.external = Some(client);
+        self
+    }
+
     pub fn build(self) -> SessionService {
         SessionService {
             sink: self.sink,
@@ -425,6 +444,7 @@ impl SessionServiceBuilder {
                 })
             }),
             hooks: self.hooks,
+            external: self.external,
             agents: Mutex::new(HashMap::new()),
             current: Mutex::new(None),
             // New chats start on the model the user last used, local ones
@@ -489,6 +509,7 @@ pub struct SessionService {
     pub(crate) workbenches: StdMutex<HashMap<String, Arc<crate::workbench::Workbench>>>,
     /// Host-specific extension points.
     pub hooks: HostHooks,
+    pub(crate) external: Option<ExternalClient>,
     /// Per-session agents — a cache, never the source of truth.
     pub agents: Mutex<HashMap<String, Arc<Mutex<Agent>>>>,
     /// The session the host currently shows.
@@ -599,6 +620,7 @@ impl SessionService {
             store: None,
             client_factory: None,
             hooks: HostHooks::default(),
+            external: None,
         }
     }
 
@@ -692,6 +714,9 @@ impl SessionService {
     /// default for this run and says so in the chat rather than failing the
     /// turn or switch that prompted it.
     async fn remember_last_model(&self, session: &str, model: &str, local: bool) {
+        if self.external.is_some() {
+            return;
+        }
         let changed = if local {
             let mut current = self.local_model.lock().await;
             let changed = current.as_deref() != Some(model);
@@ -1154,11 +1179,23 @@ impl SessionService {
         let workspace = Workspace::new(workspace_root).map_err(|e| e.to_string())?;
         let brave_key = harness_runtime::connection::brave_key_override();
         let mut tools = ToolRegistry::default_for_workspace_with_web_key(workspace, brave_key);
-        tools.register_typed(AskUserTool::new(Arc::new(HostAsker {
-            sink: self.sink.clone(),
-            session: session.to_string(),
-            pending: self.pending_questions.clone(),
-        })));
+        if self.external.as_ref().is_none_or(|client| client.questions) {
+            tools.register_typed(AskUserTool::new(Arc::new(HostAsker {
+                sink: self.sink.clone(),
+                session: session.to_string(),
+                pending: self.pending_questions.clone(),
+            })));
+        }
+        if let Some(client) = &self.external {
+            for server in &client.servers {
+                for tool in &server.tools {
+                    if tools.get(tool.name()).is_some() {
+                        return Err(format!("duplicate MCP tool name {}", tool.name()));
+                    }
+                    tools.register(tool.clone());
+                }
+            }
+        }
         // The agent's view of how well the user knows this codebase (from
         // the study game), so it can pitch its explanations.
         tools.register_typed(harness_study::UnderstandingTool::new(workspace_root));
@@ -1660,11 +1697,16 @@ impl SessionService {
         // Image/video generation: the session's reference registry, the
         // project's shared library, and spend confirmation through the same
         // question bridge `ask_user_question` uses.
-        let asker: Arc<dyn harness_tools::QuestionAsker> = Arc::new(HostAsker {
-            sink: self.sink.clone(),
-            session: session.to_string(),
-            pending: self.pending_questions.clone(),
-        });
+        let asker: Arc<dyn harness_tools::QuestionAsker> =
+            if self.external.as_ref().is_some_and(|c| !c.questions) {
+                Arc::new(NullAsker)
+            } else {
+                Arc::new(HostAsker {
+                    sink: self.sink.clone(),
+                    session: session.to_string(),
+                    pending: self.pending_questions.clone(),
+                })
+            };
         let media_ctx = harness_media::MediaContext::new(
             session,
             workspace_root,
@@ -1755,6 +1797,17 @@ impl SessionService {
             conventions.prompt_section(),
             harness_runtime::project::prompt_section(workspace_root)
         );
+        let mut system_prompt = system_prompt;
+        if let Some(client) = &self.external {
+            for text in client
+                .servers
+                .iter()
+                .filter_map(|s| s.instructions.as_deref())
+            {
+                system_prompt.push_str("\n\nMCP server instructions\n");
+                system_prompt.push_str(text);
+            }
+        }
         let limits = harness_runtime::limits::load();
         Ok(AgentConfig {
             model: model_label.to_string(),
@@ -2024,7 +2077,9 @@ impl SessionService {
         let mut agent = self.new_agent(client, &label, ctx, mode, root)?;
         // The user's last pick was a combo: new chats start on it, as they
         // start on the last model.
-        self.adopt_default_combo(&mut agent).await;
+        if self.external.is_none() {
+            self.adopt_default_combo(&mut agent).await;
+        }
         Ok(agent)
     }
 
@@ -2505,14 +2560,53 @@ impl SessionService {
     /// *stopped* turn ends cleanly too, which is what makes "send now" work:
     /// cancel the turn and whatever was queued for it runs at once.
     async fn execute_turn(&self, session: &str, kind: TurnKind) -> Result<String, String> {
+        self.run_stages(session, kind, &CancellationToken::new())
+            .await
+            .map(|r| r.text)
+    }
+
+    /// Like run_turn, with a caller-owned stop signal active even before setup.
+    pub async fn run_controlled(
+        &self,
+        session: &str,
+        prompt: String,
+        cancel: &CancellationToken,
+    ) -> Result<RunResult, String> {
+        self.run_stages(
+            session,
+            TurnKind::Fresh {
+                prompt,
+                attachments: vec![],
+            },
+            cancel,
+        )
+        .await
+    }
+
+    async fn run_stages(
+        &self,
+        session: &str,
+        kind: TurnKind,
+        request: &CancellationToken,
+    ) -> Result<RunResult, String> {
         let mut kind = kind;
         // An auto combo reviews what a message changed once, not after
         // every turn the review itself sets off.
         let mut reviewed = false;
         loop {
+            if request.is_cancelled() {
+                return Ok(RunResult {
+                    text: String::new(),
+                    stop: None,
+                });
+            }
             let before = self.auto_tree_fingerprint(session);
-            let (result, leftovers, cut_short) = self.execute_one_turn(session, kind).await;
+            let cancel = request.child_token();
+            let (result, leftovers, stop) =
+                self.execute_one_turn(session, kind, cancel.clone()).await;
+            let cut_short = cancel.is_cancelled() || stop.is_some();
             match result {
+                Ok(text) if request.is_cancelled() => return Ok(RunResult { text, stop }),
                 Ok(text) if leftovers.is_empty() => {
                     let changed_tree =
                         before.is_some() && self.auto_tree_fingerprint(session) != before;
@@ -2520,7 +2614,7 @@ impl SessionService {
                         .after_turn(session, changed_tree, reviewed, cut_short)
                         .await;
                     let prompt = match next {
-                        crate::combo::AfterTurn::Wait => return Ok(text),
+                        crate::combo::AfterTurn::Wait => return Ok(RunResult { text, stop }),
                         crate::combo::AfterTurn::Turn(prompt) => prompt,
                         crate::combo::AfterTurn::Review => {
                             reviewed = true;
@@ -2533,7 +2627,7 @@ impl SessionService {
                                     if review.status == "ok" && review.findings == 0 {
                                         self.auto_notice(session, "The review found no problems.");
                                     }
-                                    return Ok(text);
+                                    return Ok(RunResult { text, stop });
                                 }
                                 // The work is done and saved; a review that
                                 // could not run is reported, not fatal.
@@ -2542,7 +2636,7 @@ impl SessionService {
                                         session,
                                         &format!("The automatic review didn't run: {e}"),
                                     );
-                                    return Ok(text);
+                                    return Ok(RunResult { text, stop });
                                 }
                             }
                         }
@@ -2608,7 +2702,12 @@ impl SessionService {
         &self,
         session: &str,
         kind: TurnKind,
-    ) -> (Result<String, String>, Vec<String>, bool) {
+        cancel: CancellationToken,
+    ) -> (
+        Result<String, String>,
+        Vec<String>,
+        Option<harness_agent::TurnStop>,
+    ) {
         let (kind, superseded) = match kind {
             TurnKind::Retry => match self.unsent.lock().await.remove(session) {
                 Some(UnsentTurn {
@@ -2631,7 +2730,7 @@ impl SessionService {
             Ok(arc) => arc,
             Err(e) => {
                 self.keep_unsent(session, superseded, kind).await;
-                return (Err(e), Vec::new(), false);
+                return (Err(e), Vec::new(), None);
             }
         };
         // The user's new message, when the turn has one: a combo's plan
@@ -2644,7 +2743,6 @@ impl SessionService {
         // A fresh stop signal for this turn, registered before anything that
         // can take time (a local model loading, a combo's plan check), so
         // cancel_turn can fire it without waiting on the agent lock.
-        let cancel = CancellationToken::new();
         self.cancels
             .lock()
             .await
@@ -2684,7 +2782,7 @@ impl SessionService {
             Err(e) => {
                 self.cancels.lock().await.remove(session);
                 self.keep_unsent(session, None, kind).await;
-                return (Err(e), Vec::new(), false);
+                return (Err(e), Vec::new(), None);
             }
         };
         // Sending a message is using the model: new chats (and the next
@@ -2762,12 +2860,9 @@ impl SessionService {
                     .map(Option::unwrap_or_default),
             };
             saved_delta = agent.tokens_saved().saturating_sub(saved_before);
-            stopped_early = agent.turn_stop().is_some();
+            stopped_early = agent.turn_stop();
             r
         };
-        // Stopped by the user, or by a budget or loop guard: an auto combo
-        // must not carry on by itself after either.
-        let cut_short = cancel.is_cancelled() || stopped_early;
         stream_batch.flush();
         // The turn is over (finished, stopped, or errored): drop its stop
         // signal so a later cancel can't fire against a stale token, and its
@@ -2806,7 +2901,7 @@ impl SessionService {
                 Err(error)
             }
         };
-        (result, leftovers, cut_short)
+        (result, leftovers, stopped_early)
     }
 
     /// Hold on to the message of a turn that failed before it started, for a

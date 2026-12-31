@@ -69,6 +69,7 @@ impl harness_permissions::CommandApprover for HostApprover {
     ) -> Result<Option<harness_permissions::ApprovalDecision>, String> {
         let (id, rx) = self.pending.register("a", &self.session);
         let event = ProtocolEvent::ApprovalRequest {
+            call_id: request.call_id.clone(),
             session: self.session.clone(),
             id: id.clone(),
             kind: translate::approval_kind(request.kind),

@@ -25,6 +25,18 @@ pub mod session;
 use crate::steer::SteerSignal;
 use session::ShellSession;
 
+tokio::task_local! {
+    /// Scoped to one supervised call so an interrupt cannot hit the next command.
+    pub static STOP: Arc<tokio::sync::Notify>;
+}
+
+async fn stopped() {
+    match STOP.try_with(Arc::clone) {
+        Ok(signal) => signal.notified().await,
+        Err(_) => std::future::pending().await,
+    }
+}
+
 /// Tool name for [`ShellTool`].
 pub const RUN_SHELL_TOOL: &str = "run_shell";
 
@@ -271,10 +283,21 @@ impl TypedTool for ShellTool {
             // While waited on, the command's output streams to the UI.
             tasks.set_foreground(Some(id));
             let timeout_ms = timeout_ms.min(MAX_FOREGROUND_MS);
-            let outcome = self
-                .wait_or_steer(tasks, id, Duration::from_millis(timeout_ms))
-                .await;
+            let outcome = tokio::select! {
+                exit=self.wait_or_steer(tasks,id,Duration::from_millis(timeout_ms))=>Some(exit),
+                _=stopped()=>None,
+            };
             tasks.set_foreground(None);
+            let Some(outcome) = outcome else {
+                tasks.kill(id).await?;
+                tasks
+                    .wait(id, Duration::from_secs(2))
+                    .await
+                    .ok_or_else(|| {
+                        ToolError::Execution(format!("waiting for cancelled task {id}"))
+                    })?;
+                return Err(ToolError::Execution("command cancelled".into()));
+            };
             return match outcome {
                 Waited::Exited => {
                     let (exit, stdout, stderr, overflow) = tasks
