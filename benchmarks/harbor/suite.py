@@ -264,12 +264,26 @@ def planned(jobs, batch, attempts):
     ]
 
 
-def pop_ready(queue, active_tasks):
+def pop_ready(queue, active_tasks, storage, jobs):
     # A resumed batch can have consecutive attempts of one task. The
     # previous worker owns that image through the end of cleanup.
     for i, (_, task) in enumerate(queue):
-        if task not in active_tasks:
+        if task in active_tasks:
+            continue
+        # Simultaneous launches can see the same free space before
+        # Docker allocates any of their working sets.
+        needed = DISK_FLOOR + storage[task] + sum(storage[t] for t in active_tasks)
+        free = shutil.disk_usage(jobs).free
+        if free >= needed:
             return queue.pop(i)
+        if active_tasks:
+            # Leave the queue intact while the controller collects grades.
+            return None
+        raise RuntimeError(
+            f"{task} needs {needed / 1024**3:.1f} GiB including "
+            f"the disk reserve, {free / 1024**3:.1f} GiB free at "
+            f"{jobs}. Resume after making space."
+        )
     return None
 
 
@@ -418,6 +432,8 @@ def execute(args):
         queue = planned(jobs, args.batch, args.attempts)
         storage = {}
         for _, task in queue:
+            if task in storage:
+                continue
             path = args.tasks / task / "task.toml"
             if not path.is_file():
                 raise ValueError(f"Prepare the task directory first. Missing {task}")
@@ -461,26 +477,10 @@ def execute(args):
                     and not failed
                     and not ledger.dispatch_blocker()
                 ):
-                    job = pop_ready(queue, pending.values())
+                    job = pop_ready(queue, pending.values(), storage, jobs)
                     if job is None:
                         break
                     attempt, task = job
-                    # Simultaneous launches can all see the same free space
-                    # before Docker allocates any of their working sets.
-                    needed = DISK_FLOOR + storage[task] + sum(
-                        storage[t] for t in pending.values()
-                    )
-                    free = shutil.disk_usage(jobs).free
-                    if free < needed:
-                        if not pending:
-                            raise RuntimeError(
-                                f"{task} needs {needed / 1024**3:.1f} GiB including "
-                                f"the disk reserve, {free / 1024**3:.1f} GiB free at "
-                                f"{jobs}. Resume after making space."
-                            )
-                        # Keep collecting grades and recheck after cleanup.
-                        queue.insert(0, job)
-                        break
                     work = pool.submit(run_trial, attempt, task, port, token)
                     pending[work] = task
                 if not pending:

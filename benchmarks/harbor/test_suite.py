@@ -414,9 +414,17 @@ class SuiteTests(unittest.TestCase):
         self.assertEqual(self.serve.call_args.kwargs["model_concurrency"], 1)
         self.assertCountEqual([c.args[2] for c in run.call_args_list], list(tasks))
 
-    def test_resume_keeps_two_attempts_of_one_image_from_overlapping(self):
+    @patch("suite.shutil.disk_usage")
+    def test_resume_keeps_two_attempts_of_one_image_from_overlapping(self, usage):
         queue = [(2, "slow"), (2, "ready"), (3, "slow")]
-        self.assertEqual(suite.pop_ready(queue, {"slow"}), (2, "ready"))
-        self.assertIsNone(suite.pop_ready(queue, {"slow"}))
-        self.assertEqual(suite.pop_ready(queue, set()), (2, "slow"))
+        storage = {"slow": 100, "ready": 200}
+        usage.return_value.free = suite.DISK_FLOOR + 299
+        self.assertIsNone(suite.pop_ready(queue, {"slow"}, storage, self.jobs))
+        self.assertEqual(queue, [(2, "slow"), (2, "ready"), (3, "slow")])
+        usage.return_value.free += 1
+        self.assertEqual(
+            suite.pop_ready(queue, {"slow"}, storage, self.jobs), (2, "ready")
+        )
+        self.assertIsNone(suite.pop_ready(queue, {"slow"}, storage, self.jobs))
+        self.assertEqual(suite.pop_ready(queue, set(), storage, self.jobs), (2, "slow"))
         self.assertEqual(queue, [(3, "slow")])

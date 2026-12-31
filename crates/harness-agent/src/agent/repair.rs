@@ -219,31 +219,26 @@ fn nested_json(text: &str) -> Option<Value> {
     if let Ok(value) = serde_json::from_str(text) {
         return Some(value);
     }
-    let mut escaped = false;
     let mut quoted = false;
     let mut fixed = String::with_capacity(text.len());
-    for ch in text.chars() {
-        if escaped {
-            escaped = false;
-        } else if ch == '"' {
-            quoted = !quoted;
-        } else if quoted {
-            match ch {
-                '\\' => escaped = true,
-                '\t' | '\r' | '\n' => fixed.push('\\'),
-                _ => {}
+    let mut chars = text.chars();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '"' => {
+                quoted = !quoted;
+                fixed.push(ch);
             }
-            if !escaped && matches!(ch, '\t' | '\r' | '\n') {
-                fixed.push(match ch {
-                    '\t' => 't',
-                    '\r' => 'r',
-                    _ => 'n',
-                });
-                continue;
+            '\\' if quoted => {
+                fixed.push(ch);
+                fixed.push(chars.next()?);
             }
+            '\t' if quoted => fixed.push_str("\\t"),
+            '\r' if quoted => fixed.push_str("\\r"),
+            '\n' if quoted => fixed.push_str("\\n"),
+            _ => fixed.push(ch),
         }
-        fixed.push(ch);
     }
+    // Invalid syntax stays on the original tool error path.
     serde_json::from_str(&fixed).ok()
 }
 

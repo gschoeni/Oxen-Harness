@@ -262,28 +262,9 @@ def serve(
             except ValueError:
                 self.send_error(400)
                 return
-            # A different worker's backoff should not consume this client's
-            # retries. Share the admission deadline and release capacity
-            # while waiting. Recheck after every acquisition.
-            queued = monotonic()
-            deadline = queued + queue_timeout
-            while slots.acquire(timeout=max(0, deadline - monotonic())):
-                remaining = cooldown.remaining()
-                if not remaining:
-                    try:
-                        error, delay = self.forward(label, data, queued)
-                    finally:
-                        slots.release()
-                    break
-                slots.release()
-                if remaining >= deadline - monotonic():
-                    error, delay = 429, remaining
-                    break
-                sleep(remaining)
-            else:
-                error, delay = 429, None
             # The caller can retry as soon as it sees a rejection. Settle
             # the previous reservation before making that retry possible.
+            error, delay = self.admit(label, data)
             if error is not None:
                 if delay is None:
                     self.send_error(error)
@@ -292,6 +273,26 @@ def serve(
                     self.send_header("Retry-After", str(delay))
                     self.send_header("Content-Length", "0")
                     self.end_headers()
+
+        def admit(self, label, data):
+            # A different worker's backoff should not consume this client's
+            # retries. Share one deadline for both waits, with no slot or
+            # reservation held during a cooldown.
+            queued = monotonic()
+            deadline = queued + queue_timeout
+            while slots.acquire(timeout=max(0, deadline - monotonic())):
+                try:
+                    remaining = cooldown.remaining()
+                    if not remaining:
+                        return self.forward(label, data, queued)
+                finally:
+                    slots.release()
+                if remaining >= deadline - monotonic():
+                    return 429, remaining
+                sleep(remaining)
+                if monotonic() >= deadline:
+                    return 429, cooldown.remaining() or None
+            return 429, None
 
         def forward(self, label, data, queued) -> tuple[int | None, int | None]:
             forwarded = monotonic()

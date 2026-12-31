@@ -259,7 +259,7 @@ class MeterTests(unittest.TestCase):
                 return_value=httpx.Client(transport=httpx.MockTransport(respond)),
             ),
             patch("meter.monotonic", side_effect=lambda: now),
-            patch("meter.sleep", side_effect=advance, create=True),
+            patch("meter.sleep", side_effect=advance),
         ):
             ledger = Ledger(Path(tmp) / "ledger", 3)
             with serve(ledger, model_concurrency=1) as (port, token):
