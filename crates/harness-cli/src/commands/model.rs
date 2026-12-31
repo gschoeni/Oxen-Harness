@@ -157,7 +157,7 @@ pub(crate) fn refresh_catalog_in_background() {
 }
 
 /// `/model [id]` — switch models. With no argument, opens the interactive
-/// picker over the cloud catalog + installed local models (current one
+/// picker over saved combos, cloud and installed local models (current one
 /// marked, each with its price — free for local, per-million-token rates for
 /// cloud); its "type my own answer" row takes a brand-new id. An id we've
 /// never seen is saved as a custom catalog entry so it shows up in the picker
@@ -228,15 +228,17 @@ pub(crate) async fn handle_repl(rest: Option<String>, agent: &mut Agent, ui: &Ui
             match picker::select(ui, "Model or combo", &question, &options, false)? {
                 Some(sel) => {
                     let label = sel.into_iter().next().unwrap_or_default();
-                    if let Some(arg) = crate::combo::menu_argument(&label) {
+                    if let Some(arg) = crate::combo::menu_argument(&label, &options) {
                         return crate::combo::handle_repl(Some(arg), agent, ui).await;
                     }
                     label
                 }
-                // Cancelled, or no interactive terminal (piped input) — just
-                // report the current model like `/model` always did there.
                 None => {
-                    yoked(agent.model());
+                    // Keep piped input useful and let Esc dismiss the card quietly.
+                    use std::io::IsTerminal;
+                    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+                        yoked(agent.model());
+                    }
                     return Ok(());
                 }
             }
@@ -843,6 +845,20 @@ mod tests {
             },
             local,
         }
+    }
+
+    #[test]
+    fn typing_a_saved_name_on_the_model_card_does_not_create_a_model() {
+        let options = [
+            Choice::new("Combo · Team", "plan planner"),
+            Choice::new("Combo · fast", "implement coder"),
+            Choice::new("fast", "cloud"),
+        ];
+        let arg = |label| crate::combo::menu_argument(label, &options);
+        assert_eq!(arg("team").as_deref(), Some("use Team"));
+        assert_eq!(arg("Combo · fast").as_deref(), Some("use fast"));
+        assert_eq!(arg("fast"), None);
+        assert_eq!(arg("custom-id"), None);
     }
 
     #[test]

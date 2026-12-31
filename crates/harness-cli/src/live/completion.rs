@@ -150,12 +150,7 @@ impl Live {
                 .to_string();
             (
                 format!("{cmd} picker {}/{}", current + 1, total),
-                if !st.navigated
-                    && matches!(
-                        parse_command(&text),
-                        Command::Model(None) | Command::Combo(None)
-                    )
-                {
+                if !st.navigated && matches!(text.trim(), "/model" | "/combo" | "/combos") {
                     "tab/↑↓ choose · enter opens menu"
                 } else {
                     "tab/↑↓ choose · enter run"
@@ -269,10 +264,10 @@ impl Live {
             .iter()
             .find(|spec| spec.matches(cmd))
             .map(|spec| &spec.completer);
-        match parts.next() {
+        match (parts.next(), completer) {
             // Still typing the command word — match against the command list,
             // built-ins first, then the workspace's custom commands.
-            None => (
+            (None, _) => (
                 SLASH_COMMANDS
                     .iter()
                     .filter(|spec| spec.name.starts_with(cmd))
@@ -291,7 +286,7 @@ impl Live {
             // `/model <partial>` — complete model names (cloud + local). Match on
             // both the API id and the friendly display name so typing "sonnet" or
             // "qwen" narrows to what a human remembers.
-            Some(arg) if matches!(completer, Some(ArgCompleter::Models)) => {
+            (Some(arg), Some(ArgCompleter::Models)) => {
                 let typed = arg.trim();
                 let needle = typed.to_lowercase();
                 if matches!(needle.split_whitespace().next(), Some("role" | "roles")) {
@@ -338,7 +333,7 @@ impl Live {
                     if self.meters.as_ref().is_some_and(|m| m.stage.is_some()) {
                         combos.push(CompletionItem::new(
                             "/combo off",
-                            "Back to one model",
+                            crate::combo::OFF,
                             "return to the original model",
                         ));
                     }
@@ -374,21 +369,21 @@ impl Live {
                 }
                 (items, true)
             }
-            Some(arg) if matches!(completer, Some(ArgCompleter::Combos(_))) => {
-                let Some(ArgCompleter::Combos(commands)) = completer else {
-                    return (Vec::new(), false);
-                };
+            // Keep command arguments intact even when a saved name begins
+            // with a command word. Such names are selectable via /combo use.
+            (Some(arg), Some(ArgCompleter::Combos(choices) | ArgCompleter::Static(choices))) => {
                 let needle = arg.trim().to_lowercase();
-                let word = needle.split_whitespace().next().unwrap_or("");
-                let is_command = commands.iter().any(|(name, _)| *name == word)
-                    || matches!(word, "use" | "none" | "ls" | "remove" | "delete");
-                let mut items = if is_command && !needle.is_empty() {
-                    Vec::new()
-                } else {
-                    self.combo_candidates(&needle)
-                };
+                let mut items = Vec::new();
+                if matches!(completer, Some(ArgCompleter::Combos(_))) {
+                    let word = needle.split_whitespace().next().unwrap_or("");
+                    let command = choices.iter().any(|(name, _)| *name == word)
+                        || matches!(word, "use" | "none" | "ls" | "remove" | "delete");
+                    if !command {
+                        items = self.combo_candidates(&needle);
+                    }
+                }
                 items.extend(
-                    commands
+                    choices
                         .iter()
                         .filter(|(name, _)| name.starts_with(&needle))
                         .map(|(name, desc)| {
@@ -397,21 +392,7 @@ impl Live {
                 );
                 (items, true)
             }
-            // A fixed-choice argument (`/compression <partial>`, `/permissions
-            // <partial>`) — pick one of the registry's declared modes. The
-            // replacement keeps the alias as typed (`/compress audit`).
-            Some(arg) => {
-                let Some(ArgCompleter::Static(choices)) = completer else {
-                    return (Vec::new(), false);
-                };
-                let needle = arg.trim().to_lowercase();
-                let items = choices
-                    .iter()
-                    .filter(|(m, _)| m.starts_with(&needle))
-                    .map(|(m, desc)| CompletionItem::new(format!("{cmd} {m}"), *m, *desc))
-                    .collect();
-                (items, true)
-            }
+            _ => (Vec::new(), false),
         }
     }
 

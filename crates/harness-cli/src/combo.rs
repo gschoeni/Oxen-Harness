@@ -914,7 +914,7 @@ fn build_interactively(agent: &Agent, name: Option<&str>, ui: &Ui) -> Result<Opt
     Ok(Some(combo))
 }
 
-const USAGE: &str = "usage: /combo [NAME | off | list | show | new [NAME] [plan=MODEL …] \
+const USAGE: &str = "usage: /combo [NAME | use NAME | off | list | show | new [NAME] [plan=MODEL …] \
     | steps [plan+implement+review] | stage STAGE | auto on|off | smart on|off | cap DOLLARS|off | rm NAME]";
 
 /// `/combo`: pick, build, inspect or leave a combo.
@@ -990,12 +990,13 @@ pub(crate) async fn handle_repl(rest: Option<String>, agent: &mut Agent, ui: &Ui
             }
             Ok(())
         }
-        ("use", name) if !name.is_empty() => {
-            let (combo, saved) = resolve(agent, name)?;
-            use_combo(agent, combo, saved, ui).await
-        }
         _ => {
-            let (combo, saved) = resolve(agent, rest.trim())?;
+            let name = if word.eq_ignore_ascii_case("use") && !tail.is_empty() {
+                tail
+            } else {
+                rest.trim()
+            };
+            let (combo, saved) = resolve(agent, name)?;
             use_combo(agent, combo, saved, ui).await
         }
     }
@@ -1151,7 +1152,7 @@ pub(crate) fn saved_choices(files: &Files, current: Option<&str>) -> Vec<Choice>
 }
 
 pub(crate) const NEW: &str = "+ New combo…";
-const OFF: &str = "Back to one model";
+pub(crate) const OFF: &str = "Back to one model";
 const STEPS: &str = "Edit combo steps…";
 pub(crate) const PREFIX: &str = "Combo · ";
 
@@ -1170,7 +1171,18 @@ pub(crate) fn menu(agent: &Agent, current: Option<&ChatCombo>) -> Vec<Choice> {
 }
 
 /// Labels for actions are distinct from saved names, even a combo named "off".
-pub(crate) fn menu_argument(label: &str) -> Option<String> {
+pub(crate) fn menu_argument(answer: &str, options: &[Choice]) -> Option<String> {
+    // The free-text row also accepts a bare combo name. An exact model
+    // label wins, just as it does in the live composer.
+    let label = if options.iter().any(|row| row.label == answer) {
+        answer
+    } else {
+        let wanted = format!("{PREFIX}{answer}");
+        &options
+            .iter()
+            .find(|row| row.label.eq_ignore_ascii_case(&wanted))?
+            .label
+    };
     match label {
         NEW => Some("new".into()),
         OFF => Some("off".into()),
@@ -1203,7 +1215,7 @@ fn pick(agent: &Agent, ui: &Ui) -> Result<Option<String>> {
     Ok(picked
         .into_iter()
         .next()
-        .map(|label| menu_argument(&label).unwrap_or_else(|| format!("use {label}"))))
+        .map(|label| menu_argument(&label, &options).unwrap_or_else(|| format!("use {label}"))))
 }
 
 /// The combo run around one headless prompt: plan (when enabled),
@@ -1333,11 +1345,11 @@ mod tests {
         let options = menu(&agent, Some(&current));
         let args: Vec<_> = options
             .iter()
-            .filter_map(|row| menu_argument(&row.label))
+            .filter_map(|row| menu_argument(&row.label, &options))
             .collect();
         assert_eq!(args, ["use off", "new", "steps", "off"]);
         assert_eq!(options.last().unwrap().description, "original");
-        assert_eq!(menu_argument("off"), None);
+        assert_eq!(menu_argument("off", &options).as_deref(), Some("use off"));
     }
 
     #[test]
