@@ -109,22 +109,22 @@ impl<'a> Catalog<'a> {
                     || row.description.to_lowercase().contains(&needle)
             })
             .collect();
-        self.matches.sort_by_key(|row| {
+        // An exact model ID wins, then a combo name, then prefix matches.
+        // A literal ID that would resolve to the same choice is redundant.
+        let combo = format!("{}{typed}", crate::combo::PREFIX);
+        let rank = |row: &&Choice| {
             if row.label == typed {
                 0
-            } else if row
-                .label
-                .strip_prefix(crate::combo::PREFIX)
-                .is_some_and(|s| s.eq_ignore_ascii_case(typed))
-            {
+            } else if row.label.eq_ignore_ascii_case(&combo) {
                 1
             } else if row.label.to_lowercase().starts_with(&needle) {
                 2
             } else {
                 3
             }
-        });
-        self.custom = !typed.is_empty() && !self.matches.iter().any(|r| r.label == typed);
+        };
+        self.matches.sort_by_cached_key(rank);
+        self.custom = !typed.is_empty() && self.matches.first().is_none_or(|row| rank(row) > 1);
         self.cursor = if typed.is_empty() { self.initial } else { 0 };
     }
 
@@ -216,16 +216,18 @@ impl<'a> Catalog<'a> {
             ui.cream(&fit_tail(&self.query, cap))
         };
         lines.push(format!("  {bar}  {}  {}▏", ui.accent(&count), query));
+        // Allow the focused row to expand without pushing the cursor or
+        // key hints out of view. Other rows always take a single line.
+        let details = self
+            .matches
+            .get(self.cursor)
+            .filter(|row| {
+                height >= 11 && str_width(&row.label) + str_width(&row.description) + 10 > room
+            })
+            .map(|row| super::wrap(&row.description, room.saturating_sub(2)))
+            .unwrap_or_default();
+        let details = &details[..details.len().min(2)];
         let mut foot = Vec::new();
-        if height >= 11 {
-            if let Some(row) = self.matches.get(self.cursor) {
-                if str_width(&row.label) + str_width(&row.description) + 10 > room {
-                    for line in super::wrap(&row.description, room).into_iter().take(2) {
-                        foot.push(format!("  {bar}  {}", ui.dim(&line)));
-                    }
-                }
-            }
-        }
         if height >= 5 {
             let esc = if self.query.is_empty() {
                 "esc cancel"
@@ -247,7 +249,9 @@ impl<'a> Catalog<'a> {
         if height >= 7 {
             foot.push(bottom);
         }
-        let page = height.saturating_sub(lines.len() + foot.len() + 1).max(1);
+        let page = height
+            .saturating_sub(lines.len() + foot.len() + details.len() + 1)
+            .max(1);
         let window = centered_window(self.cursor, self.len(), page);
         let from = lines.len();
         let keep = Keep {
@@ -264,7 +268,7 @@ impl<'a> Catalog<'a> {
             };
             let prefix = format!("{pointer} {number}");
             let body = match self.matches.get(i) {
-                Some(row) if selected && foot.len() > 2 => row.label.clone(),
+                Some(row) if selected && !details.is_empty() => row.label.clone(),
                 Some(row) => format!("{}  — {}", row.label, row.description),
                 None => format!("Use ID  — {}", self.query.trim()),
             };
@@ -282,6 +286,13 @@ impl<'a> Catalog<'a> {
                 ui.cream(&row)
             };
             lines.push(format!("  {bar}  {styled}"));
+            if selected {
+                lines.extend(
+                    details
+                        .iter()
+                        .map(|line| format!("  {bar}    {}", ui.dim(line))),
+                );
+            }
         }
         lines.extend(foot);
         View { lines, keep, page }
@@ -411,7 +422,21 @@ mod tests {
         )];
         let list = Catalog::new(&choices, 0);
         let view = list.render(&Ui::plain(), "Model", "Choose", 80, 24);
-        assert!(view.lines.join(" ").contains("$15/M out"));
+        assert!(view.lines[view.keep.focus + 1].contains("$15/M out"));
+    }
+
+    #[test]
+    fn a_bare_combo_name_does_not_offer_a_misleading_custom_id() {
+        let choices = [
+            Choice::new("Combo · Team", "plan"),
+            Choice::new("other", "cloud"),
+        ];
+        let mut list = Catalog::new(&choices, 0);
+        list.handle(Event::Paste("team".into()), 6);
+        assert_eq!(list.len(), 1);
+        press(&mut list, KeyCode::Backspace);
+        press(&mut list, KeyCode::End);
+        assert!(matches!(press(&mut list, KeyCode::Enter), Outcome::Submit(v) if v == ["tea"]));
     }
 
     #[test]

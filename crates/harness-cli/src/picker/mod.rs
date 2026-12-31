@@ -17,6 +17,7 @@
 //!   inline completion picker.
 //! - [`card`] — the framed-card skin, raw-mode ownership, and the
 //!   redraw-in-place block drawing.
+//! - [`catalog`] — searchable single-model selection and scrolling.
 //! - [`input`] — the card-framed free-text/masked input prompt (`/auth`, the
 //!   Brave key).
 //!

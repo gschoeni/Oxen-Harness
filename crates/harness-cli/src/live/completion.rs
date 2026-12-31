@@ -89,6 +89,15 @@ impl CompletionState {
         self.navigated = true;
     }
 
+    fn scroll(&mut self, down: bool, amount: usize) {
+        let next = if down {
+            (self.highlight() + amount).min(self.items.len() - 1)
+        } else {
+            self.highlight().saturating_sub(amount)
+        };
+        self.highlight_row(next);
+    }
+
     /// The highlighted row (0 until navigation touches it), clamped in-range.
     fn highlight(&self) -> usize {
         self.index
@@ -158,13 +167,7 @@ impl Live {
         let Some(st) = self.completion.as_mut().filter(|st| st.picker) else {
             return false;
         };
-        let page = st.window(room).len();
-        let next = if key.code == KeyCode::PageDown {
-            (st.highlight() + page).min(st.items.len() - 1)
-        } else {
-            st.highlight().saturating_sub(page)
-        };
-        st.highlight_row(next);
+        st.scroll(key.code == KeyCode::PageDown, st.window(room).len());
         true
     }
 
@@ -186,12 +189,7 @@ impl Live {
         let Some(st) = self.completion.as_mut().filter(|st| st.picker) else {
             return false;
         };
-        let next = if down {
-            (st.highlight() + 1).min(st.items.len() - 1)
-        } else {
-            st.highlight().saturating_sub(1)
-        };
-        st.highlight_row(next);
+        st.scroll(down, 1);
         true
     }
 
