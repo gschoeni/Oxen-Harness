@@ -1141,6 +1141,31 @@ mod tests {
         assert_eq!(files.seen_ranges(&file), [(2, 2)]);
     }
 
+    #[tokio::test]
+    async fn stringified_edits_preserve_literal_whitespace_and_require_a_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("table.tsv");
+        std::fs::write(&file, "a\t1\nb\t2\n").unwrap();
+        let edit = r#"{"path":"table.tsv","edits":"[{\"old_string\":\"a\t1\nb\t2\",\"new_string\":\"a\t3\nb\t4\"}]"}"#;
+        let (server, mocks) = scripted_server(&[
+            ("blind", "edit_file", edit),
+            ("read", "read_file", r#"{"path":"table.tsv"}"#),
+            ("edit", "edit_file", edit),
+        ])
+        .await;
+        let tools =
+            ToolRegistry::default_for_workspace(harness_tools::Workspace::new(dir.path()).unwrap());
+        let (mut agent, store, session) = agent_with(server.url(), tools, None);
+        agent.run_turn("go", |_| {}).await.unwrap();
+        for m in mocks {
+            m.assert_async().await;
+        }
+        let results = tool_results(&store, &session);
+        assert!(results[0].contains("before editing"), "{results:?}");
+        assert!(results[2].contains(COERCED_NOTE));
+        assert_eq!(std::fs::read_to_string(file).unwrap(), "a\t3\nb\t4\n");
+    }
+
     /// A payload under the wrong key (`input` for `command`) is adopted by
     /// the schema repair — and the repaired call is gated like any other,
     /// so `git push --force` is refused while `ls` runs with the coercion

@@ -212,6 +212,41 @@ fn adopt_single_string_field(schema: &Value, args: &mut Value) -> bool {
     true
 }
 
+/// Decoding the outer call can leave raw whitespace inside strings in a
+/// second layer of JSON. Preserve its exact value and require a complete
+/// document. Dropping a partial member here could change a batch of edits.
+fn nested_json(text: &str) -> Option<Value> {
+    if let Ok(value) = serde_json::from_str(text) {
+        return Some(value);
+    }
+    let mut escaped = false;
+    let mut quoted = false;
+    let mut fixed = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if escaped {
+            escaped = false;
+        } else if ch == '"' {
+            quoted = !quoted;
+        } else if quoted {
+            match ch {
+                '\\' => escaped = true,
+                '\t' | '\r' | '\n' => fixed.push('\\'),
+                _ => {}
+            }
+            if !escaped && matches!(ch, '\t' | '\r' | '\n') {
+                fixed.push(match ch {
+                    '\t' => 't',
+                    '\r' => 'r',
+                    _ => 'n',
+                });
+                continue;
+            }
+        }
+        fixed.push(ch);
+    }
+    serde_json::from_str(&fixed).ok()
+}
+
 /// Coerce one value toward its schema, recursing into objects and arrays.
 fn coerce_value(schema: &Value, value: &mut Value) -> bool {
     let Some(kind) = schema_type(schema) else {
@@ -224,7 +259,7 @@ fn coerce_value(schema: &Value, value: &mut Value) -> bool {
             };
             if let Value::String(text) = value {
                 // A JSON document sent as a string.
-                if let Ok(parsed @ Value::Object(_)) = serde_json::from_str::<Value>(text) {
+                if let Some(parsed @ Value::Object(_)) = nested_json(text) {
                     *value = parsed;
                     coerce_value(schema, value);
                     return true;
@@ -244,7 +279,7 @@ fn coerce_value(schema: &Value, value: &mut Value) -> bool {
         }
         "array" => {
             if let Value::String(text) = value {
-                if let Ok(parsed @ Value::Array(_)) = serde_json::from_str::<Value>(text) {
+                if let Some(parsed @ Value::Array(_)) = nested_json(text) {
                     *value = parsed;
                     coerce_value(schema, value);
                     return true;
@@ -402,6 +437,33 @@ mod tests {
             fixed,
             json!({"edits": [{"old_string": "a", "replace_all": true}], "opts": {"deep": false}})
         );
+    }
+
+    #[test]
+    fn nested_json_whitespace_preserves_escapes_and_plain_text() {
+        let args = json!({
+            "opts": "{\n \"label\": \"🦀\\\"x\r\n\t\\\\end\", \"deep\": \"yes\"\n}",
+            "path": "[\"a\tb\"]"
+        });
+        let fixed = coerce_to_schema(&schema(), &args).unwrap();
+        assert_eq!(
+            fixed["opts"],
+            json!({"label": "🦀\"x\r\n\t\\end", "deep": true})
+        );
+        assert_eq!(fixed["path"], args["path"]);
+    }
+
+    #[test]
+    fn malformed_or_wrong_shape_nested_json_stays_rejected() {
+        for text in [
+            "[\"a\tb\"",
+            "[\"a\\\nb\"]",
+            "[\"a\0b\"]",
+            "{\"x\":\"a\tb\"}",
+            "[1\t2]",
+        ] {
+            assert!(coerce_to_schema(&schema(), &json!({"edits": text})).is_none());
+        }
     }
 
     #[test]
