@@ -233,6 +233,55 @@ class MeterTests(unittest.TestCase):
                 self.assertEqual(rows[-1]["origin"], "transport")
                 self.assertEqual(ledger.spent, 2)
 
+    def test_short_shared_backoff_does_not_spend_another_clients_retry(self):
+        now = 100
+        calls = []
+
+        def respond(request):
+            nonlocal now
+            calls.append(now)
+            if len(calls) == 1:
+                raise httpx.ConnectError("offline", request=request)
+            now += 0.25
+            return httpx.Response(529)
+
+        def advance(seconds):
+            nonlocal now
+            self.assertEqual(ledger.spent, 1)
+            now += seconds
+
+        with (
+            TemporaryDirectory() as tmp,
+            httpx.Client(trust_env=False, timeout=5) as guest,
+            patch.dict("os.environ", {"OXEN_API_KEY": "fake"}),
+            patch(
+                "meter.httpx.Client",
+                return_value=httpx.Client(transport=httpx.MockTransport(respond)),
+            ),
+            patch("meter.monotonic", side_effect=lambda: now),
+            patch("meter.sleep", side_effect=advance, create=True),
+        ):
+            ledger = Ledger(Path(tmp) / "ledger", 3)
+            with serve(ledger, model_concurrency=1) as (port, token):
+                for job, status in [("writer", 502), ("reader", 529)]:
+                    response = guest.post(
+                        f"http://127.0.0.1:{port}/{job}/v1/chat/completions",
+                        json={
+                            "model": MODEL,
+                            "stream": True,
+                            "reasoning_effort": "low",
+                            "max_tokens": 10,
+                        },
+                        headers={"Authorization": "Bearer " + token},
+                    )
+                    self.assertEqual(response.status_code, status)
+            self.assertEqual(calls, [100, 101])
+            rows = list(map(json.loads, ledger.path.read_text().splitlines()))
+            self.assertEqual(len(rows), 4)
+            self.assertEqual(rows[-1]["queue_ms"], 1000)
+            self.assertEqual(rows[-1]["forward_ms"], 250)
+            self.assertEqual(ledger.spent, 1)
+
     def test_long_provider_delays_stop_new_jobs_instead_of_burning_the_queue(self):
         with TemporaryDirectory() as tmp:
             ledger = Ledger(Path(tmp) / "ledger.jsonl", 5)

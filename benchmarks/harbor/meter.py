@@ -10,7 +10,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from time import monotonic
+from time import monotonic, sleep
 
 import httpx
 
@@ -171,8 +171,12 @@ class Ledger:
         with self.lock:
             return self.budget.summary()
 
-    def _record(self, label, code, amount, *, transport_error=False):
+    def _record(self, label, code, amount, *, transport_error=False, timing=None):
         row = {"job": label, "status": code, "charge": amount}
+        if timing is not None:
+            queued, forwarded = timing
+            row["queue_ms"] = round((forwarded - queued) * 1000)
+            row["forward_ms"] = round((monotonic() - forwarded) * 1000)
         # A local connection failure is also presented to the client as a 502.
         # Exception text can include private URLs. Persist only the distinction.
         if code in GATEWAY_ERRORS:
@@ -192,10 +196,16 @@ class Ledger:
             self.budget.unsettled += RESERVE
             return True
 
-    def finish(self, label, status, amount, delay=None, *, transport_error=False):
+    def finish(
+        self, label, status, amount, delay=None, *, transport_error=False, timing=None
+    ):
         with self.lock:
             self._record(
-                label, status, amount - RESERVE, transport_error=transport_error
+                label,
+                status,
+                amount - RESERVE,
+                transport_error=transport_error,
+                timing=timing,
             )
             self.budget.unsettled -= RESERVE
             if status in GATEWAY_ERRORS:
@@ -252,18 +262,26 @@ def serve(
             except ValueError:
                 self.send_error(400)
                 return
-            # Hold a slot through the final stream event. Waiting for one
-            # must never create a charge or exhaust the shared budget.
-            if not slots.acquire(timeout=queue_timeout):
-                self.send_error(429)
-                return
-            try:
-                if remaining := cooldown.remaining():
-                    error, delay = 429, remaining
-                else:
-                    error, delay = self.forward(label, data)
-            finally:
+            # A different worker's backoff should not consume this client's
+            # retries. Share the admission deadline and release capacity
+            # while waiting. Recheck after every acquisition.
+            queued = monotonic()
+            deadline = queued + queue_timeout
+            while slots.acquire(timeout=max(0, deadline - monotonic())):
+                remaining = cooldown.remaining()
+                if not remaining:
+                    try:
+                        error, delay = self.forward(label, data, queued)
+                    finally:
+                        slots.release()
+                    break
                 slots.release()
+                if remaining >= deadline - monotonic():
+                    error, delay = 429, remaining
+                    break
+                sleep(remaining)
+            else:
+                error, delay = 429, None
             # The caller can retry as soon as it sees a rejection. Settle
             # the previous reservation before making that retry possible.
             if error is not None:
@@ -275,7 +293,8 @@ def serve(
                     self.send_header("Content-Length", "0")
                     self.end_headers()
 
-        def forward(self, label, data) -> tuple[int | None, int | None]:
+        def forward(self, label, data, queued) -> tuple[int | None, int | None]:
+            forwarded = monotonic()
             if not ledger.reserve(label):
                 return 402, None
             status = None
@@ -332,6 +351,7 @@ def serve(
                     charge(code, usage),
                     delay,
                     transport_error=status is None,
+                    timing=(queued, forwarded),
                 )
                 if trial:
                     trial.end(code)

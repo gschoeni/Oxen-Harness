@@ -44,6 +44,7 @@ EXCLUDED = {
     "protein-assembly",
 }
 MODEL = "deepseek-v4-1-flash"
+DISK_FLOOR = 16 * 1024**3
 
 
 @cache
@@ -415,9 +416,15 @@ def execute(args):
             jobs, args.batch, Path(os.environ["OXEN_HARBOR_BINARY"]), args.attempts
         )
         queue = planned(jobs, args.batch, args.attempts)
+        storage = {}
         for _, task in queue:
-            if not (args.tasks / task / "task.toml").is_file():
+            path = args.tasks / task / "task.toml"
+            if not path.is_file():
                 raise ValueError(f"Prepare the task directory first. Missing {task}")
+            size = tomllib.loads(path.read_text())["environment"].get("storage_mb", 0)
+            if type(size) is not int or size < 0:
+                raise ValueError(f"Invalid environment.storage_mb in {path}")
+            storage[task] = size * 1024**2
         ledger = Ledger(jobs / (args.batch + ".jsonl"), args.budget_usd)
         live = {}
 
@@ -454,14 +461,26 @@ def execute(args):
                     and not failed
                     and not ledger.dispatch_blocker()
                 ):
-                    if shutil.disk_usage(jobs).free < 16 * 1024**3:
-                        raise RuntimeError(
-                            "Less than 16 GiB free. Resume after making space."
-                        )
                     job = pop_ready(queue, pending.values())
                     if job is None:
                         break
                     attempt, task = job
+                    # Simultaneous launches can all see the same free space
+                    # before Docker allocates any of their working sets.
+                    needed = DISK_FLOOR + storage[task] + sum(
+                        storage[t] for t in pending.values()
+                    )
+                    free = shutil.disk_usage(jobs).free
+                    if free < needed:
+                        if not pending:
+                            raise RuntimeError(
+                                f"{task} needs {needed / 1024**3:.1f} GiB including "
+                                f"the disk reserve, {free / 1024**3:.1f} GiB free at "
+                                f"{jobs}. Resume after making space."
+                            )
+                        # Keep collecting grades and recheck after cleanup.
+                        queue.insert(0, job)
+                        break
                     work = pool.submit(run_trial, attempt, task, port, token)
                     pending[work] = task
                 if not pending:

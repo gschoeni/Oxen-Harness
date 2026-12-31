@@ -321,6 +321,70 @@ class SuiteTests(unittest.TestCase):
                 {"scored": 1, "passes": 0, "ungraded": 1},
             )
 
+    def test_declared_storage_limits_overlap_without_skipping_work(self):
+        args = self.simulated_batch(
+            dict.fromkeys(["alpha", "beta"], "deep-swe"), workers=2
+        )
+        for task in ["alpha", "beta"]:
+            with (self.jobs / task / "task.toml").open("a") as config:
+                config.write("\nstorage_mb=3072\n")
+        waits = []
+        wait = suite.futures.wait
+
+        def record_wait(pending, **kwargs):
+            waits.append(len(pending))
+            return wait(pending, **kwargs)
+
+        with (
+            patch(
+                "suite.shutil.disk_usage",
+                return_value=SimpleNamespace(free=21 * 1024**3),
+            ),
+            patch("suite.run_one", return_value=True) as launch,
+            patch("suite.futures.wait", side_effect=record_wait),
+        ):
+            suite.execute(args)
+        self.assertEqual([c.args[2] for c in launch.call_args_list], ["alpha", "beta"])
+        self.assertEqual(waits, [1, 1])
+
+    def test_disk_pressure_drains_workers_and_publishes_before_stopping(self):
+        args = self.simulated_batch(
+            dict.fromkeys(["alpha", "beta"], "deep-swe"), workers=2
+        )
+
+        def launch(args, attempt, task, *_):
+            self.finish(task, reward=0)
+            return True
+
+        with (
+            patch(
+                "suite.shutil.disk_usage",
+                side_effect=[SimpleNamespace(free=n * 1024**3) for n in [30, 12, 13]],
+            ),
+            patch("suite.run_one", side_effect=launch) as run,
+            self.assertRaisesRegex(RuntimeError, "GiB"),
+        ):
+            suite.execute(args)
+        self.assertEqual(run.call_count, 1)
+        self.assertEqual(suite.planned(self.jobs, "sample", 1), [(1, "beta")])
+        record = json.loads(next(self.reports.glob("*.json")).read_text())
+        self.assertEqual(record["summary"], {"scored": 1, "passes": 0, "ungraded": 0})
+        self.assertEqual(record["batch"]["pending"], [])
+
+    def test_disk_pressure_clears_after_running_job_cleans_up(self):
+        args = self.simulated_batch(
+            dict.fromkeys(["alpha", "beta"], "deep-swe"), workers=2
+        )
+        with (
+            patch(
+                "suite.shutil.disk_usage",
+                side_effect=[SimpleNamespace(free=n * 1024**3) for n in [30, 12, 30]],
+            ),
+            patch("suite.run_one", return_value=True) as run,
+        ):
+            suite.execute(args)
+        self.assertEqual(run.call_count, 2)
+
     def test_capped_batch_stops_before_starting_a_container(self):
         args = self.simulated_batch({"abs-stepped-slices": "deep-swe"}, budget=1.25)
         (self.jobs / "sample.jsonl").write_text(

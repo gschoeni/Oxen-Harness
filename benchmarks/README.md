@@ -158,14 +158,21 @@ task run one at a time, including cleanup after a resumed run.
 Start with two workers on a small machine. Try `--workers 6 --model-concurrency 3`
 if Docker has room and verifiers often leave model capacity idle. Reduce
 workers for memory pressure or slow local tests. Reduce model concurrency
-for provider overload. Requests waiting for capacity use no credits, but
-the wait counts against the task deadline. After 15 seconds in the queue,
-the client receives HTTP 429 and can back off. Each limit accepts 1–8.
+for provider overload. Waiting for model capacity or a shared cooldown uses
+no credits but counts against the task deadline. Both waits share a 15-second
+queue limit. If a cooldown won't fit, the client receives HTTP 429 with the
+remaining delay. Each concurrency limit accepts 1–8.
 The defaults are two workers and three model requests.
 
 Allow many hours for three passes, keep the machine awake and watch free
-space on both the host and Docker volume. The runner stops scheduling below
-16 GiB free on the jobs filesystem. `--clean-images` requests removal of
+space on both the host and Docker volume. Before each launch the runner
+requires 16 GiB free on the jobs filesystem plus the declared storage of
+the new and running tasks. Two 10 GiB and two 20 GiB tasks would require
+76 GiB free together. This conservative check can reduce concurrency. It
+cannot enforce a Docker quota or predict unrelated writes. When space is
+tight the runner keeps collecting results and rechecks after cleanup. If
+the next task still cannot fit with no workers active, free space before
+resuming. `--clean-images` requests removal of
 task images absent before their job. Omit it to keep the images for reuse.
 
 Each job runs one Harbor trial with no Harbor retries. The CLI uses
@@ -187,6 +194,13 @@ a $1 hold for each ambiguous gateway failure or missing usage record.
 left behind by a crash. The cap includes all three. Check provider billing
 for actual charges and review [meter.py](harbor/meter.py) before a new
 experiment if rates have changed.
+
+New private ledger settlements include `queue_ms` for admission and
+`forward_ms` for the subsequent request through settlement, including
+stream delivery. A local rejection before reservation has no ledger row.
+Compare per-job totals with Harbor's agent execution time. The difference
+also includes relay overhead, tool runs and client backoff. Historical
+rows without timings cannot establish which phase was slow.
 
 With `--trajectory`, current builds checkpoint complete steps to the private
 ATIF file every five seconds. A tool batch appears once all its results
