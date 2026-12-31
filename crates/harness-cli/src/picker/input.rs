@@ -2,7 +2,7 @@
 //! selection card. Used for secrets (`/auth`, the Brave key) with masked echo
 //! so a pasted key never lands in the terminal scrollback or prompt history.
 //!
-//! Enter submits, Esc/Ctrl-C cancels, Backspace deletes, Ctrl-U clears.
+//! Arrows edit in place, Enter submits, Esc/Ctrl-C cancels, Ctrl-U clears.
 //! Pasted text is captured atomically (bracketed paste) with stray newlines
 //! dropped, so a trailing one doesn't submit a half-entered value. Blocking,
 //! like `picker::select` — call from a blocking context.
@@ -12,6 +12,7 @@ use std::io::{self, IsTerminal, Write};
 use crossterm::event::{self, KeyCode, KeyModifiers};
 use crossterm::{cursor, terminal};
 
+use crate::live::LineInput;
 use crate::theme::Ui;
 
 use super::card::{card_rules, clear_block, draw_block};
@@ -68,7 +69,7 @@ pub(crate) fn card_input(ui: &Ui, spec: &CardInputSpec) -> io::Result<CardInput>
     let _guard = InputGuard::enter()?;
     let mut out = io::stdout();
 
-    let mut value = spec.initial.to_string();
+    let mut value = LineInput::new(spec.initial);
     let mut prev_lines = 0usize;
     let entered = loop {
         let width = terminal::size().map(|(w, _)| w as usize).unwrap_or(80);
@@ -77,25 +78,16 @@ pub(crate) fn card_input(ui: &Ui, spec: &CardInputSpec) -> io::Result<CardInput>
 
         match event::read()? {
             crossterm::event::Event::Paste(text) => {
-                value.extend(text.chars().filter(|c| !c.is_control()));
+                value.paste(&text);
             }
-            crossterm::event::Event::Key(k) if k.kind == crossterm::event::KeyEventKind::Press => {
+            crossterm::event::Event::Key(k) if k.kind != event::KeyEventKind::Release => {
                 match k.code {
                     KeyCode::Esc => break None,
                     KeyCode::Char('c') if k.modifiers.contains(KeyModifiers::CONTROL) => {
                         break None
                     }
-                    KeyCode::Char('u') if k.modifiers.contains(KeyModifiers::CONTROL) => {
-                        value.clear()
-                    }
-                    KeyCode::Backspace => {
-                        value.pop();
-                    }
-                    KeyCode::Enter => break Some(value.trim().to_string()),
-                    KeyCode::Char(c) if !k.modifiers.contains(KeyModifiers::CONTROL) => {
-                        value.push(c)
-                    }
-                    _ => {}
+                    KeyCode::Enter => break Some(value.text().trim().to_string()),
+                    _ => value.edit(k.code, k.modifiers),
                 }
             }
             _ => {}
@@ -174,32 +166,28 @@ impl Drop for InputGuard {
 
 /// The input card: title, helper lines, the (possibly bullet-masked) input row
 /// with a caret, and the key hints, laid out for a `width`-column terminal.
-fn render_card(ui: &Ui, spec: &CardInputSpec, value: &str, width: usize) -> Vec<String> {
+fn render_card(ui: &Ui, spec: &CardInputSpec, value: &LineInput, width: usize) -> Vec<String> {
     let (top, bottom) = card_rules(ui, spec.header, width);
     let bar = ui.accent("│");
-    // Cap the echoed row so a long value never wraps it (soft-wrap breaks the
-    // redraw math). Masked: bullets. Plain: the value's tail.
-    let cap = width.saturating_sub(20);
-    let shown = if spec.mask {
-        "•".repeat(value.chars().count().min(cap))
-    } else {
-        crate::width::fit_tail(value, cap)
-    };
-    let caret = "\x1b[7m \x1b[0m"; // reverse-video cell as the caret
+    let text_width = super::card::card_text_width(width);
+    let room = text_width.saturating_sub(crate::width::str_width(spec.prompt) + 1);
+    let shown = value.render(room, spec.mask);
     let mut lines = vec![top, format!("  {bar}")];
     lines.push(format!("  {bar}  {}", ui.strong(spec.title)));
     for help in spec.help {
-        for line in super::wrap(help, super::card::card_text_width(width)) {
+        for line in super::wrap(help, text_width) {
             lines.push(format!("  {bar}  {}", ui.dim(&line)));
         }
     }
     lines.push(format!("  {bar}"));
-    lines.push(format!("  {bar}  {} {shown}{caret}", ui.brown(spec.prompt)));
+    lines.push(format!("  {bar}  {} {shown}", ui.brown(spec.prompt)));
     lines.push(format!("  {bar}"));
-    lines.push(format!(
-        "  {bar}  {}",
-        ui.dim("enter save · esc cancel · ctrl-u clear")
-    ));
+    for hint in super::wrap(
+        "←/→ move · enter save · esc cancel · ctrl-u clear",
+        text_width,
+    ) {
+        lines.push(format!("  {bar}  {}", ui.dim(&hint)));
+    }
     lines.push(bottom);
     lines
 }
@@ -221,10 +209,56 @@ mod tests {
     }
 
     #[test]
+    fn edit_a_suggested_name_without_retyping_the_second_model() {
+        let mut name = LineInput::new("GPT + DeepSeek");
+        for _ in 0..12 {
+            name.edit(KeyCode::Left, KeyModifiers::NONE);
+        }
+        name.edit(KeyCode::Right, KeyModifiers::NONE);
+        for c in " 6.3 Astra".chars() {
+            name.edit(KeyCode::Char(c), KeyModifiers::NONE);
+        }
+        assert_eq!(name.text(), "GPT 6.3 Astra + DeepSeek");
+        assert!(name
+            .render(60, false)
+            .contains("Astra\x1b[7m \x1b[0m+ DeepSeek"));
+    }
+
+    #[test]
+    fn editing_and_paste_respect_character_boundaries_and_clear_resets_the_cursor() {
+        let mut name = LineInput::new("星⚡ + Coder");
+        name.edit(KeyCode::Home, KeyModifiers::NONE);
+        name.edit(KeyCode::Delete, KeyModifiers::NONE);
+        name.edit(KeyCode::Right, KeyModifiers::NONE);
+        name.edit(KeyCode::Backspace, KeyModifiers::NONE);
+        name.paste("天\r\n王");
+        assert_eq!(name.text(), "天王 + Coder");
+        name.edit(KeyCode::End, KeyModifiers::NONE);
+        name.edit(KeyCode::Left, KeyModifiers::NONE);
+        name.edit(KeyCode::Char('u'), KeyModifiers::CONTROL);
+        name.paste("New");
+        assert_eq!(name.text(), "New");
+    }
+
+    #[test]
+    fn long_inputs_keep_the_caret_visible_and_secrets_masked_mid_line() {
+        let mut name = LineInput::new("long name before 星!");
+        name.edit(KeyCode::Left, KeyModifiers::NONE);
+        name.edit(KeyCode::Left, KeyModifiers::NONE);
+        let shown = name.render(10, false);
+        assert!(shown.contains("\x1b[7m星\x1b[0m"));
+        assert!(crate::width::display_width(&shown) <= 10);
+        let masked = name.render(10, true);
+        assert!(masked.contains("\x1b[7m•\x1b[0m"));
+        assert!(!masked.contains('星'));
+        assert!(!masked.contains('!'));
+    }
+
+    #[test]
     fn masked_card_shows_bullets_and_never_the_value() {
         let ui = Ui::plain();
         let help = vec!["Get one at https://hub.oxen.ai/settings".to_string()];
-        let lines = render_card(&ui, &spec(&help, true), "sk-abc", 80);
+        let lines = render_card(&ui, &spec(&help, true), &LineInput::new("sk-abc"), 80);
         let joined = lines.join("\n");
         assert!(joined.contains("hub.oxen.ai"));
         assert!(joined.contains("••••••"));
@@ -237,7 +271,7 @@ mod tests {
         let help = [format!("implement · {}", "x".repeat(90))];
         let mut spec = spec(&help, false);
         spec.title = "Name this combo";
-        let lines = render_card(&Ui::plain(), &spec, "Planner + Coder", 54);
+        let lines = render_card(&Ui::plain(), &spec, &LineInput::new("Planner + Coder"), 54);
         assert!(
             lines
                 .iter()
@@ -249,13 +283,13 @@ mod tests {
     #[test]
     fn plain_card_echoes_the_value_and_windows_a_long_one() {
         let ui = Ui::plain();
-        let lines = render_card(&ui, &spec(&[], false), "hello", 80);
+        let lines = render_card(&ui, &spec(&[], false), &LineInput::new("hello"), 80);
         assert!(lines.join("\n").contains("hello"));
         let long = "x".repeat(500);
-        let lines = render_card(&ui, &spec(&[], false), &long, 80);
+        let lines = render_card(&ui, &spec(&[], false), &LineInput::new(&long), 80);
         for line in &lines {
             assert!(
-                line.chars().count() <= 80,
+                crate::width::display_width(line) < 80,
                 "input row must not soft-wrap: {} chars",
                 line.chars().count()
             );

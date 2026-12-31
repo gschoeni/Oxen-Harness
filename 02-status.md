@@ -10,8 +10,9 @@
 New combos show `TBD` while choosing steps. Editing with `/combo steps`
 shows the effective models. The checklist and model picker use spare rows
 for spacing. After model selection the builder suggests a name and shows
-the final lineup, including inherited models. Users can edit the
-name before saving, and a duplicate name prompts them to try again.
+the final lineup, including inherited models. Left and Right move the
+cursor within the suggested name so users can edit either model in place.
+Enter saves, and a duplicate name prompts them to try again.
 
 ## Terminal usage reports — 2026-12-31
 

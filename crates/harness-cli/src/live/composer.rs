@@ -12,7 +12,10 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use super::text::wrap_line;
+use crossterm::event::{KeyCode, KeyModifiers};
+
+use super::keys::{apply_buf, edit_op, BufOp};
+use super::text::{render_text_line, wrap_line};
 use crate::width::char_width;
 
 /// A paste bulky enough to collapse into a chip: more lines than this…
@@ -88,6 +91,58 @@ fn chip_span(buf: &[char], at: usize) -> Option<(usize, usize)> {
     }
     let tail = &rest[digits..];
     (tail.is_empty() || (word == "Paste" && tail.starts_with(", "))).then_some((start, end))
+}
+
+/// Plain single-line fields share the composer's editing keys, but never
+/// interpret pasted text as media or stash it in chat history.
+pub(crate) struct LineInput(Composer);
+
+impl LineInput {
+    pub(crate) fn new(value: &str) -> Self {
+        Self(Composer::seeded(value))
+    }
+
+    pub(crate) fn text(&self) -> String {
+        self.0.text()
+    }
+
+    pub(crate) fn paste(&mut self, text: &str) {
+        let c = &mut self.0;
+        let at = c.cursor;
+        let old_len = c.buf.len();
+        c.buf
+            .splice(at..at, text.chars().filter(|ch| !ch.is_control()));
+        c.cursor += c.buf.len() - old_len;
+    }
+
+    pub(crate) fn edit(&mut self, code: KeyCode, mods: KeyModifiers) {
+        let c = &mut self.0;
+        match edit_op(code, mods) {
+            Some(BufOp::KillToStart) => c.set_text(""),
+            Some(BufOp::Backspace) if c.cursor > 0 => {
+                c.cursor -= 1;
+                c.buf.remove(c.cursor);
+            }
+            Some(BufOp::Delete) if c.cursor < c.buf.len() => {
+                c.buf.remove(c.cursor);
+            }
+            Some(op) => apply_buf(c, op),
+            None => {}
+        }
+    }
+
+    pub(crate) fn render(&self, width: usize, mask: bool) -> String {
+        let c = &self.0;
+        let masked;
+        let chars = if mask {
+            masked = vec!['•'; c.buf.len()];
+            &masked[..]
+        } else {
+            c.chars()
+        };
+        let room = width.saturating_sub(usize::from(c.cursor == chars.len()));
+        render_text_line(chars, Some(c.cursor), 0..0, room).0
+    }
 }
 
 /// The composer's edit buffer: text (which may contain `\n` for multi-line

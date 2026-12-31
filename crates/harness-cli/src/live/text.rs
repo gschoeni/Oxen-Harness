@@ -12,12 +12,20 @@ use std::ops::Range;
 
 use crate::width::char_width;
 
-/// The window of `chars` visible in `avail` cells around the caret: walk left
-/// from the caret filling the budget (so the caret hugs the right edge of a
-/// long line), then extend right with whatever budget remains.
+/// Reserve the character under the caret before filling to the left, or a
+/// long prefix can push the caret itself out of the window.
 fn window(chars: &[char], cursor: usize, avail: usize) -> (usize, usize) {
     let cursor = cursor.min(chars.len());
     let mut budget = avail;
+    let mut end = cursor;
+    if let Some(&ch) = chars.get(cursor) {
+        let w = char_width(ch);
+        if w > budget {
+            return (cursor, cursor);
+        }
+        budget -= w;
+        end += 1;
+    }
     let mut start = cursor;
     while start > 0 {
         let w = char_width(chars[start - 1]);
@@ -27,7 +35,6 @@ fn window(chars: &[char], cursor: usize, avail: usize) -> (usize, usize) {
         budget -= w;
         start -= 1;
     }
-    let mut end = cursor;
     while end < chars.len() {
         let w = char_width(chars[end]);
         if w > budget {

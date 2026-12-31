@@ -219,7 +219,7 @@ pub(super) fn classify_key(
 /// (line start/end), Ctrl/Alt+arrows and Alt+B/F (word hops), Ctrl+W and
 /// Alt+Backspace (delete word back), Alt+D (delete word forward), Ctrl+K/U
 /// (kill to line end/start), Ctrl+B/F (char moves), Ctrl+D (forward delete).
-fn edit_op(code: KeyCode, mods: KeyModifiers) -> Option<BufOp> {
+pub(super) fn edit_op(code: KeyCode, mods: KeyModifiers) -> Option<BufOp> {
     let ctrl = mods.contains(KeyModifiers::CONTROL);
     let alt = mods.contains(KeyModifiers::ALT);
     if ctrl {
