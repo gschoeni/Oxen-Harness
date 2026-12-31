@@ -1102,6 +1102,23 @@ answer a permission prompt, so anything the gate would ask about is declined;
 add `--yolo` to run it in `bypass` mode for that one invocation (the warning
 goes to stderr, so stdout stays the model's answer).
 
+**Plain answers for scripts.** `oxen-harness -p --bare "name this branch: ..."`
+makes one model call and prints the reply: no tools, no project instructions,
+and no session saved, only a usage row. It uses the small model when one is set
+and `--model` is not given. Add `--system "..."` to set the system prompt and
+`--json-schema '{...}'` to get JSON back and nothing else. The reply is checked
+against the schema (`type`, `enum`, `required`, `properties`,
+`additionalProperties: false`, `items`, `minLength`, `maxLength`); a miss gets
+one retry, then exit code 1.
+
+**Session status.** An interactive session keeps
+`~/.oxen-harness/sessions/<pid>.json` current while it runs, so a terminal
+multiplexer or session board can tell what it is doing without reading the
+screen. `status` is `busy`, `waiting` (on an approval or a question, named in
+`waitingFor`) or `idle`; the file also holds `sessionId`, `cwd`, `lastPrompt`,
+`lastMessage` and `statusUpdatedAt` in unix milliseconds. It is removed when
+the session ends.
+
 **Focused coding runs.** Use `oxen-harness --coding -p "Fix the failing parser test"`
 for a fresh, unattended coding task. The agent gets a short prompt plus the
 enabled file, search, shell, task-control and output retrieval tools. It keeps

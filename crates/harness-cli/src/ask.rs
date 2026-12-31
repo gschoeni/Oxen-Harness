@@ -28,6 +28,11 @@ impl QuestionAsker for CliAsker {
     async fn ask(&self, questions: &[Question]) -> Result<Option<Vec<QuestionAnswer>>, ToolError> {
         let ui = self.ui.clone();
         let questions = questions.to_vec();
+        let _waiting = crate::presence::waiting(
+            questions
+                .first()
+                .map_or("answer a question", |q| q.question.as_str()),
+        );
         tokio::task::spawn_blocking(move || run_interview(&ui, &questions))
             .await
             .map_err(|e| ToolError::Execution(format!("ask prompt panicked: {e}")))?

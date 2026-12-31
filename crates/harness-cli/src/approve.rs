@@ -41,6 +41,7 @@ impl CommandApprover for CliApprover {
         }
         let ui = self.ui.clone();
         let request = request.clone();
+        let _waiting = crate::presence::waiting(&waiting_for(&request));
         tokio::task::spawn_blocking(move || prompt(&ui, &request))
             .await
             .map_err(|e| format!("approval prompt panicked: {e}"))?
@@ -98,6 +99,19 @@ fn prompt(ui: &Ui, request: &ApprovalRequest) -> Result<Option<ApprovalDecision>
         // Anything else is the free-text row: a denial in the user's words.
         other => ApprovalDecision::DenyWithMessage(other.to_string()),
     }))
+}
+
+/// What the session is stopped on, in a few words for its status file:
+/// "approve shell: git push origin main".
+fn waiting_for(request: &ApprovalRequest) -> String {
+    let what = match request.kind {
+        ApprovalKind::Shell => "shell",
+        ApprovalKind::FileEdit => "write",
+        ApprovalKind::TaskKill => "kill",
+        ApprovalKind::McpTool => "tool",
+    };
+    let subject = request.command.lines().next().unwrap_or_default().trim();
+    format!("approve {what}: {subject}")
 }
 
 /// The prompt body: what wants to run, and why it was flagged.

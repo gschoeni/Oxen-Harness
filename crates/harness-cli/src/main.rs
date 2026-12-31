@@ -33,6 +33,7 @@ mod media;
 mod memory_gauge;
 mod picker;
 mod plan;
+mod presence;
 mod preview;
 mod pricing;
 mod queue;
@@ -103,6 +104,24 @@ struct Args {
     /// the prompt. No banner, no session review — exit code 1 if the turn fails.
     #[arg(short = 'p', long, value_name = "PROMPT", num_args = 0..=1, default_missing_value = "")]
     print: Option<String>,
+
+    /// Answer a -p prompt with one plain model call: no tools, no project
+    /// instructions, no session saved. For scripts that want text back, such
+    /// as naming or summarizing. Uses the small model when one is set and
+    /// --model is not given.
+    #[arg(long, requires = "print", conflicts_with_all = ["coding", "resume", "continue_last", "trajectory", "combo", "ignore_cap"])]
+    bare: bool,
+
+    /// System prompt for a --bare run.
+    #[arg(long, requires = "bare", value_name = "TEXT")]
+    system: Option<String>,
+
+    /// Make a --bare run reply with JSON matching this JSON Schema, and print
+    /// only that JSON. Checks type, enum, required, properties, items and
+    /// string lengths; a reply that does not match gets one retry, then exit
+    /// code 1.
+    #[arg(long, requires = "bare", value_name = "SCHEMA")]
+    json_schema: Option<String>,
 
     /// Focus a fresh -p turn on local code, search and shell tools. Keeps the permission gate.
     #[arg(long, requires = "print", conflicts_with_all = ["resume", "continue_last"])]
@@ -435,8 +454,17 @@ async fn main() -> Result<()> {
     } else {
         ""
     };
+    let is_local = local_server.is_some();
     if let Some(server) = local_server {
         local::hold(server);
+    }
+
+    // `-p --bare`: one model call and out, before tools, MCP servers, project
+    // instructions or a session exist — none of which it uses.
+    if args.bare {
+        let code = commands::bare::run(client, model, is_local, &args, store.clone()).await;
+        local::release();
+        std::process::exit(code);
     }
 
     // Everything that needs the network gets kicked off here, the moment the
@@ -656,6 +684,8 @@ async fn main() -> Result<()> {
         },
     );
     print!("{banner}");
+    // From here on other tools can see what this session is doing.
+    let _presence = presence::begin(&session, workspace.root());
     // No blank line after the banner: the idle prompt sets itself off with
     // one, and the cursor's own row is the spacer above the pinned meters.
     let mut notices = Vec::new();
@@ -710,7 +740,10 @@ async fn main() -> Result<()> {
     preview::shutdown().await;
     local::release();
     result?;
-    // `/update` installed a new binary: become it, on the same session.
+    // `/update` installed a new binary: become it, on the same session. The
+    // status file is removed first: `exec` runs no destructors, and the new
+    // process has the same pid.
+    presence::end();
     commands::update::relaunch_if_requested()
 }
 
@@ -824,6 +857,34 @@ mod tests {
                     .is_err(),
                 "{flags:?}"
             );
+        }
+    }
+
+    #[test]
+    fn bare_runs_need_print_and_stay_clear_of_sessions() {
+        let args = parse(&[
+            "oxen-harness",
+            "-p",
+            "name this",
+            "--bare",
+            "--system",
+            "Name things.",
+            "--json-schema",
+            "{}",
+        ]);
+        assert!(args.bare);
+        assert_eq!(args.system.as_deref(), Some("Name things."));
+        assert_eq!(args.json_schema.as_deref(), Some("{}"));
+        for wrong in [
+            &["oxen-harness", "--bare"][..],
+            &["oxen-harness", "-p", "x", "--system", "s"],
+            &["oxen-harness", "-p", "x", "--json-schema", "{}"],
+            &["oxen-harness", "-p", "x", "--bare", "--coding"],
+            &["oxen-harness", "-p", "x", "--bare", "--continue"],
+            &["oxen-harness", "-p", "x", "--bare", "--combo", "fast"],
+            &["oxen-harness", "-p", "x", "--bare", "--ignore-cap"],
+        ] {
+            assert!(Args::try_parse_from(wrong).is_err(), "{wrong:?}");
         }
     }
 

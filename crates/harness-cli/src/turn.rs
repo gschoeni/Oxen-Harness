@@ -190,12 +190,47 @@ pub(crate) async fn run_turn_and_drain(
     queue: &mut MessageQueue,
     carryover: &mut String,
 ) -> Result<bool> {
+    // The status file follows the turn: busy from here, idle once the turn and
+    // anything queued behind it are done, however they ended.
+    let prompt = match &request {
+        TurnRequest::Prompt(prompt) => Some(prompt.as_str()),
+        TurnRequest::Continue | TurnRequest::Deliver => None,
+    };
+    crate::presence::busy(agent.session_id(), prompt);
+    let outcome = drain(agent, request, ui, queue, carryover).await;
+    crate::presence::idle(agent.session_id(), last_reply(agent.messages()).as_deref());
+    outcome
+}
+
+/// The text of the newest assistant message that said anything.
+pub(crate) fn last_reply(messages: &[harness_llm::ChatMessage]) -> Option<String> {
+    messages
+        .iter()
+        .rev()
+        .filter(|message| message.role == "assistant")
+        .find_map(|message| {
+            message
+                .content_text()
+                .filter(|text| !text.trim().is_empty())
+        })
+}
+
+async fn drain(
+    agent: &mut Agent,
+    request: TurnRequest,
+    ui: &Ui,
+    queue: &mut MessageQueue,
+    carryover: &mut String,
+) -> Result<bool> {
     let mut request = request;
     loop {
         request = match run_message(agent, request, ui, queue, carryover).await? {
             TurnEnded::Exit => return Ok(true),
             TurnEnded::Stopped => return Ok(false),
-            TurnEnded::SendNow(prompt) => TurnRequest::Prompt(prompt),
+            TurnEnded::SendNow(prompt) => {
+                crate::presence::busy(agent.session_id(), Some(&prompt));
+                TurnRequest::Prompt(prompt)
+            }
             TurnEnded::Ran => {
                 let Some(next) = queue.pop_front() else {
                     return Ok(false);
@@ -205,6 +240,7 @@ pub(crate) async fn run_turn_and_drain(
                     ui.brown("▶ rolling the wagon:"),
                     ui.cream(&truncate(&next, 80)),
                 );
+                crate::presence::busy(agent.session_id(), Some(&next));
                 TurnRequest::Prompt(next)
             }
         };

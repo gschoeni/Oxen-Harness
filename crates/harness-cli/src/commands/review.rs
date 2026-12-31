@@ -88,7 +88,13 @@ pub async fn handle_repl(
             ReviewTarget::BaseBranch(branch.to_string())
         }
     };
-    run(target, agent, ui, workspace_root).await?;
+    crate::presence::busy(agent.session_id(), None);
+    let outcome = run(target, agent, ui, workspace_root).await;
+    crate::presence::idle(
+        agent.session_id(),
+        crate::turn::last_reply(agent.messages()).as_deref(),
+    );
+    outcome?;
     Ok(false)
 }
 

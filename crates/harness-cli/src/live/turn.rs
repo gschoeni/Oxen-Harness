@@ -138,6 +138,7 @@ pub(crate) async fn run_prompt(
                         ui.cream(&truncate(&msg, 80)),
                     ));
                     s.render();
+                    crate::presence::busy(agent.session_id(), Some(&msg));
                     next = Some(crate::turn::TurnRequest::Prompt(msg));
                 }
             }
@@ -153,6 +154,7 @@ pub(crate) async fn run_prompt(
                     ended = TurnEnded::SendNow(msg);
                     break;
                 }
+                crate::presence::busy(agent.session_id(), Some(&msg));
                 next = Some(crate::turn::TurnRequest::Prompt(msg));
             }
             TurnOutcome::Exit => {

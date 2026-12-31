@@ -23,6 +23,7 @@
 
 pub(crate) mod agents;
 pub(crate) mod auth;
+pub(crate) mod bare;
 pub(crate) mod compression;
 pub(crate) mod config;
 pub(crate) mod eval;

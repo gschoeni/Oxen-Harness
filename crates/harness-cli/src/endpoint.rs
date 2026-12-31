@@ -73,8 +73,13 @@ pub(crate) async fn resolve_endpoint(
             Ok(c) => c,
             // No key resolves anywhere — offer the masked `/auth` entry card
             // right here so a first run can be authenticated without leaving.
+            // Headless runs (`-p`) never prompt: the card would print to stdout
+            // and there is nobody to answer it.
             Err(e) => {
-                match commands::auth::prompt_for_missing_key(ui, &base_url) {
+                let key = interactive
+                    .then(|| commands::auth::prompt_for_missing_key(ui, &base_url))
+                    .flatten();
+                match key {
                     Some(key) => OxenClient::new(base_url, key, &model),
                     None => {
                         eprintln!("\n{}", ui.red(&ui.death()));

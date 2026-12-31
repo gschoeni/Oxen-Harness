@@ -72,6 +72,7 @@ impl<'a> ReplContext<'a> {
         let agent = (self.resume)(session_id)?;
         live::forget_results();
         *self.session.borrow_mut() = session_id.to_string();
+        crate::presence::switch_session(session_id);
         Ok(agent)
     }
 
@@ -79,6 +80,7 @@ impl<'a> ReplContext<'a> {
     /// screen and `/export` follow it.
     pub(crate) fn adopt(&self, agent: Agent) -> Agent {
         *self.session.borrow_mut() = agent.session_id().to_string();
+        crate::presence::switch_session(agent.session_id());
         agent
     }
 }

@@ -209,6 +209,7 @@ fn leave_when_killed() {
             }
             give_up_terminal();
             guard::print_now();
+            crate::presence::end();
             std::process::exit(code);
         });
     }
