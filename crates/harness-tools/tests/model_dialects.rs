@@ -20,7 +20,23 @@
 //! non-load-bearing field, send both forms at once with one empty, and mirror
 //! the arguments of the sibling tool models will confuse it with.
 
-use harness_tools::fs::EditFileArgs;
+use harness_tools::fs::{EditFileArgs, ReadFileTool};
+use harness_tools::{TypedTool, Workspace};
+
+/// Dec 31, 2026 — Astra filled both unused selectors on a bounded read.
+#[tokio::test]
+async fn read_file_window_with_empty_ranges_and_symbol() {
+    let dir = tempfile::tempdir().unwrap();
+    let tool = ReadFileTool::new(Workspace::new(dir.path()).unwrap());
+    std::fs::write(dir.path().join("DOCUMENT-MAP.md"), "line\n".repeat(9)).unwrap();
+    let args = serde_json::from_str(
+        r#"{"limit": 8, "offset": 1, "path": "DOCUMENT-MAP.md", "ranges": [], "symbol": ""}"#,
+    )
+    .unwrap();
+    let out = tool.invoke(args).await.unwrap();
+    assert!(out.contains("showing lines 1-8 of 9"), "{out}");
+    assert_eq!(out.matches("\tline\n").count(), 8);
+}
 
 /// Jul 26, 2026 — `edit_file` with every schema field present at once: a real
 /// pair beside an EMPTY `edits` list. Failed with "pass either `edits` or a

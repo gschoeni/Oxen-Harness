@@ -5,6 +5,12 @@
 
 ---
 
+## File read compatibility — 2026-12-31
+
+`read_file` ignores blank `symbol` and empty `ranges` placeholders alongside
+a valid selection. Empty selectors alone and conflicting selections still
+fail. Omit all selectors for the default read.
+
 ## Terminal combo setup — 2026-12-31
 
 New combos show `TBD` while choosing steps. Editing with `/combo steps`

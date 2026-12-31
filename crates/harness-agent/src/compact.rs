@@ -383,23 +383,22 @@ struct ReadWindow {
 
 impl ReadWindow {
     fn parse(arguments: &str) -> Option<Self> {
-        let args: serde_json::Value = serde_json::from_str(arguments).ok()?;
-        // A disjoint selection cannot be treated as a contiguous window.
-        if ["ranges", "symbol"]
-            .iter()
-            .any(|key| args.get(key).is_some_and(|r| !r.is_null()))
-        {
+        // Only a known contiguous window can supersede an earlier read.
+        let args: harness_tools::fs::ReadFileArgs = serde_json::from_str(arguments).ok()?;
+        let args = args.normalized().ok()?;
+        if args.ranges.is_some() || args.symbol.is_some() {
             return None;
         }
-        let path = args.get("path")?.as_str()?;
-        let path = path.strip_prefix("./").unwrap_or(path).to_string();
-        let offset = args.get("offset").and_then(serde_json::Value::as_u64);
-        let limit = args.get("limit").and_then(serde_json::Value::as_u64);
-        let lines = match (offset, limit) {
+        let path = args
+            .path
+            .strip_prefix("./")
+            .unwrap_or(&args.path)
+            .to_string();
+        let lines = match (args.offset, args.limit) {
             (None, None) => None,
             (offset, limit) => {
-                let start = offset.unwrap_or(1).max(1) as usize;
-                Some((start, limit.map(|l| start.saturating_add(l as usize))))
+                let start = offset.unwrap_or(1).max(1);
+                Some((start, limit.map(|l| start.saturating_add(l))))
             }
         };
         Some(Self { path, lines })
@@ -782,6 +781,17 @@ mod tests {
             tool_msg("r", &body),
         ];
         assert_eq!(prune_superseded_reads(&mut msgs), 0);
+    }
+
+    #[test]
+    fn only_unambiguous_windows_with_empty_selectors_can_cover_prior_reads() {
+        let clean = ReadWindow::parse(r#"{"path":"a","offset":2,"limit":3}"#).unwrap();
+        let padded =
+            ReadWindow::parse(r#"{"path":"a","offset":2,"limit":3,"ranges":[],"symbol":""}"#);
+        assert_eq!(padded, Some(clean));
+        assert!(ReadWindow::parse(r#"{"path":"a","ranges":[],"symbol":""}"#).is_none());
+        assert!(ReadWindow::parse(r#"{"path":"a","ranges":["2"],"symbol":""}"#).is_none());
+        assert!(ReadWindow::parse(r#"{"path":"a","symbol":"target","ranges":[]}"#).is_none());
     }
 
     #[test]

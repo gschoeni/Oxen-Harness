@@ -59,6 +59,28 @@ pub struct ReadFileArgs {
     pub symbol: Option<String>,
 }
 
+impl ReadFileArgs {
+    /// Some models fill every optional field. Ignore blank selectors only
+    /// beside a real selection, never turn an empty request into a full read.
+    pub fn normalized(mut self) -> Result<Self, ToolError> {
+        let explicit = self.symbol.is_some() || self.ranges.is_some();
+        self.symbol = self.symbol.filter(|name| !name.trim().is_empty());
+        self.ranges = self.ranges.filter(|ranges| !ranges.is_empty());
+        let window = self.offset.is_some() || self.limit.is_some();
+        if explicit && !window && self.symbol.is_none() && self.ranges.is_none() {
+            return Err(ToolError::InvalidArguments(
+                "empty symbol or ranges: provide a definition name, line ranges or offset/limit, or omit selectors for a default read".into(),
+            ));
+        }
+        if self.symbol.is_some() && (self.ranges.is_some() || window) {
+            return Err(ToolError::InvalidArguments(
+                "use symbol without ranges, offset or limit".into(),
+            ));
+        }
+        Ok(self)
+    }
+}
+
 #[async_trait]
 impl TypedTool for ReadFileTool {
     const NAME: &'static str = READ_FILE_TOOL;
@@ -73,13 +95,7 @@ impl TypedTool for ReadFileTool {
     async fn run(&self, args: ReadFileArgs, call: &CallContext) -> Result<String, ToolError> {
         let path = self.workspace.resolve(&args.path)?;
 
-        if args.symbol.is_some()
-            && (args.ranges.is_some() || args.offset.is_some() || args.limit.is_some())
-        {
-            return Err(ToolError::InvalidArguments(
-                "use symbol without ranges, offset or limit".into(),
-            ));
-        }
+        let args = args.normalized()?;
         let selection = Selection::parse(&args)?;
         // A picture is shown, not dumped: the result carries an attach marker
         // the agent turns into an image part right after it, so a model that
@@ -318,6 +334,9 @@ impl ReadBatch {
             let Ok(args) = serde_json::from_value::<ReadFileArgs>(args.clone()) else {
                 continue;
             };
+            let Ok(args) = args.normalized() else {
+                continue;
+            };
             let Ok(selection) = Selection::parse(&args) else {
                 continue;
             };
@@ -534,6 +553,60 @@ mod tests {
     use crate::fs::testkit::*;
     use crate::fs::PathRule;
     use crate::{ToolError, TypedTool};
+
+    #[tokio::test]
+    async fn empty_selectors_preserve_the_chosen_read_and_its_edit_coverage() {
+        let (_dir, ws) = workspace();
+        write(
+            &ws,
+            "lib.rs",
+            "fn before() {}\nfn target() {}\nfn after() {}\n",
+        )
+        .await;
+        for args in [
+            serde_json::json!({"path":"lib.rs","symbol":"target","ranges":[]}),
+            serde_json::json!({"path":"lib.rs","symbol":"  ","ranges":["2"]}),
+            serde_json::json!({"path":"lib.rs","symbol":"","offset":2,"limit":1}),
+            serde_json::json!({"path":"lib.rs","ranges":[],"offset":2,"limit":1}),
+        ] {
+            let (read, _, _, state) = gated_tools(&ws);
+            let out = read.invoke(args).await.unwrap();
+            assert!(out.contains("fn target()"), "{out}");
+            assert!(
+                !out.contains("fn before()") && !out.contains("fn after()"),
+                "{out}"
+            );
+            assert_eq!(state.seen_ranges(&ws.resolve("lib.rs").unwrap()), [(2, 2)]);
+        }
+    }
+
+    #[test]
+    fn batch_planning_accepts_windows_with_unused_selectors() {
+        let a = serde_json::json!({"path":"f","offset":2,"ranges":[],"symbol":""});
+        let b = serde_json::json!({"path":"f","limit":1});
+        let mut first = CallContext::default();
+        let mut second = CallContext::default();
+        ReadBatch::plan([(&a, &mut first), (&b, &mut second)]);
+        assert!(first.read_batch.is_some() && second.read_batch.is_some());
+    }
+
+    #[tokio::test]
+    async fn empty_or_conflicting_selectors_do_not_authorize_a_read() {
+        let (_dir, ws) = workspace();
+        write(&ws, "lib.rs", "fn target() {}\n").await;
+        let (read, _, _, state) = gated_tools(&ws);
+        for args in [
+            serde_json::json!({"path":"lib.rs","symbol":" "}),
+            serde_json::json!({"path":"lib.rs","symbol":"","ranges":[]}),
+            serde_json::json!({"path":"lib.rs","symbol":"target","ranges":["1"]}),
+            serde_json::json!({"path":"lib.rs","symbol":"target","ranges":[],"offset":1}),
+            serde_json::json!({"path":"lib.rs","symbol":"","ranges":["1"],"limit":1}),
+        ] {
+            let err = read.invoke(args).await.unwrap_err();
+            assert!(matches!(err, ToolError::InvalidArguments(_)), "{err}");
+        }
+        assert!(state.tracked_paths().is_empty());
+    }
 
     #[tokio::test]
     async fn gated_sibling_windows_use_one_snapshot_then_expire() {
