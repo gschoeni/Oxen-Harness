@@ -1,4 +1,62 @@
-# First full evaluation · December 27, 2026
+# Local evaluation reviews
+
+## Interrupted single pass · fast27
+
+On December 27 the controller hit its **16 GiB free-space floor**. It had
+budget left. The ledger counted $5.818 in token estimates and $6 in holds
+for six transport errors against $50, with no open reservations. Docker
+also reported read-only metadata during cleanup. The logs do not establish
+which process used the space or why Docker became read-only.
+
+The [refreshed report](runs/harbor-e285c51c108f9d319fb5.json) preserves
+all 39 previously reported grades and their trace summaries. Three pending
+jobs resolved to a pass, a zero and an ungraded verifier download failure.
+That leaves **28 passes, 13 zeros, one ungraded and 143 unstarted** out
+of 185 eligible tasks. A separate archived setup timeout preceded a retry
+that passed. It never started the agent and has no grade.
+
+The pinned build was `79e58ce8`, binary SHA-256
+`49f760a82d3e69db710db8b28d06f603127d4d9568a6f9d2a9408c9f8f74c280`.
+The controller used four workers and three model slots at low effort.
+Summed across 42 jobs, agent execution accounts for 9.37 of 10.78 worker
+hours. Median agent time was 577 seconds. Four timeouts alone consumed
+2.43 worker hours. These intervals overlap. The old ledger cannot separate
+model latency from queueing and tool waits.
+
+| Outcome | Evidence |
+| --- | --- |
+| Six completed DeepSWE zeros | Negative indexing, recursive reference resolution, child scope initialization, CLI summary arguments, refinement of existing values and generated-code imports failed checks. Each missed one or two new checks. All existing checks passed. |
+| Two completed Terminal-Bench zeros | A deployed endpoint returned 404 and an extraction result had zero overlap. |
+| Three timeout zeros, one timeout pass | Checkpoints show training still running, a rebuild started and extraction work still pending. A separate sampling job had saved a passing artifact before interruption. |
+| Two endpoint zeros, one endpoint pass | Three simultaneous callers saw transport failures. One kept reaching the meter's upstream connection attempt. Two ended on local 429s with no upstream 429 in the ledger. The historical log cannot distinguish slot exhaustion from cooldown for each rejection. |
+
+### Reproductions and controls
+
+* Multiple launches could spend the same free-space headroom. On low space
+  the controller raised before collecting active workers' final reports.
+  Simulated jobs now share declared storage above the floor. Tests cover a
+  temporary dip, persistent pressure, exact fit and continued overlap with
+  space available. Docker storage and other host writes remain independent.
+* A second caller inside a shared backoff immediately received a local 429.
+  With a fake clock it now reaches the upstream once after the delay, with
+  no reservation while waiting. Long hints and occupied slots still reject
+  within the existing queue policy. The meter records admission and forwarding
+  times for future investigations. This cannot restore a network connection.
+* Four encoded edit arrays contained literal tabs or newlines after the
+  outer JSON decode. Two were in passing trials. These calls failed before
+  matching any text. Offline schema replay against the pre-change checkout
+  and the fix decoded 0 then 4 of these, and 0 then 7 of 18 encoded arrays
+  from the earlier batch. The other 11 stayed invalid. All 7,566 remaining
+  edit calls had identical coercion results. No recorded commands or edits
+  ran. A synthetic table edit required a prior read and preserved exact
+  whitespace. A separate nested options object exercised the same repair.
+
+Both batches are development data. None of these tests establishes that
+an interrupted job would pass or that an answer would improve. Keep the
+next build in a fresh batch. Use the [validation guide](../README.md#validate-a-harness-change)
+with independent workloads for quality, cost per completed pass and latency.
+
+## First full evaluation · December 27, 2026
 
 The first attempt covered all 185 eligible tasks. **137 passed and 48 failed.**
 On 21 of those 48, a different attempt on the same build passed. The full

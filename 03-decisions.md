@@ -1,9 +1,19 @@
 # Working Decisions & Rationale
 
 **Purpose:** Currently relevant decisions with enough "why" to be useful during implementation. For full deep-dive analysis, cite the source in each entry.
-**Updated:** 2026-12-29
+**Updated:** 2026-12-31
 
 ---
+
+## Concurrent evaluation limits — 2026-12-31
+
+Treat task storage declarations as a conservative admission estimate
+above the jobs filesystem reserve. Wait for cleanup when work is active
+and preserve the queue order. Keep the existing model queue deadline for
+both capacity and cooldown waits. Record timings only in the private ledger.
+The [interrupted run](benchmarks/harbor/failure-review.md#interrupted-single-pass--fast27)
+showed why a stale report and local rate limits can obscure the cause of
+missing grades. The agent's general tool repair stays independent of Harbor.
 
 ## Combo planning — 2026-12-29
 

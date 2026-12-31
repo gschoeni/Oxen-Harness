@@ -5,6 +5,15 @@
 
 ---
 
+## Interrupted evaluation review — 2026-12-31
+
+The [single pass review](benchmarks/harbor/failure-review.md#interrupted-single-pass--fast27)
+reconciles 28 passes, 13 zeros, one ungraded and 143 unstarted tasks.
+The runner accounts for concurrent storage needs, collects grades under
+disk pressure and shares brief cooldowns within the queue deadline. Tool
+repair preserves literal whitespace inside encoded JSON. Live throughput,
+cost and quality on independent tasks remain unmeasured.
+
 ## File read compatibility — 2026-12-31
 
 `read_file` ignores blank `symbol` and empty `ranges` placeholders alongside
