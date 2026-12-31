@@ -77,6 +77,9 @@ or the TypeScript package `@agentclientprotocol/sdk`. Follow this sequence.
 
 ### Scope and trust
 
+- The only supported global override is `--model` before `acp` or `rpc`.
+  Use saved connection settings or `OXEN_BASE_URL` to choose the endpoint.
+  Pass the workspace and session through the protocol.
 - Launch from a **trusted local client**. It selects workspaces and can
   supply MCP executables and HTTP endpoints. A working directory is not OS
   isolation. Tools can execute commands as your account. Keep the pipes private.
@@ -88,7 +91,9 @@ or the TypeScript package `@agentclientprotocol/sdk`. Follow this sequence.
   synthetic context, system messages and private reasoning. It disables
   interactive question tools and declines unsupported spend prompts.
   It does not implement Pi's wire format, extension runtime, rich attachments
-  or client-side terminal/filesystem delegation.
+  or client-side terminal/filesystem delegation. Older histories lack tool
+  failure metadata, so replay can show a failed tool as completed. Check the
+  result text when opening pre-RPC sessions.
 - MCP tool discovery and invocation support stdio and streamable HTTP.
   Server definitions come from the client for each session. Stdio helpers
   inherit basic path, home, locale and temporary directory variables plus
@@ -140,13 +145,17 @@ Events carry [Oxen protocol events](PROTOCOL.md#the-event-stream) scoped by
 session. Sequence and run numbers are connection-local. Idle events can have
 a null run. Tool previews can be truncated. Use `call_id` for start, progress
 and end. Use `failed` on end when present. The final text can repeat streamed
-content. Check `stopReason` and `error` before treating it as complete.
+content. Only `end_turn` indicates a complete reply. Handle `cancelled`,
+`max_tokens` (partial output), `max_turn_requests` (round limit) and
+`error` (read the accompanying message). ACP returns a JSON-RPC error
+for failures. If the connection drops before settlement, reload the chat
+and check its history and any tool side effects before resubmitting.
 
 | Command | Additional fields |
 | --- | --- |
 | `list_sessions` | Optional `cwd` and `cursor`. Returns the same page as ACP. |
 | `new_session` / `resume_session` | `cwd`, optional `mcpServers`. Resume also requires `session`. |
-| `get_state` / `get_messages` | `session`. State includes pending requests and the model catalog. Messages return raw stored history, which may contain private context. |
+| `get_state` / `get_messages` | `session`. State includes the active `run` (null when idle), pending requests and the model catalog. Messages return raw stored history, which may contain private context. |
 | `set_model` | `session` and `model` from the catalog, while idle. |
 | `prompt` | `session` and `prompt` text. |
 | `interject` | `session` and `text`. Check `accepted`, then watch `turn.interjected` for actual delivery. |

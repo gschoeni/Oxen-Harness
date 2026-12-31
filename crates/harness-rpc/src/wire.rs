@@ -39,22 +39,28 @@ impl Mode {
         }
         let (method, params) = match self {
             Self::Acp => {
+                // Even a malformed response to our reverse request must
+                // release the waiter. Only an explicit valid grant allows it.
+                if let Some(key) = id
+                    .as_str()
+                    .filter(|k| k.starts_with("approval-") && v.get("method").is_none())
+                {
+                    let outcome = &v["result"]["outcome"];
+                    return Ok(Input::Permission {
+                        key: key.into(),
+                        allow: v["jsonrpc"] == "2.0"
+                            && v.get("error").is_none()
+                            && outcome["outcome"] == "selected"
+                            && outcome["optionId"] == "once",
+                    });
+                }
                 if v["jsonrpc"] != "2.0" {
                     return Err(invalid());
                 }
                 if v.get("method").is_none()
                     && (v.get("result").is_some() || v.get("error").is_some())
                 {
-                    let Some(key) = id.as_str() else {
-                        return Ok(Input::Ignore);
-                    };
-                    let outcome = &v["result"]["outcome"];
-                    return Ok(Input::Permission {
-                        key: key.into(),
-                        allow: v.get("error").is_none()
-                            && outcome["outcome"] == "selected"
-                            && outcome["optionId"] == "once",
-                    });
+                    return Ok(Input::Ignore);
                 }
                 let method = v["method"].as_str().ok_or_else(invalid)?;
                 if v.get("id").is_none() {
@@ -139,5 +145,25 @@ impl Mode {
             return Err("empty prompt".into());
         }
         Ok(text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn malformed_permission_responses_unblock_without_granting_access() {
+        let grant = json!({"outcome":{"outcome":"selected","optionId":"once"}});
+        for reply in [
+            json!({"id":"approval-5","jsonrpc":"2.0"}),
+            json!({"id":"approval-5","result":grant}),
+            json!({"id":"approval-5","jsonrpc":"2.0","result":grant,"error":{}}),
+            json!({"id":"approval-5","jsonrpc":"2.0","result":{"outcome":{"outcome":"cancelled"}}}),
+        ] {
+            assert!(
+                matches!(Mode::Acp.decode(Some(reply)), Ok(Input::Permission {key, allow:false}) if key=="approval-5")
+            );
+        }
     }
 }

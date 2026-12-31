@@ -100,7 +100,12 @@ pub fn replay(message: &Value) -> Vec<Value> {
             message["tool_call_id"].as_str(),
             message["content"].as_str(),
         ) {
-            updates.push(progress(id, "completed", text));
+            let status = if message["oxen_tool_failed"] == true {
+                "failed"
+            } else {
+                "completed"
+            };
+            updates.push(progress(id, status, text));
         }
         return updates;
     }

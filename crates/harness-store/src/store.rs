@@ -2371,7 +2371,21 @@ mod tests {
     fn thread_rows_skip_untitled_and_imported_sessions() {
         let store = store();
         // A session opened but never used: no user turn, so no row.
-        store.create_session(&meta()).unwrap();
+        let empty = store.create_session(&meta()).unwrap();
+        assert_eq!(
+            store.resumable_workspace(&empty).unwrap(),
+            std::path::Path::new(&meta().workspace)
+        );
+        let child = store
+            .create_session(&SessionMeta {
+                parent_session: empty,
+                ..meta()
+            })
+            .unwrap();
+        assert!(matches!(
+            store.resumable_workspace(&child),
+            Err(HistoryError::SessionNotFound(_))
+        ));
         // An imported transcript: another tool's history, not ours to finish.
         let conv = crate::import::ImportedConversation {
             source_ref: "ext-1".into(),
@@ -2381,6 +2395,11 @@ mod tests {
             messages: vec![serde_json::json!({"role": "user", "content": "hi"})],
         };
         store.import_conversations("claude-code", &[conv]).unwrap();
+        let imported = &store.list_sessions().unwrap()[0].id;
+        assert!(matches!(
+            store.resumable_workspace(imported),
+            Err(HistoryError::SessionNotFound(_))
+        ));
 
         assert!(store.thread_rows().unwrap().is_empty());
     }

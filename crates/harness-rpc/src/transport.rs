@@ -89,7 +89,9 @@ impl Pipes {
         drop(self.output);
         tokio::time::timeout(Duration::from_secs(3), self.closed)
             .await
-            .context("flushing RPC output")???;
+            .context("timed out flushing RPC output")?
+            .context("RPC writer exited")?
+            .context("flushing RPC output")?;
         Ok(())
     }
 }

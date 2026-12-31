@@ -8,7 +8,7 @@ mod wire;
 
 use anyhow::{anyhow, Context, Result};
 use harness_agent::TurnStop;
-use harness_host::{EventSink, RunResult};
+use harness_host::{EventSink, RunResult, RunStop};
 use harness_protocol::{ApprovalAnswer, ProtocolEvent, SessionInfo};
 use harness_store::HistoryStore;
 use serde_json::{json, Value};
@@ -117,8 +117,8 @@ pub async fn serve(mode: Mode, model: Option<String>) -> Result<()> {
         sequence: 0,
     };
     let status = tokio::select! {
-        result=conn.drive(&mut rx)=>result,
-        signal=shutdown_signal()=>signal,
+        result = conn.drive(&mut rx) => result,
+        signal = shutdown_signal() => signal,
     };
     for (sid, chat) in &conn.chats {
         chat.cancel(sid).await;
@@ -150,9 +150,9 @@ async fn shutdown_signal() -> Result<()> {
         let mut term = signal(SignalKind::terminate())?;
         let mut hup = signal(SignalKind::hangup())?;
         tokio::select! {
-            _=term.recv()=>{},
-            _=hup.recv()=>{},
-            r=tokio::signal::ctrl_c()=>r?,
+            _ = term.recv() => {},
+            _ = hup.recv() => {},
+            r = tokio::signal::ctrl_c() => r?,
         }
     }
     #[cfg(not(unix))]
@@ -164,25 +164,41 @@ impl Connection {
     async fn drive(&mut self, rx: &mut mpsc::Receiver<Signal>) -> Result<()> {
         loop {
             tokio::select! {
-                _=self.sink.overflow.cancelled()=>return Err(anyhow!("RPC client fell behind, event queue full")),
-                result=&mut self.pipes.closed=>{result??;return Err(anyhow!("RPC output closed"))}
-                Some(done)=self.jobs.join_next()=>done.context("RPC worker failed")?,
-                Some(signal)=rx.recv()=>self.handle(signal).await?,
-                frame=self.pipes.input.recv()=>{
-                    let Some(frame)=frame else{return Ok(())};
-                    match self.mode.decode(frame?){
-                        Err(reply)=>self.pipes.send(reply).await?,
-                        Ok(Input::Ignore)=>{},
-                        Ok(Input::Permission{key,allow})=>{
-                            if let Some((session,id))=self.permissions.remove(&key){
-                                if let Some(chat)=self.chats.get(&session){
-                                    chat.service.answer_approval(&id,ApprovalAnswer{decision:if allow{"once"}else{"deny"}.into(),message:None});
-                                }
-                            }
-                        }
-                        Ok(Input::Command(req))=>self.dispatch(req).await?,
+                _ = self.sink.overflow.cancelled() => {
+                    return Err(anyhow!("RPC client fell behind, event queue full"));
+                }
+                result = &mut self.pipes.closed => {
+                    result.context("RPC writer exited")?.context("writing RPC output")?;
+                    return Err(anyhow!("RPC output closed"));
+                }
+                Some(done) = self.jobs.join_next() => done.context("RPC worker failed")?,
+                Some(signal) = rx.recv() => self.handle(signal).await?,
+                frame = self.pipes.input.recv() => {
+                    let Some(frame) = frame else { return Ok(()) };
+                    self.receive(frame.context("reading RPC input")?).await?;
+                }
+            }
+        }
+    }
+
+    async fn receive(&mut self, frame: Option<Value>) -> Result<()> {
+        match self.mode.decode(frame) {
+            Err(reply) => self.pipes.send(reply).await,
+            Ok(Input::Command(req)) => self.dispatch(req).await,
+            Ok(Input::Ignore) => Ok(()),
+            Ok(Input::Permission { key, allow }) => {
+                if let Some((session, id)) = self.permissions.remove(&key) {
+                    if let Some(chat) = self.chats.get(&session) {
+                        chat.service.answer_approval(
+                            &id,
+                            ApprovalAnswer {
+                                decision: if allow { "once" } else { "deny" }.into(),
+                                message: None,
+                            },
+                        );
                     }
                 }
+                Ok(())
             }
         }
     }
@@ -295,7 +311,13 @@ impl Connection {
                 json!({"active":active})
             }
             "state" => {
-                json!({"info":service.session_info().await?,"running":chat.run.is_some(),"pending":service.pending_for(sid),"models":harness_runtime::models::catalog()})
+                json!({
+                    "info": service.session_info().await?,
+                    "running": chat.run.is_some(),
+                    "run": chat.run.as_ref().map(|r| r.number),
+                    "pending": service.pending_for(sid),
+                    "models": harness_runtime::models::catalog(),
+                })
             }
             "messages" => json!({"messages":service.session_messages(sid)?}),
             "interject" => {
@@ -354,16 +376,15 @@ impl Connection {
                 };
                 let model = model.ok_or("expected a model selection")?;
                 let info = service.session_info().await?;
-                if !session::options(&info)[0]["options"]
-                    .as_array()
-                    .is_some_and(|items| items.iter().any(|i| i["value"] == model))
-                {
-                    return Err("model is not in the Oxen catalog".into());
-                }
                 let info = if model == info.model {
                     info
-                } else {
+                } else if harness_runtime::models::catalog()
+                    .iter()
+                    .any(|m| m.id == model)
+                {
                     service.set_session_model(sid, model).await?
+                } else {
+                    return Err("model is not in the Oxen catalog".into());
                 };
                 if self.mode == Mode::Native {
                     json!(info)
@@ -494,21 +515,7 @@ impl Connection {
                     .get_mut(&sid)
                     .and_then(|c| c.run.take())
                     .context("completion without an active prompt")?;
-                let outcome = if run.token.is_cancelled() {
-                    Ok("cancelled")
-                } else {
-                    result
-                        .as_ref()
-                        .map_err(String::as_str)
-                        .and_then(|r| match r.stop {
-                            None => Ok("end_turn"),
-                            Some(TurnStop::RoundBudget(_)) => Ok("max_turn_requests"),
-                            Some(TurnStop::TreeBudget | TurnStop::SessionBudget) => {
-                                Err("session or tree budget exhausted")
-                            }
-                            Some(TurnStop::ToolLoop) => Err("stopped a repeated tool loop"),
-                        })
-                };
+                let outcome = stop_reason(&run, &result);
                 if self.mode == Mode::Acp {
                     self.pending.remove(&run.request);
                     match outcome {
@@ -524,5 +531,23 @@ impl Connection {
             }
         };
         self.pipes.send(response).await
+    }
+}
+
+fn stop_reason<'a>(
+    run: &Run,
+    result: &'a Result<RunResult, String>,
+) -> Result<&'static str, &'a str> {
+    if run.token.is_cancelled() {
+        return Ok("cancelled");
+    }
+    match result.as_ref().map_err(String::as_str)?.stop {
+        None => Ok("end_turn"),
+        Some(RunStop::OutputLimit) => Ok("max_tokens"),
+        Some(RunStop::Guard(TurnStop::RoundBudget(_))) => Ok("max_turn_requests"),
+        Some(RunStop::Guard(TurnStop::TreeBudget | TurnStop::SessionBudget)) => {
+            Err("session or tree budget exhausted")
+        }
+        Some(RunStop::Guard(TurnStop::ToolLoop)) => Err("stopped a repeated tool loop"),
     }
 }

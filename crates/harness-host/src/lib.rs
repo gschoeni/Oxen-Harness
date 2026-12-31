@@ -37,8 +37,8 @@ pub use bridges::{
     ProtocolPreviewSink,
 };
 pub use service::{
-    launch_dir, ClientFactory, ExternalClient, HostHooks, RunResult, SessionNotify, SessionService,
-    SessionServiceBuilder, SurfaceFactory,
+    launch_dir, ClientFactory, ExternalClient, HostHooks, RunResult, RunStop, SessionNotify,
+    SessionService, SessionServiceBuilder, SurfaceFactory,
 };
 
 /// Where protocol events go — the one seam a host transport implements.

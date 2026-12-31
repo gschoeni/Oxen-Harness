@@ -130,6 +130,7 @@ pub struct Agent {
     pub(crate) rounds_last_turn: u32,
     /// Why the most recent turn ended early (see [`TurnStop`]).
     stop: Option<TurnStop>,
+    reply_truncated: bool,
     /// Where a snapshot of the transcript goes right before a
     /// `spawn_agents` call runs, so a `fork: true` lane can inherit it
     /// (see [`Agent::set_fork_slot`]).
@@ -300,6 +301,12 @@ pub(crate) struct PrefireSummary {
     pub(crate) handle: tokio::task::JoinHandle<compaction::SummaryRun>,
 }
 
+enum StoredAs {
+    Normal,
+    Synthetic,
+    FailedTool,
+}
+
 impl Agent {
     pub(crate) fn history_store(&self) -> &Arc<HistoryStore> {
         &self.store
@@ -373,6 +380,7 @@ impl Agent {
             base_effort: None,
             rounds_last_turn: 0,
             stop: None,
+            reply_truncated: false,
             fork_slot: None,
             lane_lifecycle: None,
             attachments,
@@ -461,6 +469,7 @@ impl Agent {
             base_effort: None,
             rounds_last_turn: 0,
             stop: None,
+            reply_truncated: false,
             fork_slot: None,
             lane_lifecycle: None,
             attachments,
@@ -1009,6 +1018,11 @@ impl Agent {
         self.stop
     }
 
+    /// True when the provider cut off the final prose at its output limit.
+    pub fn reply_truncated(&self) -> bool {
+        self.reply_truncated
+    }
+
     /// Share the session's fork slot (from its `FleetSpawner`) so lanes
     /// spawned with `fork: true` start from this conversation.
     pub fn set_fork_slot(&mut self, slot: crate::fleet_tool::ForkSlot) {
@@ -1400,7 +1414,7 @@ impl Agent {
     /// Persist a message to the session, then append it to the in-memory
     /// transcript — the order every message takes into history.
     pub(crate) fn push(&mut self, message: ChatMessage) -> Result<(), AgentError> {
-        self.push_with(message, false)
+        self.push_with(message, StoredAs::Normal)
     }
 
     /// Append a message the harness composed rather than the user typed (a
@@ -1408,7 +1422,7 @@ impl Agent {
     /// tool result). The model sees it like any other message; the store
     /// flags it so a rewind never offers it as one of "your" messages.
     fn push_synthetic(&mut self, message: ChatMessage) -> Result<(), AgentError> {
-        self.push_with(message, true)
+        self.push_with(message, StoredAs::Synthetic)
     }
 
     /// The address of the turn now running: the `seq` of the last message
@@ -1420,9 +1434,17 @@ impl Agent {
         (self.persist_transcript && self.last_persisted_seq >= 0).then_some(self.last_persisted_seq)
     }
 
-    fn push_with(&mut self, message: ChatMessage, synthetic: bool) -> Result<(), AgentError> {
+    fn push_with(&mut self, message: ChatMessage, kind: StoredAs) -> Result<(), AgentError> {
         if self.persist_transcript {
-            let raw = serde_json::to_string(&message)?;
+            // Replay needs a typed failure bit. Keep it out of ChatMessage so it
+            // can never be forwarded to a provider or included in model input.
+            let raw = if matches!(kind, StoredAs::FailedTool) {
+                let mut value = serde_json::to_value(&message)?;
+                value["oxen_tool_failed"] = serde_json::Value::Bool(true);
+                serde_json::to_string(&value)?
+            } else {
+                serde_json::to_string(&message)?
+            };
             let title: Option<Cow<'_, str>> = if message.role == "user" {
                 message.content.as_ref().map(|content| match content {
                     harness_llm::types::MessageContent::Text(text) => Cow::Borrowed(text.as_str()),
@@ -1438,7 +1460,7 @@ impl Agent {
                     "…",
                 ))
             });
-            self.last_persisted_seq = if synthetic {
+            self.last_persisted_seq = if matches!(kind, StoredAs::Synthetic) {
                 self.store.append_raw_synthetic_message(
                     &self.session_id,
                     &message.role,

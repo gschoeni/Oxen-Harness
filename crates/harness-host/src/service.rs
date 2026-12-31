@@ -361,7 +361,13 @@ pub struct ExternalClient {
 /// The outer request may include multiple automatic stages.
 pub struct RunResult {
     pub text: String,
-    pub stop: Option<harness_agent::TurnStop>,
+    pub stop: Option<RunStop>,
+}
+
+#[derive(Clone, Copy)]
+pub enum RunStop {
+    OutputLimit,
+    Guard(harness_agent::TurnStop),
 }
 
 /// Configures and builds a [`SessionService`].
@@ -2703,11 +2709,7 @@ impl SessionService {
         session: &str,
         kind: TurnKind,
         cancel: CancellationToken,
-    ) -> (
-        Result<String, String>,
-        Vec<String>,
-        Option<harness_agent::TurnStop>,
-    ) {
+    ) -> (Result<String, String>, Vec<String>, Option<RunStop>) {
         let (kind, superseded) = match kind {
             TurnKind::Retry => match self.unsent.lock().await.remove(session) {
                 Some(UnsentTurn {
@@ -2860,7 +2862,11 @@ impl SessionService {
                     .map(Option::unwrap_or_default),
             };
             saved_delta = agent.tokens_saved().saturating_sub(saved_before);
-            stopped_early = agent.turn_stop();
+            stopped_early = if self.external.is_some() && agent.reply_truncated() {
+                Some(RunStop::OutputLimit)
+            } else {
+                agent.turn_stop().map(RunStop::Guard)
+            };
             r
         };
         stream_batch.flush();

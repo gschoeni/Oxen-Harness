@@ -284,8 +284,8 @@ impl TypedTool for ShellTool {
             tasks.set_foreground(Some(id));
             let timeout_ms = timeout_ms.min(MAX_FOREGROUND_MS);
             let outcome = tokio::select! {
-                exit=self.wait_or_steer(tasks,id,Duration::from_millis(timeout_ms))=>Some(exit),
-                _=stopped()=>None,
+                exit = self.wait_or_steer(tasks, id, Duration::from_millis(timeout_ms)) => Some(exit),
+                _ = stopped() => None,
             };
             tasks.set_foreground(None);
             let Some(outcome) = outcome else {

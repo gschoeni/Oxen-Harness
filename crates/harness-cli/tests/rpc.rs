@@ -107,6 +107,14 @@ fn model(server: &mut mockito::ServerGuard, delta: Value) -> mockito::Mock {
     } else {
         "stop"
     };
+    model_with_reason(server, delta, reason)
+}
+
+fn model_with_reason(
+    server: &mut mockito::ServerGuard,
+    delta: Value,
+    reason: &str,
+) -> mockito::Mock {
     let data = json!({"choices":[{"index":0,"delta":delta,"finish_reason":reason}]});
     server
         .mock("POST", "/chat/completions")
@@ -404,6 +412,20 @@ async fn parallel_chats_do_not_share_approvals_or_change_defaults() {
     }
     assert!(!home.path().join("settings/models.json").exists());
     p.close().await;
+
+    let mut p = Peer::spawn(home.path(), &server.url(), "acp");
+    p.init().await;
+    p.send(json!({"jsonrpc":"2.0","id":2,"method":"session/load",
+        "params":{"sessionId":a,"cwd":home.path(),"mcpServers":[]}}))
+        .await;
+    let replay = p.until(json!(2)).await;
+    let update = replay
+        .iter()
+        .map(|r| &r["params"]["update"])
+        .find(|u| u["sessionUpdate"] == "tool_call_update")
+        .unwrap();
+    assert_eq!(update["status"], "failed", "{update}");
+    p.close().await;
 }
 
 #[tokio::test]
@@ -433,6 +455,14 @@ async fn native_answers_are_bound_to_the_session_and_run() {
             break msg["event"]["id"].clone();
         }
     };
+    p.send(json!({"id":6, "type":"get_state", "session":sid}))
+        .await;
+    let snapshot = p.until(json!(6)).await;
+    assert_eq!(snapshot.last().unwrap()["data"]["run"], run);
+    p.send(json!({"id":7,"type":"interject","session":sid,"text":"also check B"}))
+        .await;
+    let response = p.until(json!(7)).await;
+    assert_eq!(response.last().unwrap()["data"]["accepted"], true);
     for (id, num, ok) in [(4, json!(0), false), (5, run, true)] {
         p.send(
             json!({"type":"answer_question","id":id,"session":sid,"run":num,"request":question,
@@ -442,14 +472,147 @@ async fn native_answers_are_bound_to_the_session_and_run() {
         let records = p.until(json!(id)).await;
         assert_eq!(records.last().unwrap()["data"]["accepted"], ok);
     }
+    let mut delivered = false;
     loop {
         let msg = p.read().await;
+        if msg["event"]["type"] == "turn.interjected" {
+            assert_eq!(msg["event"]["text"], "also check B");
+            delivered = true;
+        }
         if msg["type"] == "run.settled" {
+            assert!(delivered);
             assert_eq!(msg["text"], "answered");
             break;
         }
     }
     first.assert_async().await;
     finish.assert_async().await;
+    p.close().await;
+}
+
+#[tokio::test]
+async fn truncated_reply_reports_output_limit_then_resets_on_next_turn() {
+    let home = tempfile::tempdir().unwrap();
+    let mut server = mockito::Server::new_async().await;
+    let partial = model_with_reason(&mut server, json!({"content":"partial"}), "length");
+    let normal = model(&mut server, json!({"content":"finished"}));
+    let mut p = Peer::spawn(home.path(), &server.url(), "acp");
+    let sid = p.new_session(home.path()).await;
+    for (id, reason) in [(3, "max_tokens"), (4, "end_turn")] {
+        p.prompt(id, &sid, "continue").await;
+        let reply = p.until(json!(id)).await;
+        assert_eq!(
+            reply.last().unwrap()["result"]["stopReason"],
+            reason,
+            "{reply:?}"
+        );
+    }
+    partial.assert_async().await;
+    normal.assert_async().await;
+    p.close().await;
+}
+
+#[tokio::test]
+async fn disconnect_while_waiting_for_permission_never_runs_the_action() {
+    let home = tempfile::tempdir().unwrap();
+    let mut server = mockito::Server::new_async().await;
+    let ask = model(
+        &mut server,
+        json!({"tool_calls":[tool("w","write_file",json!({"path":"never","content":"wrong"}))]}),
+    );
+    let mut p = Peer::spawn(home.path(), &server.url(), "acp");
+    let sid = p.new_session(home.path()).await;
+    p.prompt(3, &sid, "write").await;
+    assert_eq!(p.read().await["method"], "session/request_permission");
+    p.close().await;
+    ask.assert_async().await;
+    assert!(!home.path().join("never").exists());
+}
+
+#[tokio::test]
+async fn model_choice_stays_with_the_chat_only() {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("settings/models.json");
+    let config = json!({"selected":"first","custom":[{"id":"second","name":"Second"}]}).to_string();
+    std::fs::create_dir(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, &config).unwrap();
+    let mut p = Peer::spawn(home.path(), "http://127.0.0.1:1", "acp");
+    let sid = p.new_session(home.path()).await;
+    let changed = p
+        .call(
+            3,
+            "session/set_config_option",
+            json!({"sessionId":sid,"configId":"model","value":"second"}),
+        )
+        .await;
+    assert_eq!(changed["configOptions"][0]["currentValue"], "second");
+    p.call(4, "session/close", json!({"sessionId":sid})).await;
+    let fresh = p
+        .call(5, "session/new", json!({"cwd":home.path(),"mcpServers":[]}))
+        .await;
+    assert_eq!(fresh["configOptions"][0]["currentValue"], "first");
+    let old = p
+        .call(
+            6,
+            "session/load",
+            json!({"sessionId":sid,"cwd":home.path(),"mcpServers":[]}),
+        )
+        .await;
+    assert_eq!(old["configOptions"][0]["currentValue"], "second");
+    p.close().await;
+    assert_eq!(std::fs::read_to_string(path).unwrap(), config);
+}
+
+#[tokio::test]
+async fn stdio_refuses_unapplied_cli_overrides() {
+    let home = tempfile::tempdir().unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_oxen-harness"))
+        .args(["--yolo", "acp"])
+        .env("OXEN_HARNESS_DIR", home.path())
+        .env("HOME", home.path())
+        .stdin(Stdio::null())
+        .output()
+        .await
+        .unwrap();
+    assert!(!result.status.success());
+    assert!(result.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("--model"));
+}
+
+#[tokio::test]
+async fn rejected_model_request_settles_then_allows_a_new_prompt() {
+    let home = tempfile::tempdir().unwrap();
+    let mut server = mockito::Server::new_async().await;
+    let denied = server
+        .mock("POST", "/chat/completions")
+        .with_status(401)
+        .with_body(r#"{"error":{"message":"Invalid API key"},"diagnostics":"private-body"}"#)
+        .expect(1)
+        .create();
+    let after = model(&mut server, json!({"content":"ok"}));
+    let mut p = Peer::spawn(home.path(), &server.url(), "rpc");
+    p.send(json!({"id":1, "type":"initialize"})).await;
+    assert_eq!(p.read().await["success"], true);
+    p.send(json!({"id":2,"type":"new_session","cwd":home.path()}))
+        .await;
+    let sid = p.read().await["data"]["session_id"].clone();
+    for (id, reason) in [(3, "error"), (4, "end_turn")] {
+        p.send(json!({"id":id,"type":"prompt","session":sid,"prompt":"hello"}))
+            .await;
+        let ack = p.read().await;
+        assert_eq!(ack["success"], true, "{ack}");
+        loop {
+            let msg = p.read().await;
+            assert!(!msg.to_string().contains("private-body"), "{msg}");
+            assert_eq!(msg["run"], ack["data"]["run"]);
+            if msg["type"] == "run.settled" {
+                assert_eq!(msg["stopReason"], reason, "{msg}");
+                assert_eq!(msg["error"].is_string(), reason == "error");
+                break;
+            }
+        }
+    }
+    denied.assert_async().await;
+    after.assert_async().await;
     p.close().await;
 }

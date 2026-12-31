@@ -138,10 +138,16 @@ fn effect_of(tool: &dyn Tool) -> ToolEffect {
 }
 
 /// Prefix `note` (if any) to a result.
-fn with_note(note: Option<String>, output: String) -> String {
-    match note {
-        Some(note) => format!("{note}\n{output}"),
-        None => output,
+fn with_note(note: Option<String>, result: Result<String, String>) -> Result<String, String> {
+    let annotate = |text| {
+        non_empty(match note {
+            Some(note) => format!("{note}\n{text}"),
+            None => text,
+        })
+    };
+    match result {
+        Ok(text) => Ok(annotate(text)),
+        Err(error) => Err(annotate(error)),
     }
 }
 
@@ -453,11 +459,7 @@ impl Agent {
                     }
                     Err(e) => Err(format!("tool error: {e}")),
                 };
-                Executed::Done(
-                    output
-                        .map(|s| non_empty(with_note(note.clone(), s)))
-                        .map_err(|e| non_empty(with_note(note, e))),
-                )
+                Executed::Done(with_note(note, output))
             }
         }
     }
@@ -513,9 +515,7 @@ impl Agent {
             }
         };
         match self.supervise(call_id, name, work, on_event).await {
-            Some(output) => output
-                .map(|s| non_empty(with_note(note.clone(), s)))
-                .map_err(|e| non_empty(with_note(note, e))),
+            Some(output) => with_note(note, output),
             None => Err(CRASHED_RESULT.to_string()),
         }
     }
@@ -543,7 +543,7 @@ impl Agent {
                 Some(rx) => tokio::select! {
                     biased;
                     joined = &mut handle => break joined,
-                    _=self.cancel.cancelled(), if name==harness_tools::RUN_SHELL_TOOL=>{
+                    _ = self.cancel.cancelled(), if name == harness_tools::RUN_SHELL_TOOL => {
                         stop.notify_one();
                         break handle.await;
                     }
@@ -584,7 +584,7 @@ impl Agent {
         &self,
         mut wave: Vec<PreparedCall>,
         on_event: &mut F,
-    ) -> Vec<(usize, String)>
+    ) -> Vec<(usize, Result<String, String>)>
     where
         F: FnMut(&AgentEvent),
     {
@@ -609,9 +609,6 @@ impl Agent {
                 )
                 .await;
             let result = self.settle(&call_id, &name, executed, on_event).await;
-            let failed = result.is_err();
-            let result = result.unwrap_or_else(std::convert::identity);
-            Self::emit_tool_end(&call_id, &name, &result, failed, on_event);
             results.push((index, result));
             return results;
         }
@@ -646,9 +643,6 @@ impl Agent {
                 continue;
             };
             let result = self.settle(&call_id, &name, executed, on_event).await;
-            let failed = result.is_err();
-            let result = result.unwrap_or_else(std::convert::identity);
-            Self::emit_tool_end(&call_id, &name, &result, failed, on_event);
             results.push((index, result));
         }
         results
@@ -667,13 +661,18 @@ impl Agent {
     where
         F: FnMut(&AgentEvent),
     {
-        match executed {
+        let result = match executed {
             Some(Executed::Done(result)) => result,
             Some(Executed::Regate(repair)) => {
                 self.run_repaired(call_id, name, repair, on_event).await
             }
             None => Err(CRASHED_RESULT.to_string()),
-        }
+        };
+        let text = match &result {
+            Ok(text) | Err(text) => text,
+        };
+        Self::emit_tool_end(call_id, name, text, result.is_err(), on_event);
+        result
     }
 
     /// Put one tool call's arguments through the permission gate. Emits the
@@ -709,8 +708,8 @@ impl Agent {
                 }
                 let (outcome, decision) = tokio::select! {
                     biased;
-                    _=self.cancel.cancelled()=>return GateVerdict::Refused("cancelled".into()),
-                    resolution=gate.resolve(*request)=>resolution,
+                    _ = self.cancel.cancelled() => return GateVerdict::Refused("cancelled".into()),
+                    resolution = gate.resolve(*request) => resolution,
                 };
                 // A human's answer always shows; a headless gate's refusal
                 // (a lane's auto-deny) shows too, or the lane just looks
@@ -753,8 +752,8 @@ async fn invoke_tool(
     }
     tokio::select! {
         biased;
-        _=cancel.cancelled(), if interruptible=>Err(ToolError::Execution("cancelled".into())),
-        result=tool.invoke(args,context)=>result,
+        _ = cancel.cancelled(), if interruptible => Err(ToolError::Execution("cancelled".into())),
+        result = tool.invoke(args, context) => result,
     }
 }
 

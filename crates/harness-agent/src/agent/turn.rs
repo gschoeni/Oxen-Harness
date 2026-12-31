@@ -322,6 +322,7 @@ impl Agent {
         };
         self.rounds_last_turn = 0;
         self.stop = None;
+        self.reply_truncated = false;
         // A root turn starts its tree's wallet over; lanes spend from it.
         if self.config.depth == 0 {
             if let Some(tree) = &self.config.tree {
@@ -615,6 +616,10 @@ impl Agent {
                         if waiting_on_background {
                             self.prepare_for_idle(budget);
                         }
+                        self.reply_truncated = matches!(
+                            assembled.finish_reason.as_deref(),
+                            Some("length" | "max_tokens")
+                        );
                         return Ok(assembled.content);
                     }
                 }
@@ -1129,7 +1134,7 @@ impl Agent {
 
         self.publish_fork_source(calls);
         let waves = super::tools::plan_waves(calls, |name| self.concurrency_of(name));
-        let mut results: Vec<Option<String>> = (0..calls.len()).map(|_| None).collect();
+        let mut results = vec![None; calls.len()];
         let mut prepared: Vec<Option<super::tools::PreparedCall>> =
             prepared.into_iter().map(Some).collect();
         for wave in waves {
@@ -1163,13 +1168,19 @@ impl Agent {
         for (call, result) in calls.iter().zip(results) {
             // A call whose task vanished (a panicking tool) still owes the
             // model a result, or the provider rejects the unpaired call.
-            let result = result.unwrap_or_else(|| {
-                if self.cancel.is_cancelled() {
-                    "tool cancelled before execution".into()
-                } else {
-                    super::tools::CRASHED_RESULT.to_string()
-                }
-            });
+            use super::StoredAs;
+            let (kind, result) = match result {
+                Some(Ok(text)) => (StoredAs::Normal, text),
+                Some(Err(error)) => (StoredAs::FailedTool, error),
+                None if self.cancel.is_cancelled() => (
+                    StoredAs::FailedTool,
+                    "tool cancelled before execution".into(),
+                ),
+                None => (
+                    StoredAs::FailedTool,
+                    super::tools::CRASHED_RESULT.to_owned(),
+                ),
+            };
             if self.config.remind_verification {
                 turn.verification
                     .observe(&call.function.name, &call.function.arguments, &result);
@@ -1203,13 +1214,13 @@ impl Agent {
             // as a user message after the round's results.
             match harness_core::attach::extract_image_markers(&result, "(image attached below)") {
                 Some((cleaned, paths)) => {
-                    self.push(ChatMessage::tool_result(call.id.clone(), cleaned))?;
+                    self.push_with(ChatMessage::tool_result(call.id.clone(), cleaned), kind)?;
                     for path in &paths {
                         on_event(&AgentEvent::ImageAttached { path: path.clone() });
                     }
                     image_followups.push(paths);
                 }
-                None => self.push(ChatMessage::tool_result(call.id.clone(), result))?,
+                None => self.push_with(ChatMessage::tool_result(call.id.clone(), result), kind)?,
             }
         }
         for paths in &image_followups {

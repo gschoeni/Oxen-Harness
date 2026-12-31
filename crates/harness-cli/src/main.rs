@@ -281,6 +281,19 @@ async fn main() -> Result<()> {
         _ => None,
     };
     if let Some(mode) = protocol {
+        if args.workspace.is_some()
+            || args.base_url.is_some()
+            || args.host.is_some()
+            || args.local.is_some()
+            || args.print.is_some()
+            || args.resume.is_some()
+            || args.combo.is_some()
+            || args.continue_last
+            || args.yolo
+            || args.inline
+        {
+            anyhow::bail!("stdio modes accept only --model before the command. Set the endpoint via OXEN_BASE_URL and pass cwd and session IDs through the protocol");
+        }
         harness_runtime::connection::load();
         return harness_rpc::serve(mode, args.model).await;
     }

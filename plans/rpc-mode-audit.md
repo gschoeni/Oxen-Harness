@@ -73,7 +73,7 @@ which spawns a process, tracks requests and delivers events.
 ## First release for Paseo
 
 Proposed entry in `~/.paseo/config.json` for an initial test with MCP injection
-disabled. **This command does not exist yet.** The option is documented in
+disabled. For the current setup with MCP enabled, use [the integration guide](../RPC.md). The option is documented in
 [Paseo's provider reference](https://github.com/getpaseo/paseo/blob/cd1afa1684b534c9a87bf5bf33985c6ad5458d6c/docs/custom-providers.md#adding-a-generic-acp-provider).
 
 ```json
