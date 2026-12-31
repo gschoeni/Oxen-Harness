@@ -266,53 +266,45 @@ pub(crate) fn render_report(
                 "  {}\n",
                 ui.brown(&format!("USAGE BY {}", by.name().to_uppercase()))
             );
-            let show_models = by != UsageGroup::Model;
-            let header = if show_models {
-                format!(
-                    "{:<22} {:<26} {:>6} {:>8} {:>7} {:>8} {:>10}",
-                    by.name(),
-                    "models",
-                    "calls",
-                    "input",
-                    "cached",
-                    "output",
-                    "cost"
-                )
-            } else {
-                format!(
-                    "{:<30} {:>6} {:>8} {:>7} {:>8} {:>10}",
-                    by.name(),
-                    "calls",
-                    "input",
-                    "cached",
-                    "output",
-                    "cost"
-                )
+            // Keep the stage report within 79 cells, including the model
+            // names. The transcript reserves the last column for its cursor.
+            let key_width = match by {
+                UsageGroup::Stage => 10,
+                UsageGroup::Model => 30,
+                _ => 22,
             };
-            out.push_str(&format!("  {}\n", ui.dim(&header)));
+            let cell = |text: &str, width| {
+                let text = crate::width::fit(text, width);
+                let padding = width.saturating_sub(crate::width::str_width(&text));
+                format!("{text}{}", " ".repeat(padding))
+            };
+            let labels = |key: &str, models: &str| {
+                let mut labels = ui.cream(&cell(key, key_width));
+                if by != UsageGroup::Model {
+                    labels.push(' ');
+                    labels.push_str(&ui.dim(&cell(models, 26)));
+                }
+                labels
+            };
+            let header = format!(
+                "{:>5} {:>7} {:>6} {:>7} {:>10}",
+                "calls", "input", "cached", "output", "cost"
+            );
+            out.push_str(&format!(
+                "  {} {}\n",
+                labels(by.name(), "models"),
+                ui.dim(&header)
+            ));
             let row = |key: &str, models: &str, spend: &harness_store::spend::Spend| {
-                let numbers = format!(
-                    "{:>6} {:>8} {:>7} {:>8}",
+                format!(
+                    "  {} {:>5} {:>7} {:>6} {:>7} {}\n",
+                    labels(key, models),
                     spend.calls,
                     human_tokens(spend.prompt_tokens),
                     percent(spend.cached_share()),
                     human_tokens(spend.completion_tokens),
-                );
-                let cost = format!("{:>10}", price_cell(&spend.price));
-                if show_models {
-                    format!(
-                        "  {} {} {numbers} {}\n",
-                        ui.cream(&format!("{:<22}", clip(key, 22))),
-                        ui.dim(&format!("{:<26}", clip(models, 26))),
-                        ui.green(&cost),
-                    )
-                } else {
-                    format!(
-                        "  {} {numbers} {}\n",
-                        ui.cream(&format!("{:<30}", clip(key, 30))),
-                        ui.green(&cost),
-                    )
-                }
+                    ui.green(&format!("{:>10}", price_cell(&spend.price))),
+                )
             };
             for line in &report.lines {
                 out.push_str(&row(
@@ -688,12 +680,23 @@ mod tests {
         );
         assert_eq!(current, render("here", &session));
         assert!(render("session", &other).contains("No model usage"));
-        assert!(render("sessions", &other).contains("USAGE BY SESSION"));
-        assert!(render("sessions", &other).contains("planner-x"));
+        let sessions = render("sessions", &other);
+        assert!(sessions.contains("USAGE BY SESSION") && sessions.contains("planner-x"));
         let models = render("session model", &session);
         assert!(models.contains("USAGE BY MODEL"));
         assert_eq!(models, render("here model", &session));
         assert_eq!(models, render("", &other));
+    }
+
+    #[test]
+    fn session_rows_fit_an_eighty_column_transcript_with_a_cursor_margin() {
+        let (store, session) = ledger();
+        for args in ["session", "session model"] {
+            let table = render_repl(args, &store, &session, &Ui::plain()).unwrap();
+            for row in table.lines() {
+                assert!(crate::width::display_width(row) < 80, "{row}");
+            }
+        }
     }
 
     #[test]
