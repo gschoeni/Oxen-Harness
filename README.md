@@ -833,6 +833,12 @@ the planning check. With Implement off, use **Review changes** or
 `/code-review` to inspect an existing diff without starting fixes. If the
 chat was already planning, leave plan mode explicitly to unlock it.
 
+In the terminal, open **`/model`** or **`/combo`**. Use ↑/↓ and Enter to
+pick a saved combo, or select **+ New combo…** to build one. Esc cancels.
+The live composer also filters as you type. An exact model ID wins in
+`/model`. Use `/combo use NAME` to select a combo whose name is also a
+command, such as `off`. A saved choice carries over to new chats.
+
 ```
 /combo new frugal plan=claude-fable-5-2 implement=deepseek-4.1-flash review=gpt-6.3-astra
 /combo                 pick a saved combo, or build one stage by stage
@@ -843,7 +849,7 @@ chat was already planning, leave plan mode explicitly to unlock it.
 /combo smart on        let a utility model decide whether to plan first
 /combo auto on         run enabled steps without stopping for approval
 /combo cap 5           stop an auto run once the chat has spent $5 (or its spend can't be priced)
-/combo off             back to one model (so does /model)
+/combo off             return to the original model (or pick a single model in /model)
 ```
 
 In the desktop app, combos sit above the models in the composer's model

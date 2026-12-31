@@ -436,7 +436,7 @@ fn print_context_usage(agent: &Agent, ui: &Ui) {
 pub(crate) struct MeterFacts {
     pub(crate) model: String,
     /// The combo stage that model is on, for a chat running a combo.
-    pub(crate) stage: Option<String>,
+    pub(crate) stage: Option<harness_agent::UsageTags>,
     /// The model's context window, the denominator of the fill.
     pub(crate) window: usize,
     /// The current context fill.
@@ -525,10 +525,10 @@ impl MeterFacts {
             }
             None => Tokens::default(),
         };
-        let stage = &agent.usage_tags().stage;
+        let tags = agent.usage_tags();
         Self {
             model: agent.model().to_string(),
-            stage: (!stage.is_empty()).then(|| stage.clone()),
+            stage: (!tags.stage.is_empty()).then(|| tags.clone()),
             window: agent.context_window(),
             context_tokens: agent.context_tokens(),
             prompt_tokens: live.prompt,
@@ -554,7 +554,7 @@ impl MeterFacts {
             ui,
             &Meters {
                 model: &self.model,
-                stage: self.stage.as_deref(),
+                stage: self.stage.as_ref(),
                 used: self.context_tokens,
                 window: self.window,
                 spend: self.spend(),
@@ -602,7 +602,7 @@ impl MeterFacts {
 struct Meters<'a> {
     model: &'a str,
     /// The combo stage the model is on.
-    stage: Option<&'a str>,
+    stage: Option<&'a harness_agent::UsageTags>,
     used: usize,
     window: usize,
     /// The session tree's token totals and price.
@@ -699,7 +699,11 @@ fn meter_lines(ui: &Ui, m: &Meters, budget: Option<usize>) -> Vec<String> {
         let text = format!("compacted {}×", m.compactions);
         context.push(Seg::new(text.clone(), ui.dim(&text), 4));
     }
-    context.push(match m.stage {
+    if let Some(tags) = m.stage {
+        let name = format!("combo {}", tags.combo);
+        context.push(Seg::new(name.clone(), ui.green(&name), 1));
+    }
+    context.push(match m.stage.map(|tags| tags.stage.as_str()) {
         Some(stage) => Seg::new(
             format!("{stage} on {}", m.model),
             format!(
@@ -980,7 +984,12 @@ mod tests {
         let ui = plain_ui();
         let mut m = meters(1_000, "planner");
         assert!(!meter_lines(&ui, &m, None)[0].contains(" on "));
-        m.stage = Some("plan");
+        let tags = harness_agent::UsageTags {
+            combo: "frugal".into(),
+            stage: "plan".into(),
+        };
+        m.stage = Some(&tags);
+        assert!(meter_lines(&ui, &m, None)[0].contains("combo frugal"));
         assert!(meter_lines(&ui, &m, None)[0].contains("· plan on planner ·"));
     }
 

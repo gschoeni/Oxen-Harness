@@ -1,9 +1,15 @@
 # Project Status & Roadmap
 
 **Purpose:** Where we are, what's next, what's done. Pull this in for any working session.
-**Updated:** 2026-12-29
+**Updated:** 2026-12-31
 
 ---
+
+## Terminal combo selection — 2026-12-31
+
+`/model` and `/combo` list saved combos with their enabled steps and models.
+Type a name in the live composer to filter the list. The status line shows
+the active combo alongside its stage and model when space permits.
 
 ## Desktop planning controls — 2026-12-29
 

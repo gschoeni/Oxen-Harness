@@ -258,6 +258,8 @@ struct Live {
     /// Lazily-loaded model candidates (cloud catalog + installed local) for
     /// `/model` argument completion, cached so we don't rescan on every keystroke.
     model_items: Option<Vec<CompletionItem>>,
+    /// Saved names and stage previews, shared by /model and /combo.
+    combo_items: Option<Vec<crate::picker::Choice>>,
     /// Whether the last completion pass was a `/model <arg>` picker; leaving
     /// it drops `model_items` so the next one reads fresh rows.
     was_picking_models: bool,
@@ -378,6 +380,7 @@ impl Live {
             spend_epoch: fleet.spend_epoch(),
             completion: None,
             model_items: None,
+            combo_items: None,
             was_picking_models: false,
             composer_target,
             fleet,

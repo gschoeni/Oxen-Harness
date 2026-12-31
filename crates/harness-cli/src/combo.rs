@@ -7,6 +7,7 @@
 //! front end is on it in the other. What is here is the terminal's side:
 //! swapping this process's one agent between models, and saying so.
 
+use std::io::IsTerminal;
 use std::path::PathBuf;
 
 use anyhow::{anyhow, bail, Result};
@@ -919,13 +920,18 @@ const USAGE: &str = "usage: /combo [NAME | off | list | show | new [NAME] [plan=
 /// `/combo`: pick, build, inspect or leave a combo.
 pub(crate) async fn handle_repl(rest: Option<String>, agent: &mut Agent, ui: &Ui) -> Result<()> {
     crate::pricing::seed_from_disk();
-    let rest = rest.unwrap_or_default();
+    let rest = match rest {
+        Some(arg) if !arg.trim().is_empty() => arg,
+        _ => match pick(agent, ui)? {
+            Some(arg) => arg,
+            None => return Ok(()),
+        },
+    };
     let (word, tail) = match rest.trim().split_once(char::is_whitespace) {
         Some((word, tail)) => (word, tail.trim()),
         None => (rest.trim(), ""),
     };
     match (word.to_ascii_lowercase().as_str(), tail) {
-        ("", _) => pick(agent, ui).await,
         ("off" | "none", "") => leave(agent, ui).await,
         ("list" | "ls", "") => {
             print_list(agent, ui);
@@ -984,8 +990,8 @@ pub(crate) async fn handle_repl(rest: Option<String>, agent: &mut Agent, ui: &Ui
             }
             Ok(())
         }
-        (_, _) if rest.contains('=') => {
-            let (combo, saved) = resolve(agent, rest.trim())?;
+        ("use", name) if !name.is_empty() => {
+            let (combo, saved) = resolve(agent, name)?;
             use_combo(agent, combo, saved, ui).await
         }
         _ => {
@@ -1113,68 +1119,91 @@ async fn new_combo(agent: &mut Agent, spec: &str, ui: &Ui) -> Result<()> {
     use_combo(agent, combo, true, ui).await
 }
 
-/// The bare `/combo` picker: every saved combo, "off", and "new".
-async fn pick(agent: &mut Agent, ui: &Ui) -> Result<()> {
-    const OFF: &str = "off";
-    const NEW: &str = "new…";
-    const STEPS: &str = "edit steps…";
-    let current = chat(agent);
-    let mut options: Vec<Choice> = files(agent)
-        .list()
+/// Shared by the cards and live completions. Keep the current and auto
+/// markers first so a narrow list can't clip them off the end.
+pub(crate) fn saved_choices(files: &Files, current: Option<&str>) -> Vec<Choice> {
+    let mut entries = files.list();
+    let active = |name: &str| current.is_some_and(|c| c.eq_ignore_ascii_case(name));
+    entries.sort_by_key(|e| !active(&e.combo.name));
+    entries
         .into_iter()
         .map(|entry| {
-            let mark = if current
-                .as_ref()
-                .is_some_and(|c| c.combo.name == entry.combo.name)
-            {
-                " ← this chat"
-            } else {
-                ""
-            };
-            Choice::new(
-                entry.combo.name.clone(),
-                format!(
-                    "{} · {}{mark}",
-                    entry.combo.steps.joined(" → "),
-                    entry.combo.summary()
-                ),
-            )
+            let combo = entry.combo;
+            let mut detail = Vec::new();
+            if active(&combo.name) {
+                detail.push("current".to_string());
+            }
+            if combo.auto {
+                detail.push("auto".to_string());
+            }
+            if entry.scope == Scope::Project {
+                detail.push("project".to_string());
+            }
+            let steps = [Stage::Plan, Stage::Implement, Stage::Review]
+                .into_iter()
+                .filter(|stage| combo.steps.includes(*stage))
+                .map(|stage| format!("{} {}", stage.name(), combo.seat(stage, "chat model").model))
+                .collect::<Vec<_>>();
+            detail.push(steps.join(" → "));
+            Choice::new(combo.name, detail.join(" · "))
         })
-        .collect();
-    options.push(Choice::new(NEW, "pick a model for each stage"));
-    if let Some(current) = &current {
-        options.push(Choice::new(STEPS, current.combo.steps.joined(" → ")));
-        options.push(Choice::new(
-            OFF,
-            format!("back to one model ({})", current.base_model),
-        ));
+        .collect()
+}
+
+pub(crate) const NEW: &str = "+ New combo…";
+const OFF: &str = "Back to one model";
+const STEPS: &str = "Edit combo steps…";
+pub(crate) const PREFIX: &str = "Combo · ";
+
+pub(crate) fn menu(agent: &Agent, current: Option<&ChatCombo>) -> Vec<Choice> {
+    let name = current.filter(|c| c.saved).map(|c| c.combo.name.as_str());
+    let mut options = saved_choices(&files(agent), name);
+    for row in &mut options {
+        row.label.insert_str(0, PREFIX);
     }
+    options.push(Choice::new(NEW, "choose steps and a model for each"));
+    if let Some(current) = current {
+        options.push(Choice::new(STEPS, current.combo.steps.joined(" → ")));
+        options.push(Choice::new(OFF, &current.base_model));
+    }
+    options
+}
+
+/// Labels for actions are distinct from saved names, even a combo named "off".
+pub(crate) fn menu_argument(label: &str) -> Option<String> {
+    match label {
+        NEW => Some("new".into()),
+        OFF => Some("off".into()),
+        STEPS => Some("steps".into()),
+        _ => label.strip_prefix(PREFIX).map(|name| format!("use {name}")),
+    }
+}
+
+fn pick(agent: &Agent, ui: &Ui) -> Result<Option<String>> {
+    let current = chat(agent);
+    let options = menu(agent, current.as_ref());
     let question = match &current {
         Some(c) => format!(
-            "On `{}`, {} stage — switch combos?",
+            "Current combo: {} · {} on {}",
             c.combo.name,
-            c.stage.name()
+            c.stage.name(),
+            agent.model()
         ),
-        None => "Put this chat on a model combo: a model for each stage of the work".to_string(),
+        None => "Choose a combo for this chat and new chats, or type its name.".to_string(),
     };
     let Some(picked) = picker::select(ui, "Model combo", &question, &options, false)? else {
-        // Cancelled, or no interactive terminal: report where the chat is.
-        match &current {
-            Some(current) => print_seats(current, ui),
-            None => print_list(agent, ui),
+        if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+            match &current {
+                Some(current) => print_seats(current, ui),
+                None => print_list(agent, ui),
+            }
         }
-        return Ok(());
+        return Ok(None);
     };
-    match picked.into_iter().next().unwrap_or_default().as_str() {
-        "" => Ok(()),
-        OFF => leave(agent, ui).await,
-        STEPS => change_steps(agent, ui, "").await,
-        NEW => new_combo(agent, "", ui).await,
-        name => {
-            let (combo, saved) = resolve(agent, name)?;
-            use_combo(agent, combo, saved, ui).await
-        }
-    }
+    Ok(picked
+        .into_iter()
+        .next()
+        .map(|label| menu_argument(&label).unwrap_or_else(|| format!("use {label}"))))
 }
 
 /// The combo run around one headless prompt: plan (when enabled),
@@ -1265,6 +1294,50 @@ mod tests {
         let chat = ChatCombo::new(parse_inline("t", spec).unwrap(), "chat-model", false);
         save(agent, &chat).unwrap();
         chat
+    }
+
+    #[test]
+    fn combo_picker_marks_the_active_project_combo_and_previews_enabled_steps() {
+        let ws = tempfile::tempdir().unwrap();
+        let agent = agent_in(ws.path());
+        let files = files(&agent);
+        for name in ["other", "Team"] {
+            files
+                .save(
+                    Scope::Project,
+                    &parse_inline(
+                        name,
+                        "plan=planner,implement=coder,review=finder,steps=plan+implement,auto",
+                    )
+                    .unwrap(),
+                )
+                .unwrap();
+        }
+        let choices = saved_choices(&files, Some("team"));
+        assert_eq!(choices[0].label, "Team");
+        let detail = &choices[0].description;
+        for word in ["current", "project", "auto", "planner", "coder"] {
+            assert!(detail.contains(word), "{detail}");
+        }
+        assert!(!detail.contains("finder"));
+        assert!(!choices[1].description.contains("current"));
+    }
+
+    #[test]
+    fn card_actions_are_distinct_from_combo_names_and_model_ids() {
+        let ws = tempfile::tempdir().unwrap();
+        let agent = agent_in(ws.path());
+        let off = Combo::blank("off");
+        files(&agent).save(Scope::Project, &off).unwrap();
+        let current = ChatCombo::new(off, "original", true);
+        let options = menu(&agent, Some(&current));
+        let args: Vec<_> = options
+            .iter()
+            .filter_map(|row| menu_argument(&row.label))
+            .collect();
+        assert_eq!(args, ["use off", "new", "steps", "off"]);
+        assert_eq!(options.last().unwrap().description, "original");
+        assert_eq!(menu_argument("off"), None);
     }
 
     #[test]

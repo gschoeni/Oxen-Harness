@@ -150,7 +150,16 @@ impl Live {
                 .to_string();
             (
                 format!("{cmd} picker {}/{}", current + 1, total),
-                "tab/↑↓ choose · enter run",
+                if !st.navigated
+                    && matches!(
+                        parse_command(&text),
+                        Command::Model(None) | Command::Combo(None)
+                    )
+                {
+                    "tab/↑↓ choose · enter opens menu"
+                } else {
+                    "tab/↑↓ choose · enter run"
+                },
             )
         } else {
             ("completions".to_string(), "tab cycles")
@@ -284,12 +293,15 @@ impl Live {
             // "qwen" narrows to what a human remembers.
             Some(arg) if matches!(completer, Some(ArgCompleter::Models)) => {
                 let typed = arg.trim();
-                // Model ids never contain whitespace: a multi-word argument (or
-                // a multi-line draft) isn't completable — it submits as typed.
-                if typed.contains(char::is_whitespace) {
+                let needle = typed.to_lowercase();
+                if matches!(needle.split_whitespace().next(), Some("role" | "roles")) {
                     return (Vec::new(), false);
                 }
-                let needle = typed.to_lowercase();
+                // Only combo names can span multiple words.
+                let mut combos = self.combo_candidates(&needle);
+                if typed.contains(char::is_whitespace) {
+                    return (combos, true);
+                }
                 let mut items: Vec<CompletionItem> = self
                     .model_candidates()
                     .into_iter()
@@ -318,6 +330,18 @@ impl Live {
                     })
                     .collect();
                 if typed.is_empty() {
+                    combos.push(CompletionItem::new(
+                        "/combo new",
+                        crate::combo::NEW,
+                        "choose steps and a model for each",
+                    ));
+                    if self.meters.as_ref().is_some_and(|m| m.stage.is_some()) {
+                        combos.push(CompletionItem::new(
+                            "/combo off",
+                            "Back to one model",
+                            "return to the original model",
+                        ));
+                    }
                     // Standing affordance at the bottom of the list: picking it
                     // clears the argument so a fresh id can be typed in.
                     items.push(CompletionItem::new(
@@ -325,7 +349,12 @@ impl Live {
                         "+ add a new model",
                         "type an id — it's switched to and saved to the catalog",
                     ));
-                } else if let Some(exact) = items.iter().position(|m| m.label == typed) {
+                }
+                items.splice(..0, combos);
+                if typed.is_empty() {
+                    return (items, true);
+                }
+                if let Some(exact) = items.iter().position(|m| m.label == typed) {
                     // An exactly-typed id is hoisted to the highlighted row, so
                     // Enter runs *it* — never a longer id it happens to be a
                     // substring of.
@@ -343,6 +372,29 @@ impl Live {
                         "new model id — switch to it and save to the catalog",
                     ));
                 }
+                (items, true)
+            }
+            Some(arg) if matches!(completer, Some(ArgCompleter::Combos(_))) => {
+                let Some(ArgCompleter::Combos(commands)) = completer else {
+                    return (Vec::new(), false);
+                };
+                let needle = arg.trim().to_lowercase();
+                let word = needle.split_whitespace().next().unwrap_or("");
+                let is_command = commands.iter().any(|(name, _)| *name == word)
+                    || matches!(word, "use" | "none" | "ls" | "remove" | "delete");
+                let mut items = if is_command && !needle.is_empty() {
+                    Vec::new()
+                } else {
+                    self.combo_candidates(&needle)
+                };
+                items.extend(
+                    commands
+                        .iter()
+                        .filter(|(name, _)| name.starts_with(&needle))
+                        .map(|(name, desc)| {
+                            CompletionItem::new(format!("{cmd} {name}"), *name, *desc)
+                        }),
+                );
                 (items, true)
             }
             // A fixed-choice argument (`/compression <partial>`, `/permissions
@@ -363,6 +415,38 @@ impl Live {
         }
     }
 
+    fn combo_candidates(&mut self, needle: &str) -> Vec<CompletionItem> {
+        let rows = self.combo_items.get_or_insert_with(|| {
+            if cfg!(test) {
+                return Vec::new();
+            }
+            let files = harness_runtime::combos::Files::for_workspace(Some(
+                &crate::custom_commands::workspace_root(),
+            ));
+            let current = self
+                .meters
+                .as_ref()
+                .and_then(|m| m.stage.as_ref())
+                .map(|tags| tags.combo.as_str());
+            crate::combo::saved_choices(&files, current)
+        });
+        let mut matches: Vec<_> = rows
+            .iter()
+            .filter(|row| row.label.to_lowercase().starts_with(needle))
+            .collect();
+        matches.sort_by_key(|row| !row.label.eq_ignore_ascii_case(needle));
+        matches
+            .into_iter()
+            .map(|row| {
+                CompletionItem::new(
+                    format!("/combo use {}", row.label),
+                    format!("{}{}", crate::combo::PREFIX, row.label),
+                    &row.description,
+                )
+            })
+            .collect()
+    }
+
     /// Whether `text` is a `/model <arg>` line, the one place the model rows
     /// are shown.
     fn picking_models(&self, text: &str) -> bool {
@@ -376,20 +460,18 @@ impl Live {
                 .is_some_and(|spec| matches!(spec.completer, ArgCompleter::Models))
     }
 
-    /// Model rows for `/model` completion: the shared catalog + installed-local
-    /// rows (see [`crate::commands::model::model_rows`]), cached while the
-    /// picker stays open, with
-    /// the *persisted* selection marked — the composer's completion list isn't
-    /// session-scoped, so it marks what the next launch would ride. That is
-    /// always the selected cloud model: a local model only runs on an explicit
-    /// `--local`, never from the remembered pick.
+    /// Mark this session's choice, which can differ from the saved default.
     fn model_candidates(&mut self) -> Vec<CompletionItem> {
         if self.model_items.is_none() {
-            let selected = harness_runtime::models::selected();
+            let selected = self
+                .meters
+                .as_ref()
+                .filter(|m| m.stage.is_none())
+                .map(|m| m.model.as_str());
             let items = crate::commands::model::model_rows()
                 .into_iter()
                 .map(|row| {
-                    let current = !row.local && row.id == selected;
+                    let current = selected == Some(row.id.as_str());
                     let marker = if current { " ← current" } else { "" };
                     // Local models run on your own hardware — free, and never
                     // in the endpoint catalog, so the tag is static.
@@ -771,6 +853,77 @@ mod tests {
         l.handle_key(key(KeyCode::Char('x')), 0);
         assert_eq!(l.comp_index(), None);
         assert!(!l.comp_navigated());
+    }
+
+    #[test]
+    fn both_pickers_offer_the_combo_builder_before_any_models_are_saved() {
+        for command in ["/model ", "/combo "] {
+            let mut l = live(80, 24);
+            type_line(&mut l, command);
+            assert!(
+                l.completion_items()
+                    .iter()
+                    .any(|item| item.replacement == "/combo new"),
+                "{command}"
+            );
+            assert!(l.completion_hint(78)[0].contains("enter opens menu"));
+            assert_eq!(submit(&mut l), command);
+        }
+    }
+
+    fn with_combos() -> Live {
+        let mut l = live(80, 24);
+        l.combo_items = Some(vec![
+            crate::picker::Choice::new("Team Plus", "plan planner → implement coder"),
+            crate::picker::Choice::new("Team", "implement fast"),
+            crate::picker::Choice::new("off", "plan planner"),
+        ]);
+        l.model_items = Some(vec![CompletionItem::new("Team", "Team", "cloud")]);
+        l
+    }
+
+    #[test]
+    fn combo_selection_works_from_either_picker_including_command_names() {
+        for command in ["/model ", "/combo ", "/combos "] {
+            let mut l = with_combos();
+            type_line(&mut l, command);
+            assert!(l.completion_items()[0].detail.contains("planner"));
+            l.handle_key(key(KeyCode::Down), 0);
+            l.handle_key(key(KeyCode::Down), 0);
+            assert_eq!(submit(&mut l), "/combo use off");
+        }
+    }
+
+    #[test]
+    fn combo_names_filter_without_stealing_commands_or_model_ids() {
+        for (line, expected) in [
+            ("/combo te", "/combo use Team Plus"),
+            ("/combos TEAM", "/combo use Team"),
+            ("/combo team p", "/combo use Team Plus"),
+            ("/model Team", "/model Team"),
+            ("/model Team P", "/combo use Team Plus"),
+            ("/model off", "/combo use off"),
+            ("/combo off", "/combo off"),
+            ("/combo use off", "/combo use off"),
+        ] {
+            let mut l = with_combos();
+            type_line(&mut l, line);
+            assert_eq!(submit(&mut l), expected, "{line}");
+        }
+    }
+
+    #[test]
+    fn combo_commands_keep_their_arguments() {
+        for line in [
+            "/combo off",
+            "/combo steps plan+implement",
+            "/combo rm team",
+            "/combo new team plan=a",
+        ] {
+            let mut l = live(80, 24);
+            type_line(&mut l, line);
+            assert_eq!(submit(&mut l), line);
+        }
     }
 
     #[test]

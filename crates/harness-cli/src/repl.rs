@@ -109,6 +109,8 @@ pub(crate) enum ArgCompleter {
     Static(&'static [(&'static str, &'static str)]),
     /// The model catalog (cloud + installed local), offered as a picker.
     Models,
+    /// Saved combos alongside the commands that manage them.
+    Combos(&'static [(&'static str, &'static str)]),
 }
 
 /// One slash command: its canonical name, aliases, the description shown by
@@ -144,7 +146,7 @@ pub(crate) const SLASH_COMMANDS: &[SlashSpec] = &[
     SlashSpec {
         name: "/model",
         aliases: &[],
-        description: "pick, switch, or add a model",
+        description: "pick a model or combo · /combo to manage combos",
         build: Command::Model,
         completer: ArgCompleter::Models,
     },
@@ -307,10 +309,10 @@ pub(crate) const SLASH_COMMANDS: &[SlashSpec] = &[
     SlashSpec {
         name: "/combo",
         aliases: &["/combos"],
-        description: "model combos, a model for each stage: plan, implement, review, verify, fix",
+        description: "pick or build a model combo for this chat and new chats",
         build: Command::Combo,
-        completer: ArgCompleter::Static(&[
-            ("new", "build one: /combo new NAME plan=MODEL implement=MODEL …"),
+        completer: ArgCompleter::Combos(&[
+            ("new", "create a combo · choose steps and a model for each"),
             ("steps", "choose steps or type /combo steps plan+implement"),
             ("show", "this chat's combo, stage by stage, with rates"),
             ("list", "every saved combo"),

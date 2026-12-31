@@ -195,23 +195,44 @@ pub(crate) async fn handle_repl(rest: Option<String>, agent: &mut Agent, ui: &Ui
     let chosen = match rest {
         Some(id) => id,
         None => {
-            let current = agent.model().to_string();
-            let mark = |id: &str| if id == current { " ← current" } else { "" };
-            let options: Vec<Choice> = rows
-                .iter()
-                .map(|r| {
-                    let price = price_tag(r, pricing.as_ref())
-                        .map(|p| format!(" · {p}"))
-                        .unwrap_or_default();
-                    Choice::new(
-                        r.id.clone(),
-                        format!("{}{price}{}", r.describe(), mark(&r.id)),
-                    )
-                })
-                .collect();
-            let question = format!("Yoked to `{current}` — trade for another?");
-            match picker::select(ui, "Model", &question, &options, false)? {
-                Some(sel) => sel.into_iter().next().unwrap_or_default(),
+            let current = crate::combo::chat(agent);
+            let mark = |id: &str| {
+                if current.is_none() && id == agent.model() {
+                    " ← current"
+                } else {
+                    ""
+                }
+            };
+            let mut options = crate::combo::menu(agent, current.as_ref());
+            options.extend(rows.iter().map(|r| {
+                let price = price_tag(r, pricing.as_ref())
+                    .map(|p| format!(" · {p}"))
+                    .unwrap_or_default();
+                Choice::new(
+                    r.id.clone(),
+                    format!("{}{price}{}", r.describe(), mark(&r.id)),
+                )
+            }));
+            let question = match &current {
+                Some(c) => format!(
+                    "Current combo: {} · {} on {}. Picking one model turns the combo off.",
+                    c.combo.name,
+                    c.stage.name(),
+                    agent.model()
+                ),
+                None => format!(
+                    "Current model: {}. Choose a model or combo for this chat and new chats.",
+                    agent.model()
+                ),
+            };
+            match picker::select(ui, "Model or combo", &question, &options, false)? {
+                Some(sel) => {
+                    let label = sel.into_iter().next().unwrap_or_default();
+                    if let Some(arg) = crate::combo::menu_argument(&label) {
+                        return crate::combo::handle_repl(Some(arg), agent, ui).await;
+                    }
+                    label
+                }
                 // Cancelled, or no interactive terminal (piped input) — just
                 // report the current model like `/model` always did there.
                 None => {
