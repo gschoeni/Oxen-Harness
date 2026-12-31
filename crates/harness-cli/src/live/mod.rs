@@ -1491,6 +1491,49 @@ mod tests {
             l.status_lines
         );
     }
+
+    #[test]
+    fn audit_savings_stay_out_of_the_pinned_meter_while_on_savings_show() {
+        let mut l = super::test_support::plain_live(120, 24);
+        l.set_meters(crate::turn::MeterFacts {
+            model: "live-savings-model".to_string(),
+            stage: None,
+            window: 200_000,
+            context_tokens: 50_000,
+            prompt_tokens: 40_000,
+            completion_tokens: 10_000,
+            ledger: None,
+            prior: crate::spend::Tokens::default(),
+            last_speed: None,
+            savings: None,
+            compactions: 0,
+        });
+        l.update_savings(crate::turn::Savings {
+            audit: true,
+            tokens: 900,
+        });
+        assert!(
+            !l.status_lines.concat().contains('⊙'),
+            "audit is not pinned: {:?}",
+            l.status_lines
+        );
+        l.update_savings(crate::turn::Savings {
+            audit: false,
+            tokens: 12_300,
+        });
+        assert!(
+            l.status_lines[1].contains("⊙ saved ~12.3k tokens"),
+            "on savings ride the spend line: {:?}",
+            l.status_lines
+        );
+        assert_eq!(
+            l.status_lines.len(),
+            2,
+            "no extra row: {:?}",
+            l.status_lines
+        );
+    }
+
     use crossterm::event::KeyCode;
 
     use super::test_support::{alt, ctrl, key, live};

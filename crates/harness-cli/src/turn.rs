@@ -539,8 +539,10 @@ impl Savings {
         })
     }
 
-    /// The spend-line segment, once there is something saved to report: a
-    /// `~0` reading is noise, and `/compression` already says the mode.
+    /// The spend-line segment for compression actually in use (`on`), once
+    /// there is something saved to report. Audit only estimates, so it stays
+    /// out of the pinned meter; a `~0` reading is noise, and `/compression`
+    /// already says the mode.
     ///
     /// `prompt_rate` is the session's average dollars per prompt token (see
     /// [`Spend::prompt_rate`]). The saved tokens are counted once per request
@@ -549,17 +551,16 @@ impl Savings {
     /// times over. Without a rate (no catalog, an unpriced model) the segment
     /// reports tokens alone.
     fn segment(&self, prompt_rate: Option<f64>) -> Option<String> {
-        if self.tokens == 0 {
+        if self.audit || self.tokens == 0 {
             return None;
         }
-        let verb = if self.audit { "would save" } else { "saved" };
         let tokens = human_tokens(self.tokens);
         let usd = prompt_rate
             .map(|rate| crate::theme::format_usd(rate * self.tokens as f64))
             .filter(|usd| usd.chars().any(|c| ('1'..='9').contains(&c)));
         Some(match usd {
-            Some(usd) => format!("⊙ {verb} ~{usd} ({tokens} tokens)"),
-            None => format!("⊙ {verb} ~{tokens} tokens"),
+            Some(usd) => format!("⊙ saved ~{usd} ({tokens} tokens)"),
+            None => format!("⊙ saved ~{tokens} tokens"),
         })
     }
 }
@@ -756,19 +757,10 @@ fn meter_lines(ui: &Ui, m: &Meters, budget: Option<usize>) -> Vec<String> {
         let text = format!("compacted {}×", m.compactions);
         context.push(Seg::new(text.clone(), ui.dim(&text), 4));
     }
-    if let Some(tags) = m.stage {
-        let name = format!("combo {}", tags.combo);
-        context.push(Seg::new(name.clone(), ui.green(&name), 1));
-    }
     context.push(match m.stage.map(|tags| tags.stage.as_str()) {
         Some(stage) => Seg::new(
-            format!("{stage} on {}", m.model),
-            format!(
-                "{} {} {}",
-                ui.brown(stage),
-                ui.dim("on"),
-                ui.accent(m.model)
-            ),
+            format!("{stage}: {}", m.model),
+            format!("{}{} {}", ui.brown(stage), ui.dim(":"), ui.accent(m.model)),
             1,
         ),
         None => Seg::new(m.model, ui.accent(m.model), 1),
@@ -1047,8 +1039,29 @@ mod tests {
             stage: "plan".into(),
         };
         m.stage = Some(&tags);
-        assert!(meter_lines(&ui, &m, None)[0].contains("combo frugal"));
-        assert!(meter_lines(&ui, &m, None)[0].contains("· plan on planner ·"));
+        let wide = meter_lines(&ui, &m, None);
+        assert!(
+            !wide[0].contains("combo frugal"),
+            "the combo name is not pinned: {wide:?}"
+        );
+        assert!(
+            wide[0].contains("· plan: planner ·"),
+            "the stage and model stay: {wide:?}"
+        );
+        let styled = Ui::with(true, std::sync::Arc::new(harness_theme::Theme::default()));
+        let styled_line = meter_lines(&styled, &m, None).remove(0);
+        assert_eq!(
+            crate::width::display_width(&styled_line),
+            crate::width::str_width(&wide[0]),
+            "styled and plain segments paint the same text"
+        );
+        let expected = "  🧭 context 1.0k / 200.0k (0%) · plan: planner · ⎇ wagon-trail · cautious";
+        let fitted = meter_lines(&ui, &m, Some(crate::width::str_width(expected)));
+        assert!(
+            fitted[0].contains("plan: planner"),
+            "the active model survives a tight fit: {fitted:?}"
+        );
+        assert!(!fitted[0].contains("combo"), "no combo segment: {fitted:?}");
     }
 
     #[test]
@@ -1158,9 +1171,14 @@ mod tests {
         let saved = meter_lines(&ui, &with(false, 12_300), None);
         assert!(saved[1].ends_with("⊙ saved ~12.3k tokens"), "{saved:?}");
         let audit = meter_lines(&ui, &with(true, 900), None);
-        assert!(audit[1].ends_with("⊙ would save ~900 tokens"), "{audit:?}");
+        assert!(
+            !audit.concat().contains('⊙'),
+            "audit is not pinned: {audit:?}"
+        );
         let nothing = meter_lines(&ui, &with(true, 0), None);
         assert!(!nothing.concat().contains('⊙'), "no ~0 noise: {nothing:?}");
+        let off = meter_lines(&ui, &meters(50_000, "meter-savings-model"), None);
+        assert!(!off.concat().contains('⊙'), "off has no savings: {off:?}");
     }
 
     #[test]
@@ -1169,11 +1187,20 @@ mod tests {
             audit: true,
             tokens: 20_000_000,
         };
+        assert_eq!(
+            audit.segment(Some(0.000_000_4)),
+            None,
+            "audit does not pin hypothetical savings"
+        );
+        let on = super::Savings {
+            audit: false,
+            tokens: 20_000_000,
+        };
         // 20M tokens at a cache-heavy $0.40/M: $8, not the $60 a $3/M list
         // rate would claim.
         assert_eq!(
-            audit.segment(Some(0.000_000_4)).as_deref(),
-            Some("⊙ would save ~$8.00 (20.0M tokens)")
+            on.segment(Some(0.000_000_4)).as_deref(),
+            Some("⊙ saved ~$8.00 (20.0M tokens)")
         );
         // A saving too small to show in dollars falls back to tokens rather
         // than reading as free.
