@@ -946,9 +946,9 @@ fn inherited_choice(combo: &Combo, stage: Stage, base: &str) -> Choice {
                 parent.name(),
                 combo.seat(parent, base).model
             ),
-            "use the same model",
+            "follow changes to that step",
         ),
-        None => Choice::new(format!("the chat's model ({base})"), "use the chat model"),
+        None => Choice::new(format!("the chat's model ({base})"), "no model override"),
     }
 }
 
@@ -970,7 +970,9 @@ fn build_interactively(agent: &Agent, name: Option<&str>, ui: &Ui) -> Result<Opt
         if !combo.steps.includes(stage) {
             continue;
         }
-        let mut options = vec![inherited_choice(&combo, stage, &base)];
+        let inherited = inherited_choice(&combo, stage, &base);
+        let keep = inherited.label.clone();
+        let mut options = vec![inherited];
         options.extend(rows.iter().map(|r| {
             let price = crate::pricing::session_rate(&r.id)
                 .and_then(|rate| crate::pricing::format_rate(&rate))
@@ -989,7 +991,7 @@ fn build_interactively(agent: &Agent, name: Option<&str>, ui: &Ui) -> Result<Opt
         let Some(picked) = picker::select_model(ui, stage.name(), &question, &options)? else {
             return Ok(None);
         };
-        if !picked.trim().is_empty() && picked != options[0].label {
+        if !picked.trim().is_empty() && picked != keep {
             combo.set_model(stage, Some(picked));
         }
     }

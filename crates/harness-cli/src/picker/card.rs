@@ -173,32 +173,38 @@ fn render(ui: &Ui, q: &Question, s: &State, width: usize, height: usize) -> (Vec
     // One row short of the screen, so the cursor's final newline never
     // scrolls the card's first row off the top.
     let budget = height.saturating_sub(1 + head.len() + tail.len());
-    let option_rows = |wrap_all: bool| -> Vec<Vec<String>> {
+    let label_column = if s.fixed {
         q.options
             .iter()
-            .enumerate()
-            .map(|(i, opt)| {
+            .map(|opt| crate::width::str_width(&opt.label))
+            .max()
+            .unwrap_or(0)
+    } else {
+        0
+    };
+    let option_rows = |wrap_all: bool| -> Vec<Vec<String>> {
+        (0..q.options.len())
+            .map(|i| {
                 let wrapped = wrap_all || i == s.cursor;
-                option_lines(ui, q, s, i, opt, text_width, wrapped)
+                option_lines(ui, q, s, i, text_width, label_column, wrapped)
             })
             .collect()
     };
+    let row_count = |rows: &[Vec<String>]| rows.iter().map(Vec::len).sum::<usize>();
     let mut rows = option_rows(true);
-    if rows.iter().map(Vec::len).sum::<usize>() > budget {
-        rows = option_rows(false);
-    }
     let gaps = rows.len().saturating_sub(1);
-    if s.fixed && rows.iter().map(Vec::len).sum::<usize>() + gaps <= budget {
+    let full_height = row_count(&rows);
+    if full_height > budget {
+        rows = option_rows(false);
+    } else if s.fixed && full_height + gaps <= budget {
         for row in rows.iter_mut().take(gaps) {
             row.push(format!("  {bar}"));
         }
     }
-    let total: usize = rows.iter().map(Vec::len).sum();
     let mut body = Vec::new();
     let from = head.len();
-    let before = |rows: &[Vec<String>]| rows.iter().map(Vec::len).sum::<usize>();
-    let mut focus = from + before(&rows[..s.cursor.min(rows.len())]);
-    if total <= budget || rows.is_empty() {
+    let mut focus = from + row_count(&rows[..s.cursor.min(rows.len())]);
+    if row_count(&rows) <= budget {
         body.extend(rows.into_iter().flatten());
     } else {
         // Scroll: the highlighted option's rows, plus as many one-row
@@ -212,7 +218,7 @@ fn render(ui: &Ui, q: &Question, s: &State, width: usize, height: usize) -> (Vec
             body.push(more(window.start, "↑"));
         }
         let end = window.end;
-        focus = from + body.len() + before(&rows[window.start..active]);
+        focus = from + body.len() + row_count(&rows[window.start..active]);
         for row in rows.drain(window) {
             body.extend(row);
         }
@@ -254,10 +260,11 @@ fn option_lines(
     q: &Question,
     s: &State,
     i: usize,
-    opt: &Choice,
     text_width: usize,
+    label_column: usize,
     wrapped: bool,
 ) -> Vec<String> {
+    let opt = &q.options[i];
     let bar = ui.accent("│");
     let active = i == s.cursor;
     let pointer = if active { ui.accent("❯") } else { " ".into() };
@@ -291,30 +298,21 @@ fn option_lines(
     let has_desc = !desc.is_empty();
 
     // `label  — desc` on one row.
-    if !has_desc && label_w <= room
-        || has_desc && label_w + 4 + crate::width::str_width(desc) <= room
-    {
-        let padding = if s.fixed && has_desc {
-            let widest = q
-                .options
-                .iter()
-                .map(|o| crate::width::str_width(&o.label))
-                .max()
-                .unwrap_or(0);
-            (widest.saturating_sub(label_w)).min(room - label_w - 4 - crate::width::str_width(desc))
+    let line_width = label_w
+        + if has_desc {
+            4 + crate::width::str_width(desc)
         } else {
             0
         };
-        let desc = if has_desc {
-            ui.dim(&format!("— {desc}"))
-        } else {
-            String::new()
-        };
-        return vec![format!(
-            "  {bar}  {pointer} {marker} {}  {:padding$}{desc}",
-            style_label(&opt.label),
-            ""
-        )];
+    if line_width <= room {
+        let label = style_label(&opt.label);
+        let mut row = format!("  {bar}  {pointer} {marker} {label}");
+        if has_desc {
+            let padding = label_column.saturating_sub(label_w).min(room - line_width);
+            row.push_str(&" ".repeat(2 + padding));
+            row.push_str(&ui.dim(&format!("— {desc}")));
+        }
+        return vec![row];
     }
 
     if wrapped {
