@@ -1,5 +1,30 @@
 # Local evaluation reviews
 
+## Worker utilization · fast31
+
+The controller launched a replacement after the second completion while
+two original workers were still running. It wakes on the first completion,
+but a task that needed more disk than was available blocked every later
+task. At one three-worker check, 50 GiB of active declarations plus a
+16 GiB reserve left about 8.4 GiB of 74.4 GiB free. Even the next 10 GiB
+task could not have filled that slot. The first completion has no recorded
+free-space sample.
+
+A synthetic two-worker test requires a replacement to start while a slow
+peer is still running. Separate tests cover a smaller job that fits exactly,
+preservation of skipped jobs, retry order and a bound on overtaking.
+The scheduler checks at most one position per configured worker starting
+at the first disk-blocked job, using fixed positions in the current plan.
+
+In a four-worker replay of 184 first-pass durations from bench26, scanning
+the entire queue **added 23 minutes** at 74 GiB free. Bounding the search
+instead saved 30 minutes there and 20 minutes at 76 and 79 GiB, compared
+with the original scheduler. At 96 GiB the launch order and elapsed time
+were identical. The replay held disk space and job durations constant
+and checked every launch against the same storage reserve. This is
+development data. It cannot predict live changes in contention, model
+cost, quality or elapsed time. The running fast31 controller stays pinned.
+
 ## Interrupted single pass · fast27
 
 On December 27 the controller hit its **16 GiB free-space floor**. It had

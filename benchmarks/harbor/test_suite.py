@@ -347,6 +347,60 @@ class SuiteTests(unittest.TestCase):
         self.assertEqual([c.args[2] for c in launch.call_args_list], ["alpha", "beta"])
         self.assertEqual(waits, [1, 1])
 
+    @patch("suite.shutil.disk_usage")
+    def test_backfill_keeps_blocked_jobs_in_order_within_a_pass(self, usage):
+        storage = {"running": 5, "large": 8, "medium": 6, "small": 3}
+        queue = dict(
+            enumerate([(1, "large"), (1, "medium"), (1, "small"), (2, "small")])
+        )
+        usage.return_value.free = suite.DISK_FLOOR + 8
+        self.assertEqual(
+            suite.pop_ready(queue, {"running"}, storage, self.jobs, workers=4),
+            (1, "small"),
+        )
+        usage.assert_called_once_with(self.jobs)
+        # A retry must not jump ahead just because it is small.
+        self.assertIsNone(
+            suite.pop_ready(queue, {"running"}, storage, self.jobs, workers=4)
+        )
+        self.assertEqual(
+            list(queue.values()), [(1, "large"), (1, "medium"), (2, "small")]
+        )
+        self.assertEqual(
+            suite.pop_ready(queue, set(), storage, self.jobs, workers=4), (1, "large")
+        )
+
+    def test_worker_refills_before_slow_peer_finishes(self):
+        tasks = dict.fromkeys(["slow", "short", "replacement"], "deep-swe")
+        args = self.simulated_batch(tasks, workers=2)
+        overlap = threading.Barrier(2, timeout=5)
+
+        def run_one(args, attempt, task, *_):
+            if task != "short":
+                overlap.wait()
+            return True
+
+        with patch("suite.run_one", side_effect=run_one) as run:
+            suite.execute(args)
+        self.assertCountEqual([c.args[2] for c in run.call_args_list], list(tasks))
+
+    @patch("suite.shutil.disk_usage")
+    def test_small_jobs_cannot_keep_overtaking_the_oldest_job(self, usage):
+        usage.return_value.free = suite.DISK_FLOOR + 10
+        storage = {"busy": 6, "large": 9, "small": 2, "later": 1}
+        queue = dict(enumerate([(1, "large"), (1, "small"), (1, "later")]))
+        self.assertEqual(
+            suite.pop_ready(queue, {"busy"}, storage, self.jobs, workers=2),
+            (1, "small"),
+        )
+        self.assertIsNone(
+            suite.pop_ready(queue, {"busy"}, storage, self.jobs, workers=2)
+        )
+        self.assertEqual(
+            suite.pop_ready(queue, set(), storage, self.jobs, workers=2), (1, "large")
+        )
+        self.assertEqual(list(queue.values()), [(1, "later")])
+
     def test_disk_pressure_drains_workers_and_publishes_before_stopping(self):
         args = self.simulated_batch(
             dict.fromkeys(["alpha", "beta"], "deep-swe"), workers=2
@@ -416,15 +470,22 @@ class SuiteTests(unittest.TestCase):
 
     @patch("suite.shutil.disk_usage")
     def test_resume_keeps_two_attempts_of_one_image_from_overlapping(self, usage):
-        queue = [(2, "slow"), (2, "ready"), (3, "slow")]
+        queue = dict(enumerate([(2, "slow"), (2, "ready"), (3, "slow")]))
         storage = {"slow": 100, "ready": 200}
         usage.return_value.free = suite.DISK_FLOOR + 299
-        self.assertIsNone(suite.pop_ready(queue, {"slow"}, storage, self.jobs))
-        self.assertEqual(queue, [(2, "slow"), (2, "ready"), (3, "slow")])
+        self.assertIsNone(
+            suite.pop_ready(queue, {"slow"}, storage, self.jobs, workers=2)
+        )
+        self.assertEqual(list(queue.values()), [(2, "slow"), (2, "ready"), (3, "slow")])
         usage.return_value.free += 1
         self.assertEqual(
-            suite.pop_ready(queue, {"slow"}, storage, self.jobs), (2, "ready")
+            suite.pop_ready(queue, {"slow"}, storage, self.jobs, workers=2),
+            (2, "ready"),
         )
-        self.assertIsNone(suite.pop_ready(queue, {"slow"}, storage, self.jobs))
-        self.assertEqual(suite.pop_ready(queue, set(), storage, self.jobs), (2, "slow"))
-        self.assertEqual(queue, [(3, "slow")])
+        self.assertIsNone(
+            suite.pop_ready(queue, {"slow"}, storage, self.jobs, workers=2)
+        )
+        self.assertEqual(
+            suite.pop_ready(queue, set(), storage, self.jobs, workers=2), (2, "slow")
+        )
+        self.assertEqual(list(queue.values()), [(3, "slow")])

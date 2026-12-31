@@ -17,8 +17,9 @@ against a mock model. Live account and graphical launcher checks remain open.
 
 The [single pass review](benchmarks/harbor/failure-review.md#interrupted-single-pass--fast27)
 reconciles 28 passes, 13 zeros, one ungraded and 143 unstarted tasks.
-The runner accounts for concurrent storage needs, collects grades under
-disk pressure and shares brief cooldowns within the queue deadline. Tool
+The runner accounts for concurrent storage needs, fills idle slots from
+nearby tasks that fit, collects grades under disk pressure and shares
+brief cooldowns within the queue deadline. Tool
 repair preserves literal whitespace inside encoded JSON. Live throughput,
 cost and quality on independent tasks remain unmeasured.
 

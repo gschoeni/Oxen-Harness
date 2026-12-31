@@ -19,8 +19,11 @@ See the [audit](plans/rpc-mode-audit.md) and [client contract](RPC.md).
 ## Concurrent evaluation limits — 2026-12-31
 
 Treat task storage declarations as a conservative admission estimate
-above the jobs filesystem reserve. Wait for cleanup when work is active
-and preserve the queue order. Keep the existing model queue deadline for
+above the jobs filesystem reserve. When the next task cannot fit, check
+one worker pool's worth of original queue positions within its pass.
+This lets a smaller task use an idle worker while bounding how many tasks
+can overtake the blocked one. See the [scheduler replay](benchmarks/harbor/failure-review.md#worker-utilization--fast31).
+Keep the existing model queue deadline for
 both capacity and cooldown waits. Record timings only in the private ledger.
 The [interrupted run](benchmarks/harbor/failure-review.md#interrupted-single-pass--fast27)
 showed why a stale report and local rate limits can obscure the cause of

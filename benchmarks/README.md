@@ -154,6 +154,11 @@ four tasks can run at once and up to three can stream model replies. The
 fourth can start a container, execute tools or run checks while the others
 use the model. All workers share the same budget. Attempts of the same
 task run one at a time, including cleanup after a resumed run.
+The runner refills each worker as it finishes. If the next task needs too
+much disk, the runner can start a smaller task from the same pass. With
+four workers it checks up to four positions starting at the blocked task.
+Those positions stay fixed until that task starts, so a long stream of
+small jobs cannot keep pushing it back.
 
 Start with two workers on a small machine. Try `--workers 6 --model-concurrency 3`
 if Docker has room and verifiers often leave model capacity idle. Reduce
@@ -168,7 +173,8 @@ Allow many hours for three passes, keep the machine awake and watch free
 space on both the host and Docker volume. Before each launch the runner
 requires 16 GiB free on the jobs filesystem plus the declared storage of
 the new and running tasks. Two 10 GiB and two 20 GiB tasks would require
-76 GiB free together. This conservative check can reduce concurrency. It
+76 GiB free together. Four 20 GiB tasks require 96 GiB free.
+This conservative check can reduce concurrency. It
 cannot enforce a Docker quota or predict unrelated writes. When space is
 tight the runner keeps collecting results and rechecks after cleanup. If
 the next task still cannot fit with no workers active, free space before

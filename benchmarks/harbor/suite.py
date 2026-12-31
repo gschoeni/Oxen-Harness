@@ -264,21 +264,29 @@ def planned(jobs, batch, attempts):
     ]
 
 
-def pop_ready(queue, active_tasks, storage, jobs):
-    # A resumed batch can have consecutive attempts of one task. The
-    # previous worker owns that image through the end of cleanup.
-    for i, (_, task) in enumerate(queue):
+def pop_ready(queue, active_tasks, storage, jobs, workers):
+    # Simultaneous launches can see the same free space before Docker
+    # allocates any of their working sets.
+    free = shutil.disk_usage(jobs).free
+    available = free - DISK_FLOOR - sum(storage[t] for t in active_tasks)
+    blocked = None
+    for position, (attempt, task) in queue.items():
+        # A worker owns its image through cleanup, even on a resumed batch.
         if task in active_tasks:
             continue
-        # Simultaneous launches can see the same free space before
-        # Docker allocates any of their working sets.
-        needed = DISK_FLOOR + storage[task] + sum(storage[t] for t in active_tasks)
-        free = shutil.disk_usage(jobs).free
-        if free >= needed:
-            return queue.pop(i)
-        if active_tasks:
-            # Leave the queue intact while the controller collects grades.
-            return None
+        if blocked is not None:
+            first, first_pass = blocked
+            if attempt != first_pass or position - first >= workers:
+                break
+        if storage[task] <= available:
+            return queue.pop(position)
+        # Bound overtaking by original positions. A sliding window over
+        # the remaining list could let every small job jump the same one.
+        if blocked is None:
+            blocked = position, attempt
+    if blocked is not None and not active_tasks:
+        task = queue[blocked[0]][1]
+        needed = DISK_FLOOR + storage[task]
         raise RuntimeError(
             f"{task} needs {needed / 1024**3:.1f} GiB including "
             f"the disk reserve, {free / 1024**3:.1f} GiB free at "
@@ -429,9 +437,9 @@ def execute(args):
         args.sandbox_git_identity = check_batch(
             jobs, args.batch, Path(os.environ["OXEN_HARBOR_BINARY"]), args.attempts
         )
-        queue = planned(jobs, args.batch, args.attempts)
+        queue = dict(enumerate(planned(jobs, args.batch, args.attempts)))
         storage = {}
-        for _, task in queue:
+        for _, task in queue.values():
             if task in storage:
                 continue
             path = args.tasks / task / "task.toml"
@@ -477,7 +485,9 @@ def execute(args):
                     and not failed
                     and not ledger.dispatch_blocker()
                 ):
-                    job = pop_ready(queue, pending.values(), storage, jobs)
+                    job = pop_ready(
+                        queue, pending.values(), storage, jobs, args.workers
+                    )
                     if job is None:
                         break
                     attempt, task = job
