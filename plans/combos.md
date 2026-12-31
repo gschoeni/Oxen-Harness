@@ -98,7 +98,10 @@ different prices, so every phase below tags its calls from its first commit.
 
 ### Reports and debugging
 
-- `oxen-harness usage` and `/usage` take `--by stage|model|combo|session|day`,
+- `/usage session` shows this chat and its subagents by stage. Append a
+  grouping such as `model` to change the breakdown. `/usage sessions`
+  compares all sessions.
+- `oxen-harness usage` takes `--by stage|model|combo|session|day|kind`,
   `--session`, `--since`, and `--json` or `--csv`.
 - `usage explain <session>` lists every call in order: time, stage, kind,
   requested and billed model, the token split, rates, cost, retries, request

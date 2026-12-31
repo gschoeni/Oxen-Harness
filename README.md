@@ -938,8 +938,12 @@ oxen-harness usage --session <id> --by stage --csv
 oxen-harness usage explain <id>           # every call: stage, model, tokens, rates, cost
 ```
 
-`/usage here` and `/usage explain` do the same for the chat you are in. Each
-call's `request` id in `usage explain` is the `request_id` on its line in
+In the TUI, `/usage session` shows the current chat and its subagents by
+stage. Use `/usage session model` to group by model or `/usage explain` to
+inspect individual calls. `/usage sessions` compares all sessions.
+`/usage here` still works as an alias for `/usage session`.
+
+Each call's `request` id in `usage explain` is the `request_id` on its line in
 `~/.oxen-harness/requests.jsonl`. In the desktop app, click a chat's price
 for the same breakdown.
 

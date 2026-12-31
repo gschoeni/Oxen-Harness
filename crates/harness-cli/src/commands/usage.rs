@@ -584,9 +584,8 @@ pub(crate) fn total_tokens(store: &HistoryStore) -> usize {
     estimated
 }
 
-/// `/usage [here] [GROUP]` and `/usage explain`, from inside a chat. With
-/// no arguments: all-time spend by model. `here` limits the report to this
-/// chat and its subagents (by stage unless a group is named).
+/// `/usage` defaults to all-time spend by model. `/usage session` defaults
+/// to this session and its subagents by stage. Keep `here` as an alias.
 pub(crate) async fn handle_repl(
     rest: Option<String>,
     store: &Arc<HistoryStore>,
@@ -594,36 +593,30 @@ pub(crate) async fn handle_repl(
     ui: &Ui,
 ) {
     warm_rates().await;
-    let rest = rest.unwrap_or_default();
-    let words: Vec<&str> = rest.split_whitespace().collect();
-    let here = UsageFilter {
-        tree: Some(session),
-        ..Default::default()
-    };
-    let rendered = match words.as_slice() {
-        ["explain"] => store
-            .usage_calls(&here)
-            .map_err(anyhow::Error::from)
-            .and_then(|calls| render_calls(&calls, Format::Table, ui)),
-        ["here"] => report(store, &here, UsageGroup::Stage)
-            .and_then(|r| render_report(&r, UsageGroup::Stage, Format::Table, ui)),
-        ["here", group] => parse_group(group).and_then(|by| {
-            report(store, &here, by).and_then(|r| render_report(&r, by, Format::Table, ui))
-        }),
-        [] => report(store, &UsageFilter::default(), UsageGroup::Model)
-            .and_then(|r| render_report(&r, UsageGroup::Model, Format::Table, ui)),
-        [group] => parse_group(group).and_then(|by| {
-            report(store, &UsageFilter::default(), by)
-                .and_then(|r| render_report(&r, by, Format::Table, ui))
-        }),
-        _ => Err(anyhow::anyhow!(
-            "usage: /usage [here] [model|stage|combo|session|day|kind], or /usage explain"
-        )),
-    };
+    let rendered = render_repl(rest.as_deref().unwrap_or_default(), store, session, ui);
     match rendered {
         Ok(text) => print!("{text}"),
         Err(error) => println!("  {}", ui.red(&error.to_string())),
     }
+}
+
+fn render_repl(rest: &str, store: &HistoryStore, session: &str, ui: &Ui) -> Result<String> {
+    let words: Vec<&str> = rest.split_whitespace().collect();
+    let current = UsageFilter {
+        tree: Some(session),
+        ..Default::default()
+    };
+    let all = UsageFilter::default();
+    let (filter, by) = match words.as_slice() {
+        ["explain"] => return render_calls(&store.usage_calls(&current)?, Format::Table, ui),
+        ["session" | "here"] => (current, UsageGroup::Stage),
+        ["session" | "here", group] => (current, parse_group(group)?),
+        ["sessions"] => (all, UsageGroup::Session),
+        [] => (all, UsageGroup::Model),
+        [group] => (all, parse_group(group)?),
+        _ => bail!("Use /usage session [group], /usage sessions, /usage [group] or /usage explain"),
+    };
+    render_report(&report(store, &filter, by)?, by, Format::Table, ui)
 }
 
 #[cfg(test)]
@@ -681,6 +674,26 @@ mod tests {
             .unwrap();
         // Warm, with no current rates: only frozen costs count.
         price_report(&slices, true, |_| None)
+    }
+
+    #[test]
+    fn session_is_this_chat_and_sessions_compares_all_chats() {
+        let (store, session) = ledger();
+        let other = store.create_session(&SessionMeta::default()).unwrap();
+        let render = |args, id: &str| render_repl(args, &store, id, &Ui::plain()).unwrap();
+        let current = render("session", &session);
+        assert!(
+            current.contains("USAGE BY STAGE") && current.contains("planner-x"),
+            "{current}"
+        );
+        assert_eq!(current, render("here", &session));
+        assert!(render("session", &other).contains("No model usage"));
+        assert!(render("sessions", &other).contains("USAGE BY SESSION"));
+        assert!(render("sessions", &other).contains("planner-x"));
+        let models = render("session model", &session);
+        assert!(models.contains("USAGE BY MODEL"));
+        assert_eq!(models, render("here model", &session));
+        assert_eq!(models, render("", &other));
     }
 
     #[test]

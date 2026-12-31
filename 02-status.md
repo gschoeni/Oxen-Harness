@@ -5,6 +5,12 @@
 
 ---
 
+## Terminal usage reports — 2026-12-31
+
+`/usage session` shows the current chat and its subagents by stage.
+`/usage sessions` compares all sessions. The original `/usage here` alias
+still works.
+
 ## Terminal plan display — 2026-12-31
 
 The TUI keeps plan mode instructions out of the conversation and shows the

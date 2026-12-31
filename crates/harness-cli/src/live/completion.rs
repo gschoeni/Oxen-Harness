@@ -1194,6 +1194,23 @@ mod tests {
     }
 
     #[test]
+    fn usage_session_is_the_first_choice_and_sessions_is_distinct() {
+        let mut l = live(80, 24);
+        type_line(&mut l, "/usage ");
+        assert_eq!(l.completion_items()[0].replacement, "/usage session");
+        for command in [
+            "/usage session",
+            "/usage sessions",
+            "/usage session model",
+            "/usage here",
+        ] {
+            let mut l = live(80, 24);
+            type_line(&mut l, command);
+            assert_eq!(submit(&mut l), command);
+        }
+    }
+
+    #[test]
     fn compression_argument_gets_the_same_picker_navigation() {
         let mut l = live(80, 24);
         type_line(&mut l, "/compression ");
