@@ -7,6 +7,27 @@
 
 use crate::theme::Ui;
 
+pub(crate) fn is_plan_file(path: &str) -> bool {
+    std::path::Path::new(path)
+        .ancestors()
+        .any(|p| p.ends_with(harness_agent::plan_mode::PLANS_DIR))
+}
+
+pub(crate) fn is_plan_call(name: &str, arguments: &str) -> bool {
+    match name {
+        harness_tools::PLAN_TOOL => true,
+        harness_tools::READ_FILE_TOOL
+        | harness_tools::WRITE_FILE_TOOL
+        | harness_tools::EDIT_FILE_TOOL => serde_json::from_str::<serde_json::Value>(arguments)
+            .is_ok_and(|args| {
+                args.get("path")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(is_plan_file)
+            }),
+        _ => false,
+    }
+}
+
 pub(crate) fn progress(arguments: &str) -> Option<String> {
     let v: serde_json::Value = serde_json::from_str(arguments).ok()?;
     Some(tally(v.get("plan")?.as_array()?))

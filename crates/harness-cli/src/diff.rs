@@ -34,11 +34,7 @@ fn file_change(ui: &Ui, name: &str, args: &str, preview: bool) -> Option<Vec<Str
     }
     let v: serde_json::Value = serde_json::from_str(args).ok()?;
     let path = v.get("path")?.as_str()?;
-    if preview
-        && std::path::Path::new(path)
-            .ancestors()
-            .any(|p| p.ends_with(harness_agent::plan_mode::PLANS_DIR))
-    {
+    if preview && crate::plan::is_plan_file(path) {
         return Some(vec![header(ui, "Plan", path, "/plan show")]);
     }
     let get = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("");

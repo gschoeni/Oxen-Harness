@@ -101,6 +101,8 @@ enum Body {
         call_id: String,
         name: String,
         args: String,
+        /// Classify once so each repaint can decide the fold without parsing JSON.
+        plan: bool,
         /// What it ran with, when that isn't what the model wrote. Names get
         /// corrected, broken JSON repaired, and commands rewritten.
         ran: Option<String>,
@@ -389,8 +391,6 @@ impl Doc {
             // The command or combo already reports the mode change. Its
             // injected exchange must not displace a real question or answer.
             Some("user") if matches!(text.as_str(), PLAN_MODE_ENTER | PLAN_MODE_EXIT) => {}
-            Some("assistant")
-                if matches!(text.as_str(), PLAN_MODE_ENTER_ACK | PLAN_MODE_EXIT_ACK) => {}
             Some("system") => add(self, Body::System(text)),
             Some("user") => {
                 let yours = !stored.synthetic;
@@ -410,7 +410,7 @@ impl Doc {
                 }
                 let calls = message.get("tool_calls").and_then(Value::as_array);
                 let calls = calls.map(Vec::as_slice).unwrap_or_default();
-                if !text.trim().is_empty() {
+                if !text.trim().is_empty() && !self.plan_ack(&text) {
                     add(self, Body::Say(text.trim().to_string()));
                     self.mark_answer();
                 }
@@ -419,10 +419,13 @@ impl Doc {
                         let value = call.pointer(path).and_then(Value::as_str);
                         value.unwrap_or_default().to_string()
                     };
+                    let name = field("/function/name");
+                    let args = field("/function/arguments");
                     let body = Body::Call {
                         call_id: field("/id"),
-                        name: field("/function/name"),
-                        args: field("/function/arguments"),
+                        plan: crate::plan::is_plan_call(&name, &args),
+                        name,
+                        args,
                         ran: None,
                         progress: Progress::Waiting,
                         result: None,
@@ -439,6 +442,17 @@ impl Doc {
         self.last_seq = seq;
         self.stored.insert(seq, stored);
         self.find();
+    }
+
+    fn plan_ack(&self, text: &str) -> bool {
+        let instruction = match text {
+            PLAN_MODE_ENTER_ACK => PLAN_MODE_ENTER,
+            PLAN_MODE_EXIT_ACK => PLAN_MODE_EXIT,
+            _ => return false,
+        };
+        self.stored.get(&self.last_seq).is_some_and(|previous| {
+            previous.message["role"] == "user" && previous.message["content"] == instruction
+        })
     }
 
     fn mark_answer(&mut self) {
@@ -478,7 +492,9 @@ impl Doc {
         let whole = serde_json::from_str::<Value>(arguments).is_ok();
         self.update_call(id, |call| {
             if let Body::Call {
+                name,
                 args,
+                plan,
                 ran,
                 progress,
                 ..
@@ -486,6 +502,9 @@ impl Doc {
             {
                 *progress = Progress::Started;
                 *ran = (whole && args != arguments).then(|| arguments.to_string());
+                if ran.is_some() {
+                    *plan |= crate::plan::is_plan_call(name, arguments);
+                }
             }
         });
     }
@@ -659,7 +678,8 @@ impl Doc {
                 Fold::Closed
             } else if item.is_talk()
                 || matches!(item.body, Body::Image { .. })
-                || (self.detail == Detail::All && !is_system(item))
+                || (self.detail == Detail::All
+                    && !matches!(item.body, Body::System(_) | Body::Call { plan: true, .. }))
             {
                 Fold::Open
             } else {
@@ -1435,10 +1455,6 @@ fn user_prompt(text: String) -> Body {
         Some(path) => Body::User(format!("Plan approved · {path} · /plan show")),
         None => Body::User(text),
     }
-}
-
-fn is_system(item: &Item) -> bool {
-    matches!(item.body, Body::System(_))
 }
 
 enum Outcome {

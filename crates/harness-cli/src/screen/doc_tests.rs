@@ -85,10 +85,10 @@ fn plan_mode_instructions_are_not_questions_or_answers() {
     let mut doc = doc(Detail::Steps, 120);
     let turn = doc.turn;
     for (seq, role, content) in [
-        (7, "user", harness_agent::PLAN_MODE_ENTER),
-        (8, "assistant", "Understood — plan mode is on. I'll explore read-only and write the plan to `.oxen-harness/plans/` before touching anything."),
-        (9, "user", harness_agent::PLAN_MODE_EXIT),
-        (10, "assistant", "Understood — plan mode is off. I won't start any work until you ask."),
+        (7, "user", PLAN_MODE_ENTER),
+        (8, "assistant", PLAN_MODE_ENTER_ACK),
+        (9, "user", PLAN_MODE_EXIT),
+        (10, "assistant", PLAN_MODE_EXIT_ACK),
     ] {
         doc.append(stored(seq, json!({"role": role, "content": content})));
     }
@@ -103,6 +103,11 @@ fn plan_mode_instructions_are_not_questions_or_answers() {
         json!({"role":"user","content":"<plan-mode>my example</plan-mode>"}),
     ));
     assert!(has(&mut doc, "my example"));
+    doc.append(stored(
+        12,
+        json!({"role":"assistant","content":PLAN_MODE_EXIT_ACK}),
+    ));
+    assert!(has(&mut doc, "Understood"), "a real reply stays visible");
 }
 
 #[test]
@@ -131,6 +136,27 @@ fn plan_steps_open_on_request() {
         json!({"role":"assistant","tool_calls":[call("b", harness_tools::PLAN_TOOL, args)]}),
     ));
     assert!(has(&mut doc, "0/1"));
+    assert!(!has(&mut doc, "Use a cache"));
+    doc.set_detail(Detail::All);
+    assert!(!has(&mut doc, "Use a cache"));
+    doc.step_to_edge(true);
+    doc.toggle();
+    assert!(has(&mut doc, "Use a cache"));
+}
+
+#[test]
+fn only_explicitly_opened_plans_show_their_diff_in_full_detail() {
+    let mut doc = doc(Detail::All, 80);
+    let regular = json!({"path":"plans/cache.md","contents":"Ordinary notes"});
+    let plan = json!({"path":"./.oxen-harness/plans/cache.md","content":"Use a cache"});
+    doc.append(stored(
+        7,
+        json!({"role":"assistant","tool_calls":[
+            call("b", "write_file", regular), call("c", "write_file", plan)
+        ]}),
+    ));
+    assert!(has(&mut doc, "Ordinary notes"));
+    assert!(has(&mut doc, ".oxen-harness/plans/cache.md"));
     assert!(!has(&mut doc, "Use a cache"));
     doc.step_to_edge(true);
     doc.toggle();
