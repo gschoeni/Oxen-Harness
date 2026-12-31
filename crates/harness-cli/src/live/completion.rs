@@ -10,6 +10,8 @@
 
 use std::sync::Arc;
 
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
+
 use crate::repl::{parse_command, ArgCompleter, Command, SLASH_COMMANDS};
 
 use super::layout::Focus;
@@ -76,10 +78,15 @@ impl CompletionState {
 
     /// The rows currently visible: a centered window (shared with the card
     /// picker's math) capped at 8 picker / 4 command-word rows.
-    fn window(&self) -> std::ops::Range<usize> {
-        let total = self.items.len();
+    fn window(&self, room: usize) -> std::ops::Range<usize> {
         let max = if self.picker { 8 } else { 4 };
-        crate::picker::centered_window(self.highlight(), total, max)
+        crate::picker::centered_window(self.highlight(), self.items.len(), max.min(room))
+    }
+
+    fn highlight_row(&mut self, index: usize) {
+        self.index = Some(index);
+        self.applied = false;
+        self.navigated = true;
     }
 
     /// The highlighted row (0 until navigation touches it), clamped in-range.
@@ -129,6 +136,65 @@ impl Live {
         !self.owns_screen() || list + under < self.rows as usize
     }
 
+    fn completion_room(&self) -> usize {
+        // Keep a row for the conversation, the heading and both overflow
+        // markers, so moving into the middle never makes the list disappear.
+        let under = self.draft_rows().rows.len() + usize::from(self.notice.is_some());
+        (self.rows as usize).saturating_sub(under + 4).max(1)
+    }
+
+    /// Page keys normally scroll the conversation. Only a visible argument
+    /// list in the foreground may take them.
+    pub(super) fn page_completion(&mut self, key: KeyEvent) -> bool {
+        if !matches!(key.code, KeyCode::PageUp | KeyCode::PageDown)
+            || key.modifiers != KeyModifiers::NONE
+            || self.stepped_out()
+            || self.draft_is_covered()
+            || !self.completion_showing()
+        {
+            return false;
+        }
+        let room = self.completion_room();
+        let Some(st) = self.completion.as_mut().filter(|st| st.picker) else {
+            return false;
+        };
+        let page = st.window(room).len();
+        let next = if key.code == KeyCode::PageDown {
+            (st.highlight() + page).min(st.items.len() - 1)
+        } else {
+            st.highlight().saturating_sub(page)
+        };
+        st.highlight_row(next);
+        true
+    }
+
+    /// The conversation keeps the wheel everywhere outside the completion list.
+    pub(super) fn scroll_completion(&mut self, mouse: MouseEvent) -> bool {
+        let down = match mouse.kind {
+            MouseEventKind::ScrollUp => false,
+            MouseEventKind::ScrollDown => true,
+            _ => return false,
+        };
+        if self.draft_is_covered() || !self.completion_showing() {
+            return false;
+        }
+        let end = self.draft_top();
+        let start = end.saturating_sub(self.completion_hint(self.queue_box_w()).len());
+        if !(start..end).contains(&(mouse.row as usize)) {
+            return false;
+        }
+        let Some(st) = self.completion.as_mut().filter(|st| st.picker) else {
+            return false;
+        };
+        let next = if down {
+            (st.highlight() + 1).min(st.items.len() - 1)
+        } else {
+            st.highlight().saturating_sub(1)
+        };
+        st.highlight_row(next);
+        true
+    }
+
     /// Completion picker shown above the box. Model names are long and similar,
     /// so render a small vertical list with provider/details instead of squeezing
     /// unlabeled chips into one hard-to-scan line.
@@ -136,7 +202,7 @@ impl Live {
         let Some(st) = self.completion.as_ref() else {
             return Vec::new();
         };
-        let visible = st.window();
+        let visible = st.window(self.completion_room());
         let total = st.items.len();
         let current = st.highlight();
         let mut lines = Vec::new();
@@ -159,11 +225,17 @@ impl Live {
         } else {
             ("completions".to_string(), "tab cycles")
         };
+        let hint = if total > visible.len() && st.picker {
+            format!("{hint} · PgUp/PgDn")
+        } else {
+            hint.to_string()
+        };
+        let hint_room = box_w.saturating_sub(crate::width::str_width(&title) + 6);
         lines.push(format!(
             "  {} {}  {}",
             self.ui.brown("⇥"),
             self.ui.accent(&title),
-            self.ui.dim(hint)
+            self.ui.dim(&crate::width::fit(&hint, hint_room))
         ));
         if visible.start > 0 {
             lines.push(format!(
@@ -537,13 +609,11 @@ impl Live {
         if !st.picker {
             return false;
         }
-        st.index = Some(crate::picker::wrap_step(
-            st.index.unwrap_or(0),
+        st.highlight_row(crate::picker::wrap_step(
+            st.highlight(),
             delta,
             st.items.len(),
         ));
-        st.applied = false;
-        st.navigated = true;
         true
     }
 

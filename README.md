@@ -833,9 +833,13 @@ the planning check. With Implement off, use **Review changes** or
 `/code-review` to inspect an existing diff without starting fixes. If the
 chat was already planning, leave plan mode explicitly to unlock it.
 
-In the terminal, open **`/model`** or **`/combo`**. Use ↑/↓ and Enter to
-pick a saved combo, or select **+ New combo…** to build one. Esc cancels.
-The live composer also filters as you type. An exact model ID wins in
+In the terminal, **`/model`** opens on your current selection. Type or paste
+a model ID or display name to filter. Move with ↑/↓, Page Up/Page Down or
+the mouse wheel. Home and End jump to the first and last rows. Enter selects
+the highlighted row. Esc clears a filter, then closes the picker.
+
+Pick a saved combo here or in **`/combo`**. Select **+ New combo…** to build
+one. The live composer also filters as you type. An exact model ID wins in
 `/model`. Use `/combo use NAME` to select a combo whose name is also a
 command, such as `off`. A saved choice carries over to new chats.
 

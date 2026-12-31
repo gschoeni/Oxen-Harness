@@ -230,7 +230,7 @@ const CARD_MAX: usize = 100;
 /// The columns a card's text gets: inside the `  │  ` gutter, within the
 /// rule, with a one-column right margin (some terminals wrap on the last
 /// column).
-fn card_text_width(width: usize) -> usize {
+pub(super) fn card_text_width(width: usize) -> usize {
     card_span(width).saturating_sub(4)
 }
 
@@ -382,7 +382,7 @@ pub(crate) fn card_rules(ui: &Ui, header: &str, width: usize) -> (String, String
     )
 }
 
-fn finish(
+pub(super) fn finish(
     ui: &Ui,
     out: &mut io::Stdout,
     q: &Question,
@@ -465,7 +465,12 @@ pub(crate) fn draw_block(out: &mut io::Stdout, lines: &[String], prev: usize) ->
     draw_card(out, lines, prev, Keep { from, focus: end })
 }
 
-fn draw_card(out: &mut io::Stdout, lines: &[String], prev: usize, keep: Keep) -> io::Result<usize> {
+pub(super) fn draw_card(
+    out: &mut io::Stdout,
+    lines: &[String],
+    prev: usize,
+    keep: Keep,
+) -> io::Result<usize> {
     if behind::draw(out, lines, keep)? {
         return Ok(lines.len());
     }

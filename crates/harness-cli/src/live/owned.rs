@@ -168,6 +168,11 @@ impl Live {
         let Some(screen) = self.screen.clone() else {
             return;
         };
+        if self.scroll_completion(mouse) {
+            self.request_paint();
+            self.flush_paint();
+            return;
+        }
         let outcome = match self.draft_mouse(mouse) {
             Some(outcome) => {
                 screen.borrow_mut().unselect();

@@ -903,10 +903,9 @@ fn build_interactively(agent: &Agent, name: Option<&str>, ui: &Ui) -> Result<Opt
             Choice::new(r.id.clone(), format!("{}{price}", r.describe()))
         }));
         let question = format!("Which model {}?", stage.blurb());
-        let Some(picked) = picker::select(ui, stage.name(), &question, &options, false)? else {
+        let Some(picked) = picker::select_model(ui, stage.name(), &question, &options, 0)? else {
             return Ok(None);
         };
-        let picked = picked.into_iter().next().unwrap_or_default();
         if !picked.trim().is_empty() && picked != keep {
             combo.set_model(stage, Some(picked));
         }

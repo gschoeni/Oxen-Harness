@@ -847,6 +847,9 @@ impl Live {
         if key.kind != KeyEventKind::Press {
             return KeyAction::None;
         }
+        if self.page_completion(key) {
+            return KeyAction::Redraw;
+        }
         if let Some(action) = self.screen_key(key) {
             return action;
         }
@@ -1249,6 +1252,47 @@ mod tests {
             Some((n as u16, crate::width::str_width(&row[..byte]) as u16))
         });
         found.unwrap_or_else(|| panic!("{word:?} is not drawn: {:?}", l.drawn))
+    }
+
+    #[test]
+    fn a_short_screen_keeps_the_paged_model_selection_visible_and_submits_it() {
+        use super::test_support::key;
+        use crossterm::event::KeyCode;
+        let mut l = drafting("/model ");
+        l.rows = 9;
+        l.combo_items = Some(
+            (0..25)
+                .map(|n| crate::picker::Choice::new(format!("team-{n}"), "plan · code"))
+                .collect(),
+        );
+        l.refresh_completion();
+        assert!(l.completion_showing());
+        l.idle_key(key(KeyCode::PageDown), 0);
+        let index = l.comp_index().unwrap();
+        assert!(index > 1);
+        for _ in 0..6 {
+            l.idle_key(key(KeyCode::Down), 0);
+        }
+        let plan = l.pinned_plan();
+        l.paint_screen(&plan, true);
+        let (row, column) = cell(&l, &format!("❯ Combo · team-{}", index + 6));
+        use crossterm::event::{KeyModifiers, MouseEvent, MouseEventKind};
+        let wheel = |row, kind| MouseEvent {
+            row,
+            column,
+            kind,
+            modifiers: KeyModifiers::NONE,
+        };
+        l.screen_mouse(wheel(0, MouseEventKind::ScrollDown));
+        assert_eq!(l.comp_index(), Some(index + 6));
+        l.screen_mouse(wheel(row, MouseEventKind::ScrollDown));
+        assert_eq!(l.comp_index(), Some(index + 7));
+        l.screen_mouse(wheel(row, MouseEventKind::ScrollUp));
+        l.idle_key(key(KeyCode::PageUp), 0);
+        assert_eq!(l.comp_index(), Some(6));
+        assert!(
+            matches!(l.idle_key(key(KeyCode::Enter), 0), super::KeyAction::Submit(line) if line == "/combo use team-6")
+        );
     }
 
     fn drag(l: &mut super::Live, from: (u16, u16), to: (u16, u16)) {

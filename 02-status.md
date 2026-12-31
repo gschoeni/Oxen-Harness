@@ -5,6 +5,12 @@
 
 ---
 
+## Terminal model picker — 2026-12-31
+
+`/model` opens on the current model. Type or paste to filter, use arrows,
+page keys or the wheel to move, then Enter to select. The combo builder uses
+the same picker for stage models. Inline lists adapt to short terminals.
+
 ## Terminal combo selection — 2026-12-31
 
 `/model` and `/combo` list saved combos with their enabled steps and models.
