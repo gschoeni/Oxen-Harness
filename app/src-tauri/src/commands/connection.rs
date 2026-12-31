@@ -17,6 +17,13 @@ pub(crate) fn get_connection() -> harness_runtime::connection::ConnectionView {
     harness_runtime::connection::view()
 }
 
+/// Where to add credits for the connected account; `None` when it isn't on
+/// Oxen's own hub.
+#[tauri::command]
+pub(crate) async fn get_top_up_url() -> Option<String> {
+    harness_runtime::credits::top_up_url(&harness_runtime::connection::base_url()).await
+}
+
 /// Save just the Brave Search API key and apply it to the running agent.
 ///
 /// Unlike [`set_connection`], this does **not** rebuild the agent or start a new

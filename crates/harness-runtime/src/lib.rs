@@ -32,6 +32,7 @@ mod config;
 pub mod config_repo;
 pub mod connection;
 pub mod context_files;
+pub mod credits;
 pub mod documents;
 pub mod limits;
 pub mod media;

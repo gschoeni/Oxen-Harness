@@ -331,6 +331,7 @@ When adding a new file to the project, update this document map.
 ## Media destination switching (2026-10-25)
 
 - `crates/harness-media/src/destination.rs` — what the API key can send generations to (`HubRepos::destinations`: own namespace, admin/editor orgs, shared repos) and `check_destination` (write access or a creatable namespace); `MediaContext::with_destination` re-reads the target per generation.
+- `crates/harness-runtime/src/credits.rs` — `top_up_url`: the billing page to link when a turn dies out of credits (CLI failure report, desktop retry card, `/v1/connection/top-up`).
 - `crates/harness-runtime/src/media.rs` — `destination_for` (project repository → global → hub default), `choose_destination` (hub check + save), `destination_resolver`.
 - `crates/harness-cli/src/commands/repository.rs` — `/repository` (`/repo`): show, namespace → repository picker, `ns/name` to switch, `clear`.
 - `app/src/features/media/RepositoryBrowser.tsx` — search-across-namespaces repository chooser (two columns in Settings, compact in the Gallery popover); namespaces cached in the store (`loadMediaNamespaces`, refresh button).

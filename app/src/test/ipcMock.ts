@@ -615,6 +615,8 @@ export const checkForUpdate = vi.fn(async (_force: boolean): Promise<UpdateStatu
 export const installUpdate = vi.fn(async () => {});
 
 export const getConnection = vi.fn(async () => sampleConnection);
+export const sampleTopUpUrl = "https://www.oxen.ai/me/settings/billing";
+export const getTopUpUrl = vi.fn(async (): Promise<string | null> => sampleTopUpUrl);
 export const setConnection = vi.fn(async () => ({ ...sampleSession, session_id: "reconnected" }));
 export const configureBraveKey = vi.fn(async () => {});
 
@@ -943,6 +945,7 @@ export function resetIpc() {
   checkForUpdate.mockReset().mockImplementation(async () => ({ ...sampleUpdate }));
   installUpdate.mockReset().mockResolvedValue(undefined);
   getConnection.mockReset().mockResolvedValue(sampleConnection);
+  getTopUpUrl.mockReset().mockResolvedValue(sampleTopUpUrl);
   setConnection.mockReset().mockResolvedValue({ ...sampleSession, session_id: "reconnected" });
   configureBraveKey.mockReset().mockResolvedValue(undefined);
   installedLocalModels.mockReset().mockResolvedValue(sampleInstalled);

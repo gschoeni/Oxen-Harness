@@ -319,6 +319,7 @@ pub fn run() -> Result<(), tauri::Error> {
                 commands::project::get_default_project_location,
                 commands::project::set_default_project_location,
                 commands::connection::get_connection,
+                commands::connection::get_top_up_url,
                 commands::connection::set_connection,
                 commands::connection::configure_brave_key,
                 commands::connection::configure_oxen_key,

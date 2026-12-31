@@ -511,9 +511,9 @@ describe("Chat", () => {
     // Instead of a dead-end error, the credits card appears with the turn intact.
     expect(await screen.findByText(/Out of Oxen credits/i)).toBeInTheDocument();
     expect(screen.getByText("Write me a README")).toBeInTheDocument();
-    // It links to the connected hub to add credits.
-    const link = screen.getByRole("link", { name: /add credits/i });
-    expect(link).toHaveAttribute("href", "https://hub.oxen.ai/settings");
+    // It links to the billing page of the account the key spends from.
+    const link = await screen.findByRole("link", { name: /add credits/i });
+    expect(link).toHaveAttribute("href", ipc.sampleTopUpUrl);
     // The title carries the meaning; the raw provider line waits in the details.
     expect(screen.queryByText(/Oxen API error \(402\)/)).toBeNull();
     // The turn settled to idle so the composer isn't stuck "busy".
@@ -524,6 +524,18 @@ describe("Chat", () => {
     // The retried reply streams into the same chat; the card is gone.
     expect(await screen.findByText("Here is your README.")).toBeInTheDocument();
     expect(screen.queryByText(/Out of Oxen credits/i)).toBeNull();
+  });
+
+  it("offers no top-up link for an endpoint that isn't Oxen's hub", async () => {
+    ipc.getTopUpUrl.mockResolvedValue(null);
+    ipc.runTurn.mockRejectedValueOnce("Oxen API error (402): You have run out of credits.");
+    render(<Chat />);
+    await userEvent.type(screen.getByPlaceholderText(/ask the agent/i), "hi");
+    await userEvent.keyboard("{Enter}");
+
+    expect(await screen.findByRole("button", { name: /retry/i })).toBeInTheDocument();
+    await waitFor(() => expect(ipc.getTopUpUrl).toHaveBeenCalled());
+    expect(screen.queryByRole("link", { name: /add credits/i })).toBeNull();
   });
 
   it("offers a retry card when the provider stays down, then continues after e.g. a model switch", async () => {

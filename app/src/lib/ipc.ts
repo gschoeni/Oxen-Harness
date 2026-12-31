@@ -1004,6 +1004,10 @@ export const installUpdate = () => invoke<void>("install_update");
 /** Current Oxen API key + host overrides, with context for the Settings page. */
 export const getConnection = () => invoke<ConnectionView>("get_connection");
 
+/** The billing page of the account the key spends from, or null when the
+ *  endpoint isn't Oxen's own hub. */
+export const getTopUpUrl = () => invoke<string | null>("get_top_up_url");
+
 /** Persist the Oxen API key + host (and Brave web-search key) and rebuild the
  *  agent. Blank fields fall back to env / CLI login. Resolves with the new
  *  session info. */

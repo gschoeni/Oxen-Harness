@@ -75,11 +75,27 @@ pub(crate) fn seed_retry(
     ends_mid_turn(messages) && !commands::auth::is_auth_error(&err.to_string())
 }
 
+/// Where to add credits, when that is what `err` calls for. Looks the account
+/// up on the hub, so await it before borrowing any terminal state.
+pub(crate) async fn top_up_url(agent: &Agent, err: &harness_agent::AgentError) -> Option<String> {
+    if !err.llm().is_some_and(|e| e.is_out_of_credits()) {
+        return None;
+    }
+    harness_runtime::credits::top_up_url(agent.base_url()).await
+}
+
+/// The way out of an empty balance. The address is spelled out, so it can be
+/// opened or copied in a terminal without clickable labels too.
+fn top_up_line(ui: &Ui, url: &str) -> String {
+    format!("  {} {}", ui.cream("Add credits:"), ui.link(url))
+}
+
 /// The failure report for a turn that died even after retries: what happened,
 /// then how to pick the conversation back up — now (`/retry`, `/model`) or
 /// later (`--continue` / `--resume`). Auth failures get the `/auth` hint
 /// instead of the generic recovery lines; `retry_seeded` says the prompt was
-/// pre-filled with `/retry`, so the hint points at ⏎ instead. Shared by the
+/// pre-filled with `/retry`, so the hint points at ⏎ instead. `top_up` is
+/// [`top_up_url`]'s answer for this error. Shared by the
 /// classic prompt and the live composer so both terminals explain the same
 /// way out.
 pub(crate) fn turn_failure_lines(
@@ -87,6 +103,7 @@ pub(crate) fn turn_failure_lines(
     ui: &Ui,
     err: &harness_agent::AgentError,
     retry_seeded: bool,
+    top_up: Option<&str>,
 ) -> Vec<String> {
     let mut lines = vec![format!("  {}", ui.red(&ui.death()))];
     // A local model the memory guard just stopped is why its endpoint
@@ -133,6 +150,9 @@ pub(crate) fn turn_failure_lines(
             "  {}",
             ui.dim(&format!("The trail guide says: {err}"))
         ));
+    }
+    if let Some(url) = top_up {
+        lines.push(top_up_line(ui, url));
     }
     if let Some(hint) = commands::auth::auth_hint(ui, &err.to_string()) {
         lines.push(hint);
@@ -431,7 +451,8 @@ async fn run_prompt(
         Err(e) => {
             println!();
             let seeded = seed_retry(agent.messages(), &e);
-            for line in turn_failure_lines(agent, ui, &e, seeded) {
+            let top_up = top_up_url(agent, &e).await;
+            for line in turn_failure_lines(agent, ui, &e, seeded, top_up.as_deref()) {
                 println!("{line}");
             }
             if seeded {
@@ -924,7 +945,8 @@ pub(crate) use harness_core::fmt::human_tokens;
 #[cfg(test)]
 mod tests {
     use super::{
-        ends_mid_turn, meter_lines, read_branch, retry_notice, seed_retry, MeterFacts, Meters,
+        ends_mid_turn, meter_lines, read_branch, retry_notice, seed_retry, turn_failure_lines,
+        MeterFacts, Meters,
     };
     use crate::spend::{live_spend, Ledger, Tokens};
     use crate::theme::Ui;
@@ -1472,6 +1494,34 @@ mod tests {
         assert!(!seed_retry(&settled, &exhausted));
         // Auth failures need /auth first, not a retry.
         assert!(!seed_retry(&dangling, &auth));
+    }
+
+    #[test]
+    fn an_empty_balance_is_reported_with_where_to_top_up() {
+        let store =
+            std::sync::Arc::new(harness_store::HistoryStore::open_in_memory().expect("store"));
+        let session = store
+            .create_session(&Default::default())
+            .expect("a session");
+        let agent = harness_agent::Agent::new(
+            harness_llm::OxenClient::new("https://hub.oxen.ai/api/ai", "k", "m"),
+            harness_tools::ToolRegistry::new(),
+            store,
+            session,
+            harness_agent::AgentConfig::default(),
+        )
+        .expect("an agent");
+        let err = AgentError::Llm(LlmError::api(402, "You have run out of credits."));
+        let url = "https://www.oxen.ai/ox/settings/billing";
+
+        let lines = turn_failure_lines(&agent, &Ui::plain(), &err, true, Some(url));
+        let at = |text: &str| lines.iter().position(|line| line.contains(text));
+        let link = at(url).expect("the link");
+        assert!(at("run out of credits") < Some(link), "{lines:?}");
+        assert!(Some(link) < at("/retry is ready"), "{lines:?}");
+
+        let without = turn_failure_lines(&agent, &Ui::plain(), &err, true, None);
+        assert_eq!(without.len(), lines.len() - 1, "{without:?}");
     }
 
     #[test]

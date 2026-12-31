@@ -5,7 +5,8 @@
 //! Used by the media uploader, which needs the account's `playground`. The
 //! endpoints, all under the hub's `/api` root:
 //!
-//! - `GET /authorize` → `{ user: { username } }` (the key's own user)
+//! - `GET /authorize` → `{ user: { username } }` (the key's own user), or
+//!   `{ api_key: { team: { name } } }` for a team's key
 //! - `GET /repos/{namespace}/{name}` → 2xx when it exists and the key can
 //!   see it, 403/404 otherwise
 //! - `POST /repos/` `{ name, namespace?, description, visibility }` →
@@ -17,6 +18,10 @@ use std::time::Duration;
 use serde_json::Value;
 
 pub use crate::upload::UploadError as HubError;
+
+/// The billing lookup only sharpens a link in an error report, so it must not
+/// hold the report up.
+const BILLING_LOOKUP_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// One hub, one key.
 #[derive(Clone)]
@@ -75,28 +80,44 @@ impl HubRepos {
         &self.api_key
     }
 
-    /// The username this API key belongs to. `GET /authorize` answers with
-    /// the signed-in user; there is no `/users/me` (that path is the profile
-    /// of a user literally named "me"). A key the hub doesn't accept gets a
-    /// 400 there, not a 401.
-    pub async fn whoami(&self) -> Result<String, HubError> {
+    /// Who the key is. There is no `/users/me` (that path is the profile of a
+    /// user literally named "me"). A key the hub doesn't accept gets a 400
+    /// here, not a 401.
+    async fn authorize(&self, timeout: Duration) -> Result<Value, HubError> {
         let res = send(
             self.http
                 .get(format!("{}/authorize", self.api_root))
                 .bearer_auth(&self.api_key)
-                .timeout(Duration::from_secs(30)),
+                .timeout(timeout),
             true,
         )
         .await?;
         if res.status() == reqwest::StatusCode::BAD_REQUEST {
             return Err(HubError::Unauthorized);
         }
-        let v: Value = body(res).await?;
-        v.get("user")
-            .and_then(|u| u.get("username"))
+        body(res).await
+    }
+
+    /// The username this API key belongs to.
+    pub async fn whoami(&self) -> Result<String, HubError> {
+        self.authorize(Duration::from_secs(30))
+            .await?
+            .pointer("/user/username")
             .and_then(Value::as_str)
             .map(str::to_string)
             .ok_or_else(|| HubError::Json("authorize carried no username".into()))
+    }
+
+    /// The namespace whose credits this key spends on model calls: the team's
+    /// for a team key, otherwise the user's own.
+    pub async fn billing_namespace(&self) -> Result<String, HubError> {
+        let caller = self.authorize(BILLING_LOOKUP_TIMEOUT).await?;
+        caller
+            .pointer("/api_key/team/name")
+            .or_else(|| caller.pointer("/user/username"))
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| HubError::Json("authorize named no user or team".into()))
     }
 
     /// Whether `namespace/name` exists and this key can see it (a 403 reads
@@ -258,6 +279,26 @@ mod tests {
             .create_async()
             .await;
         assert_eq!(repos(&server).whoami().await.unwrap(), "greg");
+    }
+
+    #[tokio::test]
+    async fn billing_namespace_is_the_team_for_a_team_key_and_the_user_otherwise() {
+        for (reply, expected) in [
+            (r#"{"user":{"username":"greg"}}"#, "greg"),
+            (
+                r#"{"user":{"name":"CI key"},"api_key":{"name":"CI key","team":{"name":"ox"}}}"#,
+                "ox",
+            ),
+        ] {
+            let mut server = mockito::Server::new_async().await;
+            let _m = server
+                .mock("GET", "/api/authorize")
+                .match_header("authorization", "Bearer key")
+                .with_body(reply)
+                .create_async()
+                .await;
+            assert_eq!(repos(&server).billing_namespace().await.unwrap(), expected);
+        }
     }
 
     #[tokio::test]

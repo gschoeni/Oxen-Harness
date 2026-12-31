@@ -208,6 +208,7 @@ POST /v1/model         {model, session?} → SessionInfo — swaps that chat (de
 POST /v1/service_tier  {session, tier?} → SessionInfo — runs that chat's model on a catalog-listed service tier (e.g. `ultrafast`; null = default). `SessionInfo.service_tiers` lists what the model offers; a model switch resets the tier
 GET  /v1/usage?by=     spend from the usage ledger grouped by `model` (default), `stage`, `combo`, `session`, `day` or `kind` → `{by, rows:[{key, models, calls, prompt_tokens, cached_prompt_tokens, completion_tokens, usd, complete, unpriced_models}], total}`. `usd` is null when nothing in a row is priced; `complete: false` means it is a floor
 GET  /v1/connection    host + key presence (never the secrets)
+GET  /v1/connection/top-up   the billing page of the account the key spends from, for an out-of-credits (402) turn → URL string, or null when the endpoint isn't Oxen's hub
 PUT  /v1/connection    {host, api_key, brave_api_key} → 204 (then refresh-client per live session)
 ```
 

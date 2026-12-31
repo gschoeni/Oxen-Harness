@@ -106,6 +106,10 @@ pub(crate) async fn run_prompt(
                 // Learn this model's rate (once) so the refreshed trailer can
                 // show the session's running cost. Cheap when already cached.
                 crate::pricing::warm_for(agent.base_url(), agent.model()).await;
+                let top_up = match &result {
+                    Err(e) => crate::turn::top_up_url(agent, e).await,
+                    Ok(_) => None,
+                };
                 {
                     let mut s = state.borrow_mut();
                     if let Err(e) = &result {
@@ -115,7 +119,9 @@ pub(crate) async fn run_prompt(
                         let seed = crate::turn::seed_retry(agent.messages(), e)
                             && queue.is_empty()
                             && s.composer_draft().is_empty();
-                        for line in crate::turn::turn_failure_lines(agent, ui, e, seed) {
+                        let lines =
+                            crate::turn::turn_failure_lines(agent, ui, e, seed, top_up.as_deref());
+                        for line in lines {
                             s.print_line(&line);
                         }
                         if seed {

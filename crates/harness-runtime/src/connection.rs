@@ -154,6 +154,11 @@ pub fn build_client(model: &str) -> Result<OxenClient, RuntimeError> {
     }
 }
 
+/// The endpoint the saved settings resolve to.
+pub fn base_url() -> String {
+    effective_base_url(&load())
+}
+
 /// Settings for the desktop Settings page, pre-filled with resolved values.
 pub fn view() -> ConnectionView {
     let cfg = load();

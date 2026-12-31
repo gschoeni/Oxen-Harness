@@ -228,6 +228,7 @@ pub fn build_router(config: ServerConfig) -> Router {
         .route("/v1/service_tier", post(set_service_tier))
         .route("/v1/models", get(list_models))
         .route("/v1/connection", get(get_connection).put(put_connection))
+        .route("/v1/connection/top-up", get(get_top_up_url))
         .route("/v1/attachments", post(upload_attachment))
         .with_state(state)
 }
@@ -1287,6 +1288,16 @@ async fn get_connection(
 ) -> ApiResult<Json<harness_runtime::connection::ConnectionView>> {
     authorize(&state, &headers, None)?;
     Ok(Json(harness_runtime::connection::view()))
+}
+
+/// Where to add credits for the connected account.
+async fn get_top_up_url(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> ApiResult<Json<Option<String>>> {
+    authorize(&state, &headers, None)?;
+    let base_url = harness_runtime::connection::base_url();
+    Ok(Json(harness_runtime::credits::top_up_url(&base_url).await))
 }
 
 #[derive(Deserialize)]

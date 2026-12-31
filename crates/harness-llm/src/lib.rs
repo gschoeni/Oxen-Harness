@@ -292,6 +292,20 @@ impl LlmError {
         }
     }
 
+    /// Whether the account behind the key has run out of credits. The hub
+    /// answers 402; a balance that runs dry once a reply is streaming arrives
+    /// as an error frame instead, with only the message to go by.
+    pub fn is_out_of_credits(&self) -> bool {
+        match self {
+            LlmError::Api { status, .. } => *status == 402,
+            LlmError::Stream(message) => {
+                let message = message.to_ascii_lowercase();
+                message.contains("out of credits") || message.contains("insufficient_credits")
+            }
+            _ => false,
+        }
+    }
+
     /// Which kind of transient failure this is — a rate limit waits longer
     /// and gets more attempts than a blip (see [`retry::Backoff`]) — or
     /// `None` when retrying can't help.
@@ -332,6 +346,14 @@ mod overflow_tests {
             body: String::new(),
             retry_after: None,
         }
+    }
+
+    #[test]
+    fn out_of_credits_is_a_402_or_the_hubs_stream_error() {
+        assert!(api(402, "You have run out of credits.").is_out_of_credits());
+        assert!(LlmError::Stream("You have run out of credits.".into()).is_out_of_credits());
+        assert!(!api(429, "slow down").is_out_of_credits());
+        assert!(!LlmError::Stream("cut off".into()).is_out_of_credits());
     }
 
     #[test]

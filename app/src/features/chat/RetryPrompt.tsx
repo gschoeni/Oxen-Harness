@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { CreditCard, ExternalLink, RotateCcw } from "lucide-react";
 import { Button } from "../../components/ui";
-import { getConnection } from "../../lib/ipc";
+import { getTopUpUrl } from "../../lib/ipc";
 import { isCreditsError, useStore } from "../../lib/store";
 import type { Item } from "./thread";
 import { ModelErrorModal } from "./ModelError";
@@ -19,15 +19,18 @@ export function RetryPrompt({ item }: { item: RetryItem }) {
   const retryBrokenTurn = useStore((s) => s.retryBrokenTurn);
 
   const credits = isCreditsError(item.message);
-  // Where to add credits — the connected hub (or a custom/self-hosted host).
-  const [host, setHost] = useState("");
+  // Where to add credits. Null off Oxen's own hub, where only the user knows.
+  const [topUpUrl, setTopUpUrl] = useState<string | null>(null);
   useEffect(() => {
     if (!credits) return;
-    getConnection()
-      .then((c) => setHost(c.host || c.default_host))
+    let live = true;
+    getTopUpUrl()
+      .then((url) => live && setTopUpUrl(url))
       .catch(() => {});
+    return () => {
+      live = false;
+    };
   }, [credits]);
-  const hubUrl = /^https?:\/\//.test(host) ? host : `https://${host || "hub.oxen.ai"}`;
   // The card's one line summarises the turn's end; the detail view behind it
   // has the last provider response, status, model and endpoint for debugging.
   const [details, setDetails] = useState(false);
@@ -45,21 +48,16 @@ export function RetryPrompt({ item }: { item: RetryItem }) {
           {/* The title already says what a 402 means, so the raw provider
               line stays behind "View error details". */}
           <div className="apikey-sub">
-            {credits ? (
-              <>
-                Add credits at <code className="apikey-host">{host || "hub.oxen.ai"}</code>, then
-                retry. This chat picks up right where it left off.
-              </>
-            ) : (
-              `${item.message} Nothing is lost — retry as-is, or switch models or check your connection first, then pick up right where you left off.`
-            )}
+            {credits
+              ? "Add credits, then retry. This chat picks up right where it left off."
+              : `${item.message} Nothing is lost — retry as-is, or switch models or check your connection first, then pick up right where you left off.`}
           </div>
         </div>
       </div>
 
       <div className="retry-actions">
-        {credits && (
-          <a className="btn primary sm" href={`${hubUrl}/settings`} target="_blank" rel="noreferrer">
+        {credits && topUpUrl && (
+          <a className="btn primary sm" href={topUpUrl} target="_blank" rel="noreferrer">
             Add credits
             <ExternalLink size={14} />
           </a>

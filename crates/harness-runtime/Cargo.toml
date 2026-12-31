@@ -25,6 +25,7 @@ globset = "0.4"
 sha2 = "0.10"
 thiserror = { workspace = true }
 tokio = { workspace = true }
+tracing = { workspace = true }
 tempfile = "3"
 zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
 
