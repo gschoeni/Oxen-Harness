@@ -14,33 +14,51 @@ use super::card::{card_rules, card_text_width, clear_block, draw_card, finish};
 use super::core::{Outcome, Question};
 use super::{centered_window, wrap_step, Choice, InputGuard};
 
-/// Headings take screen rows, never choice indices. Leave room for both
-/// even while scrolling through just one section so page jumps stay stable.
-pub(crate) fn section_rows(room: usize, first: &str, last: &str) -> usize {
-    if room >= 4 && crate::combo::is_menu_label(first) != crate::combo::is_menu_label(last) {
-        2
-    } else {
-        0
-    }
+/// A fresh pass over the visible rows repeats the heading at the top of
+/// a scrolled window. Headings never take choice indices.
+pub(crate) struct ModelSections {
+    enabled: bool,
+    previous: Option<bool>,
 }
 
-pub(crate) fn section_heading(
-    ui: &Ui,
-    label: &str,
-    previous: Option<&str>,
-    width: usize,
-) -> Option<String> {
-    let combo = crate::combo::is_menu_label(label);
-    if previous.is_some_and(|prev| crate::combo::is_menu_label(prev) == combo) {
-        return None;
+impl ModelSections {
+    /// Reserve both rows even when only one group is in view, keeping page
+    /// jumps stable. On very short screens retain the inline combo prefix.
+    pub(crate) fn layout(room: usize, bounds: Option<(&str, &str)>) -> (usize, Self) {
+        let enabled = room >= 4
+            && bounds.is_some_and(|(first, last)| {
+                crate::combo::is_menu_label(first) != crate::combo::is_menu_label(last)
+            });
+        let page = if enabled { room - 2 } else { room };
+        (
+            page,
+            Self {
+                enabled,
+                previous: None,
+            },
+        )
     }
-    let title = if combo { "Combos" } else { "Models" };
-    let rule = "─".repeat(width.saturating_sub(title.len() + 2));
-    Some(format!(
-        "{}  {}",
-        ui.strong(&ui.accent(title)),
-        ui.dim(&rule)
-    ))
+
+    pub(crate) fn row<'a>(
+        &mut self,
+        ui: &Ui,
+        label: &'a str,
+        width: usize,
+    ) -> (Option<String>, &'a str) {
+        if !self.enabled {
+            return (None, label);
+        }
+        let combo = crate::combo::is_menu_label(label);
+        let heading = (self.previous.replace(combo) != Some(combo)).then(|| {
+            let title = if combo { "Combos" } else { "Models" };
+            let rule = "─".repeat(width.saturating_sub(title.len() + 2));
+            format!("{}  {}", ui.accent(title), ui.dim(&rule))
+        });
+        (
+            heading,
+            label.strip_prefix(crate::combo::PREFIX).unwrap_or(label),
+        )
+    }
 }
 
 pub(crate) fn select_model(
@@ -107,8 +125,8 @@ struct View {
 struct Catalog<'a> {
     options: &'a [Choice],
     query: String,
-    matches: Vec<&'a Choice>,
-    custom: bool,
+    /// None is the literal ID the user typed, listed after the model matches.
+    matches: Vec<Option<&'a Choice>>,
     cursor: usize,
 }
 
@@ -117,8 +135,7 @@ impl<'a> Catalog<'a> {
         Self {
             options,
             query: String::new(),
-            matches: options.iter().collect(),
-            custom: false,
+            matches: options.iter().map(Some).collect(),
             cursor: 0,
         }
     }
@@ -126,7 +143,7 @@ impl<'a> Catalog<'a> {
     fn filter(&mut self) {
         let typed = self.query.trim();
         let needle = typed.to_lowercase();
-        self.matches = self
+        let mut matches: Vec<_> = self
             .options
             .iter()
             .filter(|row| {
@@ -148,19 +165,34 @@ impl<'a> Catalog<'a> {
                 3
             }
         };
-        self.matches.sort_by_cached_key(rank);
-        self.custom = !typed.is_empty() && self.matches.first().is_none_or(|row| rank(row) > 1);
+        matches.sort_by_cached_key(rank);
+        let custom = !typed.is_empty() && matches.first().is_none_or(|row| rank(row) > 1);
+        let combos_first = matches
+            .first()
+            .is_some_and(|row| crate::combo::is_menu_label(&row.label));
         // Keep the best match first without interleaving the two sections.
-        if let Some(best) = self.matches.first() {
-            let combos_first = crate::combo::is_menu_label(&best.label);
-            self.matches
-                .sort_by_key(|row| crate::combo::is_menu_label(&row.label) != combos_first);
+        matches.sort_by_key(|row| crate::combo::is_menu_label(&row.label) != combos_first);
+        self.matches.clear();
+        self.matches.extend(matches.into_iter().map(Some));
+        if custom {
+            let at = if combos_first {
+                self.len()
+            } else {
+                self.matches.partition_point(|row| {
+                    row.is_some_and(|r| !crate::combo::is_menu_label(&r.label))
+                })
+            };
+            self.matches.insert(at, None);
         }
         self.cursor = 0;
     }
 
     fn len(&self) -> usize {
-        self.matches.len() + usize::from(self.custom)
+        self.matches.len()
+    }
+
+    fn choice(&self, i: usize) -> Option<&Choice> {
+        self.matches.get(i).copied().flatten()
     }
 
     fn handle(&mut self, input: Event, page: usize) -> Outcome {
@@ -195,8 +227,7 @@ impl<'a> Catalog<'a> {
                 if self.query.is_empty() && matches!(c, '1'..='9') {
                     let index = c as usize - '1' as usize;
                     let visible = centered_window(self.cursor, self.len(), page);
-                    if let Some(row) = self.matches.get(index).filter(|_| visible.contains(&index))
-                    {
+                    if let Some(row) = self.choice(index).filter(|_| visible.contains(&index)) {
                         return Outcome::Submit(vec![row.label.clone()]);
                     }
                 }
@@ -204,8 +235,7 @@ impl<'a> Catalog<'a> {
             }
             KeyCode::Enter => {
                 let value = self
-                    .matches
-                    .get(self.cursor)
+                    .choice(self.cursor)
                     .map_or(self.query.trim(), |row| row.label.as_str());
                 return Outcome::Submit(vec![value.to_string()]);
             }
@@ -250,8 +280,7 @@ impl<'a> Catalog<'a> {
         // Allow the focused row to expand without pushing the cursor or
         // key hints out of view. Other rows always take a single line.
         let details = self
-            .matches
-            .get(self.cursor)
+            .choice(self.cursor)
             .filter(|row| {
                 height >= 11 && str_width(&row.label) + str_width(&row.description) + 10 > room
             })
@@ -283,15 +312,12 @@ impl<'a> Catalog<'a> {
         let available = height
             .saturating_sub(lines.len() + foot.len() + details.len() + 1)
             .max(1);
-        let headings = match (self.matches.first(), self.matches.last()) {
-            (Some(first), Some(last)) => section_rows(available, &first.label, &last.label),
-            _ => 0,
-        };
-        let page = available - headings;
+        let label = |i| self.choice(i).map_or("Use ID", |row| row.label.as_str());
+        let bounds = (self.len() > 1).then(|| (label(0), label(self.len() - 1)));
+        let (page, mut sections) = ModelSections::layout(available, bounds);
         let window = centered_window(self.cursor, self.len(), page);
         let from = lines.len();
         let mut keep = Keep { from, focus: from };
-        let mut previous = None;
         for i in window {
             let selected = i == self.cursor;
             let pointer = if selected { "❯" } else { " " };
@@ -301,23 +327,17 @@ impl<'a> Catalog<'a> {
                 String::new()
             };
             let prefix = format!("{pointer} {number}");
-            let body = match self.matches.get(i) {
-                Some(row) => {
-                    let mut label = row.label.as_str();
-                    if headings > 0 {
-                        if let Some(title) = section_heading(ui, label, previous, room) {
-                            lines.push(format!("  {bar}  {title}"));
-                        }
-                        previous = Some(label);
-                        label = label.strip_prefix(crate::combo::PREFIX).unwrap_or(label);
-                    }
-                    if selected && !details.is_empty() {
-                        label.to_string()
-                    } else {
-                        format!("{label}  — {}", row.description)
-                    }
-                }
-                None => format!("Use ID  — {}", self.query.trim()),
+            let (title, name) = sections.row(ui, label(i), room);
+            if let Some(title) = title {
+                lines.push(format!("  {bar}  {title}"));
+            }
+            let description = self
+                .choice(i)
+                .map_or(self.query.trim(), |row| row.description.as_str());
+            let body = if selected && !details.is_empty() {
+                name.to_string()
+            } else {
+                format!("{name}  — {description}")
             };
             if selected {
                 keep.focus = lines.len();
@@ -387,7 +407,8 @@ mod tests {
         assert!(shown.contains("← current"));
         press(&mut list, KeyCode::Down);
         press(&mut list, KeyCode::Down);
-        assert!(render(&list).lines[render(&list).keep.focus].contains("❯  3. fast"));
+        let view = render(&list);
+        assert!(view.lines[view.keep.focus].contains("❯  3. fast"));
         assert!(matches!(press(&mut list, KeyCode::Enter), Outcome::Submit(v) if v == ["fast"]));
         assert!(
             matches!(press(&mut list, KeyCode::Char('1')), Outcome::Submit(v) if v == ["Combo · Team"])
@@ -507,6 +528,28 @@ mod tests {
         let list = Catalog::new(&choices);
         let view = list.render(&Ui::plain(), "Model", "Choose", 80, 24);
         assert!(view.lines[view.keep.focus + 1].contains("$15/M out"));
+    }
+
+    #[test]
+    fn a_custom_id_stays_with_models_when_a_combo_mentions_the_same_model() {
+        let choices = [
+            Choice::new("Combo · Team", "plan fast"),
+            Choice::new("fast-plus", "cloud"),
+        ];
+        let mut list = Catalog::new(&choices);
+        list.handle(Event::Paste("fast".into()), 6);
+        let view = list.render(&Ui::plain(), "Model or combo", "Choose", 80, 24);
+        let shown = view.lines.join("\n");
+        assert!(
+            shown.find("Use ID").unwrap() < shown.find("Combos").unwrap(),
+            "{shown}"
+        );
+        press(&mut list, KeyCode::Down);
+        assert!(matches!(press(&mut list, KeyCode::Enter), Outcome::Submit(v) if v == ["fast"]));
+        press(&mut list, KeyCode::Down);
+        assert!(
+            matches!(press(&mut list, KeyCode::Enter), Outcome::Submit(v) if v == ["Combo · Team"])
+        );
     }
 
     #[test]

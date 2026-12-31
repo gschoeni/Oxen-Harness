@@ -145,18 +145,18 @@ impl Live {
         !self.owns_screen() || list + under < self.rows as usize
     }
 
-    fn completion_room(&self) -> (usize, usize) {
+    fn completion_room(&self) -> (usize, crate::picker::ModelSections) {
         // Keep a row for the conversation, the heading and both overflow
         // markers, so moving into the middle never makes the list disappear.
         let under = self.draft_rows().rows.len() + usize::from(self.notice.is_some());
         let room = (self.rows as usize).saturating_sub(under + 4).max(1);
-        let headings = match self.completion.as_ref().map(|st| st.items.as_slice()) {
+        let bounds = match self.completion.as_ref().map(|st| st.items.as_slice()) {
             Some([first, .., last]) if self.was_picking_models => {
-                crate::picker::section_rows(room, &first.label, &last.label)
+                Some((first.label.as_str(), last.label.as_str()))
             }
-            _ => 0,
+            _ => None,
         };
-        (room - headings, headings)
+        crate::picker::ModelSections::layout(room, bounds)
     }
 
     /// Page keys normally scroll the conversation. Only a visible argument
@@ -207,18 +207,18 @@ impl Live {
         let Some(st) = self.completion.as_ref() else {
             return Vec::new();
         };
-        let (room, headings) = self.completion_room();
+        let (room, mut sections) = self.completion_room();
         let visible = st.window(room);
         let total = st.items.len();
         let current = st.highlight();
         let mut lines = Vec::new();
-        let (title, hint) = if self.composer.text() == "/" {
+        let text = self.composer.text();
+        let (title, hint) = if text == "/" {
             (
                 format!("commands {}/{}", current + 1, total),
                 "tab/↑↓ choose · enter run",
             )
         } else if st.picker {
-            let text = self.composer.text();
             let cmd = text
                 .split_whitespace()
                 .next()
@@ -255,21 +255,11 @@ impl Live {
                 self.ui.dim(&format!("… {} more above", visible.start))
             ));
         }
-        let mut previous = None;
         for i in visible.start..visible.end {
             let item = &st.items[i];
-            let mut name = item.label.as_str();
-            if headings > 0 {
-                if let Some(title) = crate::picker::section_heading(
-                    &self.ui,
-                    name,
-                    previous,
-                    box_w.saturating_sub(2),
-                ) {
-                    lines.push(format!("  {title}"));
-                }
-                previous = Some(name);
-                name = name.strip_prefix(crate::combo::PREFIX).unwrap_or(name);
+            let (title, name) = sections.row(&self.ui, &item.label, box_w.saturating_sub(2));
+            if let Some(title) = title {
+                lines.push(format!("  {title}"));
             }
             let selected = i == current;
             let pointer = if selected {
