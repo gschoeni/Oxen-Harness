@@ -60,16 +60,20 @@ pub struct ReadFileArgs {
 }
 
 impl ReadFileArgs {
-    /// Some models fill every optional field. Ignore blank selectors only
-    /// beside a real selection, never turn an empty request into a full read.
+    /// Some models fill every optional field. Ignore blank selectors beside
+    /// another selection, but only omitted selectors imply a default read.
     pub fn normalized(mut self) -> Result<Self, ToolError> {
-        let explicit = self.symbol.is_some() || self.ranges.is_some();
+        if self.symbol.is_none() && self.ranges.is_none() {
+            return Ok(self);
+        }
         self.symbol = self.symbol.filter(|name| !name.trim().is_empty());
         self.ranges = self.ranges.filter(|ranges| !ranges.is_empty());
         let window = self.offset.is_some() || self.limit.is_some();
-        if explicit && !window && self.symbol.is_none() && self.ranges.is_none() {
+        if !window && self.symbol.is_none() && self.ranges.is_none() {
             return Err(ToolError::InvalidArguments(
-                "empty symbol or ranges: provide a definition name, line ranges or offset/limit, or omit selectors for a default read".into(),
+                "empty symbol or ranges. Specify a symbol, ranges or offset/limit. \
+                 Send only path for a default read."
+                    .into(),
             ));
         }
         if self.symbol.is_some() && (self.ranges.is_some() || window) {
@@ -583,7 +587,7 @@ mod tests {
     #[test]
     fn batch_planning_accepts_windows_with_unused_selectors() {
         let a = serde_json::json!({"path":"f","offset":2,"ranges":[],"symbol":""});
-        let b = serde_json::json!({"path":"f","limit":1});
+        let b = serde_json::json!({"path":"f","limit":1,"ranges":[],"symbol":""});
         let mut first = CallContext::default();
         let mut second = CallContext::default();
         ReadBatch::plan([(&a, &mut first), (&b, &mut second)]);
@@ -598,9 +602,15 @@ mod tests {
         for args in [
             serde_json::json!({"path":"lib.rs","symbol":" "}),
             serde_json::json!({"path":"lib.rs","symbol":"","ranges":[]}),
+        ] {
+            let err = read.invoke(args).await.unwrap_err();
+            assert!(err.to_string().contains("Send only path"), "{err}");
+        }
+        for args in [
             serde_json::json!({"path":"lib.rs","symbol":"target","ranges":["1"]}),
             serde_json::json!({"path":"lib.rs","symbol":"target","ranges":[],"offset":1}),
             serde_json::json!({"path":"lib.rs","symbol":"","ranges":["1"],"limit":1}),
+            serde_json::json!({"path":"lib.rs","symbol":"","ranges":[""],"limit":1}),
         ] {
             let err = read.invoke(args).await.unwrap_err();
             assert!(matches!(err, ToolError::InvalidArguments(_)), "{err}");
