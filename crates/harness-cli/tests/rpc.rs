@@ -677,9 +677,12 @@ async fn an_acp_prompt_can_carry_an_image() {
         {"type":"text","text":"what is this?"},{"type":"image","mimeType":"image/png","data":"aGVsbG8="}]}}))
         .await;
     assert_eq!(p.read().await["error"]["code"], -32602);
-    p.send(json!({"jsonrpc":"2.0","id":4,"method":"session/prompt","params":{"sessionId":sid,"prompt":[
-        {"type":"text","text":"what is this?"},{"type":"image","mimeType":"image/png","data":png}]}}))
-        .await;
+    // A picture needs no words with it.
+    p.send(
+        json!({"jsonrpc":"2.0","id":4,"method":"session/prompt","params":{"sessionId":sid,"prompt":[
+        {"type":"image","mimeType":"image/png","data":png}]}}),
+    )
+    .await;
     let events = p.until(json!(4)).await;
     let done = events.last().unwrap();
     assert_eq!(done["result"]["stopReason"], "end_turn", "{events:?}");

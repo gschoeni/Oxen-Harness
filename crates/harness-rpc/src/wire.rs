@@ -172,7 +172,8 @@ impl Mode {
                     .to_string()
             }
         };
-        if text.trim().is_empty() {
+        // A picture alone is something to say.
+        if text.trim().is_empty() && attachments.is_empty() {
             return Err("empty prompt".into());
         }
         Ok((text, attachments))
