@@ -93,6 +93,7 @@ pub(crate) async fn run_classic_repl(
     agent: &mut Agent,
     ui: &mut Ui,
     ctx: &ReplContext<'_>,
+    mut first: Option<String>,
 ) -> Result<()> {
     // A persistent prompt history: Up-arrow recalls prompts from earlier
     // sessions, not just this one. Load whatever's on disk, then append each new
@@ -139,7 +140,11 @@ pub(crate) async fn run_classic_repl(
         // Seed the line with any draft carried over from the live composer, so a
         // message typed while the agent was finishing continues uninterrupted.
         let seed = std::mem::take(&mut carryover);
-        let read = if seed.is_empty() {
+        // A first message given with `--prompt` is sent as if it were typed.
+        let read = if let Some(line) = first.take() {
+            println!("{prompt}{line}");
+            Ok(line)
+        } else if seed.is_empty() {
             editor.readline(&prompt)
         } else {
             editor.readline_with_initial(&prompt, (&seed, ""))
@@ -250,6 +255,7 @@ pub(crate) async fn run_box_repl(
     agent: &mut Agent,
     ui: &mut Ui,
     ctx: &ReplContext<'_>,
+    mut first: Option<String>,
 ) -> Result<()> {
     let history_path = prompt_history_path();
     let mut history = load_prompt_history(history_path.as_deref());
@@ -286,15 +292,25 @@ pub(crate) async fn run_box_repl(
         }
         let meters = crate::turn::MeterFacts::of(agent);
         let idle_since = Instant::now();
-        let idle = live::read_idle(
-            ui,
-            &mut queue,
-            &mut history,
-            &seed,
-            meters,
-            wake_guard.armed(),
-        )
-        .await?;
+        // A first message given with `--prompt` is sent as if it were typed:
+        // echoed, remembered for Up-arrow recall, and run.
+        let idle = if let Some(line) = first.take() {
+            live::echo_submission(ui, queue.len(), &line);
+            if history.last() != Some(&line) {
+                history.push(line.clone());
+            }
+            live::Idle::Submit(line)
+        } else {
+            live::read_idle(
+                ui,
+                &mut queue,
+                &mut history,
+                &seed,
+                meters,
+                wake_guard.armed(),
+            )
+            .await?
+        };
         match idle {
             live::Idle::Exit => {
                 print!("{}", theme::death_screen(ui, &ctx.session()));

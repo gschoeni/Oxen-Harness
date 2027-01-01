@@ -72,7 +72,7 @@ mod vt_tests;
 
 pub(crate) use card::{forget_results, summarize_result};
 pub(crate) use composer::LineInput;
-pub(crate) use turn::{read_idle, run_prompt, tool_target, Idle};
+pub(crate) use turn::{echo_submission, read_idle, run_prompt, tool_target, Idle};
 
 use std::cell::RefCell;
 use std::io::Write;

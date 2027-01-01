@@ -1139,6 +1139,21 @@ screen. `status` is `busy`, `waiting` (on an approval or a question, named in
 `lastMessage` and `statusUpdatedAt` in unix milliseconds. It is removed when
 the session ends.
 
+While a session waits, `pending` describes the request so an app can show it
+and answer it: `kind` (`approval` or `question`), `question`, `multiSelect`,
+and `options` in the order the terminal shows them, each with a `label` and a
+`description`. An approval also has the `tool`, the `command`, and a `role` on
+each option (`allow_once`, `allow_session`, `allow_project`, `trash`,
+`allow_all`, `deny`), so nothing has to match a label. The answer goes in
+through the terminal the session runs in: type an option's digit (1 for the
+first) to pick it. In a `multiSelect` question a digit checks or unchecks its
+option and Return sends the answer. Escape declines.
+
+**A first message for a new session.** `oxen-harness --prompt "fix the flaky
+test"` opens the interactive session with that message already sent. It is for
+a launcher that collects the prompt before it opens the terminal. Unlike `-p`
+the session stays open, and with `--resume <id>` it continues that session.
+
 **Focused coding runs.** Use `oxen-harness --coding -p "Fix the failing parser test"`
 for a fresh, unattended coding task. The agent gets a short prompt plus the
 enabled file, search, shell, task-control and output retrieval tools. It keeps

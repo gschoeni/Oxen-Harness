@@ -93,6 +93,13 @@ struct Args {
     #[arg(long, value_name = "SESSION_ID", num_args = 0..=1, default_missing_value = "")]
     resume: Option<String>,
 
+    /// Start the interactive session with this first message already sent,
+    /// as if it had been typed: `--prompt "fix the flaky test"`. For a
+    /// launcher that collects the prompt before it opens the terminal. Unlike
+    /// -p the session stays open. With --resume it continues that session.
+    #[arg(long, value_name = "TEXT", conflicts_with = "print")]
+    prompt: Option<String>,
+
     /// Print the conversation into the terminal's own scrollback, leaving out
     /// the screen that scrolls, folds, and searches it. Also
     /// `OXEN_HARNESS_INLINE=1`.
@@ -286,6 +293,7 @@ async fn main() -> Result<()> {
             || args.host.is_some()
             || args.local.is_some()
             || args.print.is_some()
+            || args.prompt.is_some()
             || args.resume.is_some()
             || args.combo.is_some()
             || args.continue_last
@@ -760,13 +768,14 @@ async fn main() -> Result<()> {
     // Interactive TTYs use the bordered, bottom-pinned box composer (multi-line,
     // history, queue) for both idle and in-turn input. Pipes, dumb terminals, and
     // an explicit `OXEN_HARNESS_CLASSIC_INPUT` fall back to the classic readline.
+    let first = args.prompt.take().filter(|text| !text.trim().is_empty());
     let use_box = live_enabled(&ui) && std::env::var_os("OXEN_HARNESS_CLASSIC_INPUT").is_none();
     let result = if use_box {
         let _screen = owns_screen(&args)
             .then(|| screen::Session::open(&ui, &store, &session, &banner, notices));
-        run_box_repl(&mut agent, &mut ui, &ctx).await
+        run_box_repl(&mut agent, &mut ui, &ctx, first).await
     } else {
-        run_classic_repl(&mut agent, &mut ui, &ctx).await
+        run_classic_repl(&mut agent, &mut ui, &ctx, first).await
     };
 
     // Labeling the run for the training-data export is opt-in (Ctrl-C then
@@ -939,6 +948,17 @@ mod tests {
             Some("")
         );
         assert_eq!(parse(&["oxen-harness"]).print, None);
+    }
+
+    #[test]
+    fn a_first_prompt_opens_the_session_and_is_not_a_print_run() {
+        let args = parse(&["oxen-harness", "--prompt", "fix the flaky test"]);
+        assert_eq!(args.prompt.as_deref(), Some("fix the flaky test"));
+        assert_eq!(args.print, None);
+        // It continues a resumed session, and a leading dash is still text.
+        let args = parse(&["oxen-harness", "--resume", "8f3c", "--prompt=-v is broken"]);
+        assert_eq!(args.prompt.as_deref(), Some("-v is broken"));
+        assert!(Args::try_parse_from(["oxen-harness", "-p", "x", "--prompt", "y"]).is_err());
     }
 
     #[test]

@@ -41,46 +41,81 @@ impl CommandApprover for CliApprover {
         }
         let ui = self.ui.clone();
         let request = request.clone();
-        let _waiting = crate::presence::waiting(&waiting_for(&request));
+        let _waiting = crate::presence::waiting(&waiting_for(&request), pending(&request));
         tokio::task::spawn_blocking(move || prompt(&ui, &request))
             .await
             .map_err(|e| format!("approval prompt panicked: {e}"))?
     }
 }
 
-fn prompt(ui: &Ui, request: &ApprovalRequest) -> Result<Option<ApprovalDecision>, String> {
-    let question = question_text(request);
-    let mut options = vec![
-        Choice::new(RUN_ONCE, "Execute this one time; ask again next time"),
-        Choice::new(
+/// The choices an approval offers, in the order the picker shows them:
+/// `(label, description, role)`. The role is what the status file calls the
+/// choice, so a program answering for the person never matches a label.
+fn choices(request: &ApprovalRequest) -> Vec<(&'static str, String, &'static str)> {
+    let mut choices = vec![
+        (
+            RUN_ONCE,
+            "Execute this one time; ask again next time".to_string(),
+            "allow_once",
+        ),
+        (
             ALLOW_SESSION,
             format!("Don't ask again this session for {}", request.grant_label),
+            "allow_session",
         ),
     ];
     if request.offer_project_grant {
-        options.push(Choice::new(
+        choices.push((
             ALLOW_PROJECT,
             format!(
                 "Don't ask again in this project for {} (saved to .oxen-harness/permissions.json)",
                 request.grant_label
             ),
+            "allow_project",
         ));
     }
     if request.offer_trash {
-        options.push(Choice::new(
+        choices.push((
             MOVE_TO_TRASH,
-            "Relocate the files into ~/.oxen-harness/trash (kept 7 days) instead of deleting",
+            "Relocate the files into ~/.oxen-harness/trash (kept 7 days) instead of deleting"
+                .to_string(),
+            "trash",
         ));
     }
-    options.push(Choice::new(
+    choices.push((
         ALLOW_ALL,
         "Switch this session to yolo mode — bypasses every prompt from here on \
-         (hard limits like `rm -rf /` still refuse). /permissions switches back.",
+         (hard limits like `rm -rf /` still refuse). /permissions switches back."
+            .to_string(),
+        "allow_all",
     ));
-    options.push(Choice::new(
+    choices.push((
         DENY,
-        "Don't run it — or type your own reason to send back to the model",
+        "Don't run it — or type your own reason to send back to the model".to_string(),
+        "deny",
     ));
+    choices
+}
+
+/// The approval as the status file describes it, for a program to answer.
+fn pending(request: &ApprovalRequest) -> crate::presence::Pending {
+    let choices = choices(request);
+    crate::presence::Pending::approval(
+        &waiting_for(request),
+        &request.tool,
+        &request.command,
+        choices
+            .iter()
+            .map(|(label, description, role)| (*label, description.as_str(), *role)),
+    )
+}
+
+fn prompt(ui: &Ui, request: &ApprovalRequest) -> Result<Option<ApprovalDecision>, String> {
+    let question = question_text(request);
+    let options: Vec<Choice> = choices(request)
+        .into_iter()
+        .map(|(label, description, _)| Choice::new(label, description))
+        .collect();
 
     let selected = picker::select(ui, "approval", &question, &options, false)
         .map_err(|e| format!("terminal error: {e}"))?;
@@ -169,6 +204,38 @@ mod tests {
             offer_project_grant: true,
             offer_trash: true,
         }
+    }
+
+    #[test]
+    fn the_status_file_offers_the_picker_s_choices_in_its_order() {
+        let roles = |request: &ApprovalRequest| -> Vec<&str> {
+            choices(request).iter().map(|c| c.2).collect()
+        };
+        let mut req = request(ApprovalKind::Shell);
+        assert_eq!(
+            roles(&req),
+            [
+                "allow_once",
+                "allow_session",
+                "allow_project",
+                "trash",
+                "allow_all",
+                "deny"
+            ]
+        );
+        req.offer_project_grant = false;
+        req.offer_trash = false;
+        assert_eq!(
+            roles(&req),
+            ["allow_once", "allow_session", "allow_all", "deny"]
+        );
+
+        let json = serde_json::to_value(pending(&req)).unwrap();
+        assert_eq!(json["kind"], "approval");
+        assert_eq!(json["question"], "approve shell: rm -rf ./build");
+        assert_eq!(json["command"], "rm -rf ./build");
+        assert_eq!(json["options"][0]["label"], RUN_ONCE);
+        assert_eq!(json["options"][3]["role"], "deny");
     }
 
     #[test]

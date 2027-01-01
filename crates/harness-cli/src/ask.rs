@@ -28,11 +28,10 @@ impl QuestionAsker for CliAsker {
     async fn ask(&self, questions: &[Question]) -> Result<Option<Vec<QuestionAnswer>>, ToolError> {
         let ui = self.ui.clone();
         let questions = questions.to_vec();
-        let _waiting = crate::presence::waiting(
-            questions
-                .first()
-                .map_or("answer a question", |q| q.question.as_str()),
-        );
+        let Some(first) = questions.first() else {
+            return Ok(Some(Vec::new()));
+        };
+        let _waiting = crate::presence::waiting(&first.question, pending(first));
         tokio::task::spawn_blocking(move || run_interview(&ui, &questions))
             .await
             .map_err(|e| ToolError::Execution(format!("ask prompt panicked: {e}")))?
@@ -47,6 +46,8 @@ fn run_interview(
 ) -> Result<Option<Vec<QuestionAnswer>>, ToolError> {
     let mut answers = Vec::with_capacity(questions.len());
     for q in questions {
+        // Each question in turn is what the session waits on.
+        crate::presence::now_waiting(&q.question, pending(q));
         let options: Vec<Choice> = q
             .options
             .iter()
@@ -64,4 +65,16 @@ fn run_interview(
         }
     }
     Ok(Some(answers))
+}
+
+/// The question as the status file describes it, for a program to answer.
+fn pending(q: &Question) -> crate::presence::Pending {
+    crate::presence::Pending::question(
+        &q.header,
+        &q.question,
+        q.multi_select,
+        q.options
+            .iter()
+            .map(|o| (o.label.as_str(), o.description.as_str())),
+    )
 }

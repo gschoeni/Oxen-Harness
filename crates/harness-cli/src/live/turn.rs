@@ -214,6 +214,25 @@ pub(crate) enum Idle {
     Wake(String),
 }
 
+/// Echo a submission into the scrollback (cooked mode) so it stays above
+/// whatever output the turn/command prints next — mirroring how a typed
+/// prompt used to remain on screen. The teardown left the cursor *on* the
+/// blank row under the last line of output (where the spinner's blank
+/// lead row sat), so one newline first keeps that row blank and the prompt
+/// one row clear of the reply — the same single blank row that separates
+/// every block. Also used for a first message given with `--prompt`, which
+/// never passed through the composer.
+pub(crate) fn echo_submission(ui: &Ui, queued: usize, text: &str) {
+    if crate::screen::current().is_none() {
+        let (_, styled) = composer_prompt(ui, queued);
+        println!("\n{styled}{}", ui.cream(text));
+    } else if !stackable(text) {
+        // The harness's own screen shows a message as itself. Only a command
+        // leaves nothing else to say what was asked for.
+        println!("  {} {}", ui.accent("❯"), ui.strong(&ui.cream(text)));
+    }
+}
+
 /// Read one submission at the idle prompt using the pinned composer, then
 /// tear the terminal down so the caller can run a turn or a command in cooked
 /// mode. `seed` pre-fills the input (e.g. a draft carried over from a turn);
@@ -446,22 +465,8 @@ pub(crate) async fn read_idle(
     drop(state);
     term.restore(region_bottom);
 
-    // Echo the submission into the scrollback (cooked mode) so it stays above
-    // whatever output the turn/command prints next — mirroring how a typed
-    // prompt used to remain on screen. The teardown left the cursor *on* the
-    // blank row under the last line of output (where the spinner's blank
-    // lead row sat), so one newline first keeps that row blank and the prompt
-    // one row clear of the reply — the same single blank row that separates
-    // every block.
     if let Idle::Submit(text) = &result {
-        if crate::screen::current().is_none() {
-            let (_, styled) = composer_prompt(ui, queue.len());
-            println!("\n{styled}{}", ui.cream(text));
-        } else if !stackable(text) {
-            // The harness's own screen shows a message as itself. Only a command
-            // leaves nothing else to say what was asked for.
-            println!("  {} {}", ui.accent("❯"), ui.strong(&ui.cream(text)));
-        }
+        echo_submission(ui, queue.len(), text);
     }
     // The echo above shows what the composer showed (paste chips and all); the
     // caller gets the real text those chips stand for.
