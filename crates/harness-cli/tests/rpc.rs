@@ -491,6 +491,207 @@ async fn native_answers_are_bound_to_the_session_and_run() {
 }
 
 #[tokio::test]
+async fn a_session_grant_over_acp_stops_the_same_command_asking_again() {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(home.path().join("a"), "").unwrap();
+    let mut server = mockito::Server::new_async().await;
+    let run = |id: &str| json!({"tool_calls":[tool(id,"run_shell",json!({"command":"rm -f a"}))]});
+    let first = model(&mut server, run("one"));
+    let again = model(&mut server, run("two"));
+    let done = model(&mut server, json!({"content":"done"}));
+    let mut p = Peer::spawn(home.path(), &server.url(), "acp");
+    let sid = p.new_session(home.path()).await;
+    p.prompt(3, &sid, "clean up").await;
+    let request = loop {
+        let msg = p.read().await;
+        if msg["method"] == "session/request_permission" {
+            break msg;
+        }
+    };
+    let options = request["params"]["options"].as_array().unwrap();
+    let ids: Vec<&str> = options
+        .iter()
+        .filter_map(|o| o["optionId"].as_str())
+        .collect();
+    assert_eq!(ids.first(), Some(&"once"), "{request}");
+    assert_eq!(ids.last(), Some(&"deny"), "{request}");
+    assert!(ids.contains(&"session"), "{request}");
+    assert!(!ids.contains(&"bypass"), "{request}");
+    p.send(json!({"jsonrpc":"2.0","id":request["id"],"result":{"outcome":{"outcome":"selected","optionId":"session"}}})).await;
+    let rest = p.until(json!(3)).await;
+    assert!(
+        rest.iter()
+            .all(|m| m["method"] != "session/request_permission"),
+        "{rest:?}"
+    );
+    assert_eq!(rest.last().unwrap()["result"]["stopReason"], "end_turn");
+    assert!(!home.path().join("a").exists());
+    for mock in [first, again, done] {
+        mock.assert_async().await;
+    }
+    p.close().await;
+}
+
+#[tokio::test]
+async fn a_native_approval_takes_only_the_decisions_its_request_offers() {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(home.path().join("a"), "").unwrap();
+    let mut server = mockito::Server::new_async().await;
+    let ask = model(
+        &mut server,
+        json!({"tool_calls":[tool("one","run_shell",json!({"command":"rm -f a"}))]}),
+    );
+    let done = model(&mut server, json!({"content":"done"}));
+    let mut p = Peer::spawn(home.path(), &server.url(), "rpc");
+    p.send(json!({"id":1,"type":"initialize"})).await;
+    assert_eq!(p.read().await["success"], true);
+    p.send(json!({"id":2,"type":"new_session","cwd":home.path()}))
+        .await;
+    let sid = p.read().await["data"]["session_id"].clone();
+    p.send(json!({"id":3,"type":"prompt","session":sid,"prompt":"clean up"}))
+        .await;
+    let run = p.read().await["data"]["run"].clone();
+    let request = loop {
+        let msg = p.read().await;
+        if msg["event"]["type"] == "agent.approval_request" {
+            break msg["event"].clone();
+        }
+    };
+    assert!(
+        request["decisions"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("session")),
+        "{request}"
+    );
+    let answer = |id: i64, decision: &str| json!({"type":"answer_approval","id":id,"session":sid,"run":run,"request":request["id"],"decision":decision});
+    // Bypass mode is never granted from outside, and a refused answer leaves the request open.
+    p.send(answer(4, "bypass")).await;
+    let refused = p.until(json!(4)).await;
+    assert_eq!(refused.last().unwrap()["success"], false, "{refused:?}");
+    p.send(answer(5, "session")).await;
+    let accepted = p.until(json!(5)).await;
+    assert_eq!(accepted.last().unwrap()["data"]["accepted"], true);
+    loop {
+        let msg = p.read().await;
+        if msg["type"] == "run.settled" {
+            assert_eq!(msg["stopReason"], "end_turn", "{msg}");
+            break;
+        }
+    }
+    assert!(!home.path().join("a").exists());
+    ask.assert_async().await;
+    done.assert_async().await;
+    p.close().await;
+}
+
+#[tokio::test]
+async fn a_chat_is_listed_read_and_costed_without_opening_it() {
+    let home = tempfile::tempdir().unwrap();
+    let mut server = mockito::Server::new_async().await;
+    let reply = model(&mut server, json!({"content":"hello back"}));
+    let mut p = Peer::spawn(home.path(), &server.url(), "rpc");
+    p.send(json!({"id":1,"type":"initialize"})).await;
+    let hello = p.read().await;
+    assert!(hello["data"]["commands"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("read_session")));
+    assert!(hello["data"]["harness"].is_string());
+    p.send(json!({"id":2,"type":"new_session","cwd":home.path()}))
+        .await;
+    let sid = p.read().await["data"]["session_id"].clone();
+    p.send(json!({"id":3,"type":"prompt","session":sid,"prompt":"hello"}))
+        .await;
+    loop {
+        let msg = p.read().await;
+        if msg["type"] == "run.settled" {
+            assert!(msg["usage"].is_array(), "{msg}");
+            break;
+        }
+    }
+    reply.assert_async().await;
+    p.close().await;
+
+    // A second process, which never opens the chat.
+    let mut p = Peer::spawn(home.path(), &server.url(), "rpc");
+    p.send(json!({"id":1,"type":"initialize"})).await;
+    p.read().await;
+    p.send(json!({"id":2,"type":"list_sessions","cwd":home.path()}))
+        .await;
+    let listed = p.read().await["data"]["sessions"][0].clone();
+    assert_eq!(listed["sessionId"], sid);
+    let updated = listed["updatedAt"].as_str().unwrap();
+    assert!(updated.len() == 20 && updated.ends_with('Z'), "{listed}");
+    assert!(listed["_meta"]["oxen"]["messageCount"].as_i64().unwrap() >= 2);
+
+    p.send(json!({"id":3,"type":"read_session","session":sid}))
+        .await;
+    let read = p.read().await;
+    let entries = read["data"]["entries"].as_array().unwrap();
+    let said: Vec<(&str, &str)> = entries
+        .iter()
+        .filter(|e| e["synthetic"] == false)
+        .filter_map(|e| {
+            Some((
+                e["message"]["role"].as_str()?,
+                e["message"]["content"].as_str()?,
+            ))
+        })
+        .filter(|(role, _)| *role != "system")
+        .collect();
+    assert_eq!(
+        said,
+        [("user", "hello"), ("assistant", "hello back")],
+        "{read}"
+    );
+    let last = entries.last().unwrap()["seq"].clone();
+    p.send(json!({"id":4,"type":"read_session","session":sid,"after":last}))
+        .await;
+    assert_eq!(p.read().await["data"]["entries"], json!([]));
+
+    p.send(json!({"id":5,"type":"get_usage","session":sid}))
+        .await;
+    let usage = p.read().await;
+    assert!(usage["data"]["usage"].is_array(), "{usage}");
+    p.send(json!({"id":6,"type":"read_session","session":"no-such-chat"}))
+        .await;
+    assert_eq!(p.read().await["success"], false);
+    // Reading opened nothing, so there is nothing to prompt.
+    p.send(json!({"id":7,"type":"prompt","session":sid,"prompt":"again"}))
+        .await;
+    assert_eq!(p.read().await["success"], false);
+    p.close().await;
+}
+
+#[tokio::test]
+async fn an_acp_prompt_can_carry_an_image() {
+    let home = tempfile::tempdir().unwrap();
+    let mut server = mockito::Server::new_async().await;
+    let reply = model(&mut server, json!({"content":"a dot"}));
+    let mut p = Peer::spawn(home.path(), &server.url(), "acp");
+    let sid = p.new_session(home.path()).await;
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    // Text that only claims to be an image is refused before any model call.
+    p.send(json!({"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":sid,"prompt":[
+        {"type":"text","text":"what is this?"},{"type":"image","mimeType":"image/png","data":"aGVsbG8="}]}}))
+        .await;
+    assert_eq!(p.read().await["error"]["code"], -32602);
+    p.send(json!({"jsonrpc":"2.0","id":4,"method":"session/prompt","params":{"sessionId":sid,"prompt":[
+        {"type":"text","text":"what is this?"},{"type":"image","mimeType":"image/png","data":png}]}}))
+        .await;
+    let events = p.until(json!(4)).await;
+    let done = events.last().unwrap();
+    assert_eq!(done["result"]["stopReason"], "end_turn", "{events:?}");
+    assert!(
+        done["result"]["_meta"]["oxen"]["usage"].is_array(),
+        "{done}"
+    );
+    reply.assert_async().await;
+    p.close().await;
+}
+
+#[tokio::test]
 async fn truncated_reply_reports_output_limit_then_resets_on_next_turn() {
     let home = tempfile::tempdir().unwrap();
     let mut server = mockito::Server::new_async().await;

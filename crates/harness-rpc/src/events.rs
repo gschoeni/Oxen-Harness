@@ -77,19 +77,67 @@ pub fn live(event: &ProtocolEvent, streamed: &mut bool) -> Option<Value> {
     })
 }
 
-pub fn permission(
-    sid: &str,
-    key: &str,
-    call: &str,
-    tool: &str,
-    command: &str,
-    reasons: &[String],
-) -> Value {
-    let title = format!("{tool} {command}\n{}", reasons.join("\n"));
+/// The decisions a client may give for one approval, in the order to show
+/// them. Every request can be allowed once, allowed for the rest of the
+/// session or denied. The gate says when a project-wide grant or a move to
+/// the trash also applies. Switching the whole session to bypass mode is
+/// left to the person at the terminal.
+pub fn decisions(offer_project_grant: bool, offer_trash: bool) -> Vec<&'static str> {
+    let mut offered = vec!["once", "session"];
+    if offer_project_grant {
+        offered.push("project");
+    }
+    if offer_trash {
+        offered.push("trash");
+    }
+    offered.push("deny");
+    offered
+}
+
+/// The decisions offered for a pending approval event, or none for any other.
+pub fn offered(event: &ProtocolEvent) -> Vec<&'static str> {
+    match event {
+        ProtocolEvent::ApprovalRequest {
+            offer_project_grant,
+            offer_trash,
+            ..
+        } => decisions(*offer_project_grant, *offer_trash),
+        _ => Vec::new(),
+    }
+}
+
+pub struct Permission<'a> {
+    pub call: &'a str,
+    pub tool: &'a str,
+    pub command: &'a str,
+    pub reasons: &'a [String],
+    /// What a lasting grant would cover, such as "this exact command".
+    pub grant: &'a str,
+    pub offered: &'a [&'static str],
+}
+
+pub fn permission(sid: &str, key: &str, p: &Permission) -> Value {
+    let title = format!("{} {}\n{}", p.tool, p.command, p.reasons.join("\n"));
+    let options: Vec<Value> = p
+        .offered
+        .iter()
+        .map(|id| {
+            let (name, kind) = match *id {
+                "session" => (
+                    format!("Allow {} for this session", p.grant),
+                    "allow_always",
+                ),
+                "project" => (format!("Allow {} in this project", p.grant), "allow_always"),
+                "trash" => ("Move to trash instead".to_string(), "allow_once"),
+                "deny" => ("Deny".to_string(), "reject_once"),
+                _ => ("Allow once".to_string(), "allow_once"),
+            };
+            json!({"optionId":id,"name":name,"kind":kind})
+        })
+        .collect();
     json!({"jsonrpc":"2.0","id":key,"method":"session/request_permission","params":{
-        "sessionId":sid,"toolCall":{"toolCallId":call,"title":title.trim(),"kind":kind(tool),"status":"pending"},
-        "options":[{"optionId":"once","name":"Allow once","kind":"allow_once"},
-                   {"optionId":"deny","name":"Deny","kind":"reject_once"}]}})
+        "sessionId":sid,"toolCall":{"toolCallId":p.call,"title":title.trim(),"kind":kind(p.tool),"status":"pending"},
+        "options":options}})
 }
 
 pub fn replay(message: &Value) -> Vec<Value> {
@@ -136,4 +184,40 @@ pub fn replay(message: &Value) -> Vec<Value> {
         }
     }
     updates
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_permission_request_offers_only_what_the_gate_does() {
+        assert_eq!(decisions(false, false), ["once", "session", "deny"]);
+        assert_eq!(
+            decisions(true, true),
+            ["once", "session", "project", "trash", "deny"]
+        );
+        let offered = decisions(true, false);
+        let request = permission(
+            "s",
+            "approval-1",
+            &Permission {
+                call: "c",
+                tool: "run_shell",
+                command: "git push",
+                reasons: &[],
+                grant: "commands starting with `git push`",
+                offered: &offered,
+            },
+        );
+        let options = request["params"]["options"].as_array().unwrap();
+        let ids: Vec<_> = options.iter().map(|o| &o["optionId"]).collect();
+        assert_eq!(ids, ["once", "session", "project", "deny"]);
+        assert_eq!(options[1]["kind"], "allow_always");
+        assert_eq!(
+            options[1]["name"],
+            "Allow commands starting with `git push` for this session"
+        );
+        assert_eq!(options[3]["kind"], "reject_once");
+    }
 }

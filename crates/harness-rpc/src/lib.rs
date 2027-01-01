@@ -29,6 +29,17 @@ pub enum Mode {
     Native,
 }
 
+/// Print what this build offers a client, as JSON.
+pub fn print_capabilities() -> Result<()> {
+    use std::io::Write;
+    writeln!(
+        std::io::stdout().lock(),
+        "{}",
+        serde_json::to_string_pretty(&Mode::capabilities())?
+    )?;
+    Ok(())
+}
+
 pub fn print_paseo_config() -> Result<()> {
     let exe = std::env::current_exe().context("locating oxen-harness")?;
     let value = json!({"agents":{"providers":{"oxen":{"extends":"acp","label":"Oxen Harness","command":[exe,"acp"]}}}});
@@ -77,6 +88,8 @@ struct Run {
     number: u64,
     token: CancellationToken,
     streamed: bool,
+    /// The chat's spend when the prompt was admitted, to report what it cost.
+    spent_before: Vec<harness_store::ModelUsage>,
 }
 
 struct Connection {
@@ -90,7 +103,9 @@ struct Connection {
     jobs: JoinSet<()>,
     loading: HashSet<String>,
     pending: HashSet<Value>,
-    permissions: HashMap<String, (String, String)>,
+    /// Reverse permission requests by key: the session, the host's approval
+    /// ID and the decisions that request offered.
+    permissions: HashMap<String, (String, String, Vec<&'static str>)>,
     next_run: u64,
     sequence: u64,
 }
@@ -186,13 +201,19 @@ impl Connection {
             Err(reply) => self.pipes.send(reply).await,
             Ok(Input::Command(req)) => self.dispatch(req).await,
             Ok(Input::Ignore) => Ok(()),
-            Ok(Input::Permission { key, allow }) => {
-                if let Some((session, id)) = self.permissions.remove(&key) {
+            Ok(Input::Permission { key, choice }) => {
+                if let Some((session, id, offered)) = self.permissions.remove(&key) {
                     if let Some(chat) = self.chats.get(&session) {
+                        // Only an option this request offered grants anything.
+                        let decision = choice
+                            .as_deref()
+                            .and_then(|c| offered.iter().find(|o| **o == c))
+                            .copied()
+                            .unwrap_or("deny");
                         chat.service.answer_approval(
                             &id,
                             ApprovalAnswer {
-                                decision: if allow { "once" } else { "deny" }.into(),
+                                decision: decision.into(),
                                 message: None,
                             },
                         );
@@ -230,6 +251,16 @@ impl Connection {
                     .map_err(|e| (-32602, e)),
                 "session/list" => session::list(&self.store, &params)
                     .map(Some)
+                    .map_err(|e| (-32602, e)),
+                // Answered from the history database, for any chat, open or not.
+                "read" => session::read(&self.store, &params)
+                    .map(Some)
+                    .map_err(|e| (-32602, e)),
+                "usage" => params["sessionId"]
+                    .as_str()
+                    .ok_or_else(|| "missing session ID".to_string())
+                    .and_then(|sid| session::usage(&self.store, sid))
+                    .map(|usage| Some(json!({"usage":usage})))
                     .map_err(|e| (-32602, e)),
                 "session/prompt"
                 | "session/cancel"
@@ -307,7 +338,7 @@ impl Connection {
             "session/cancel" => {
                 let active = chat.run.is_some();
                 chat.cancel(sid).await;
-                self.permissions.retain(|_, (s, _)| s != sid);
+                self.permissions.retain(|_, (s, _, _)| s != sid);
                 json!({"active":active})
             }
             "state" => {
@@ -355,8 +386,16 @@ impl Connection {
                 let key = params["request"].as_str().ok_or("missing request")?;
                 let answer: ApprovalAnswer =
                     serde_json::from_value(params.clone()).map_err(|_| "invalid decision")?;
-                if !matches!(answer.decision.as_str(), "once" | "deny") {
-                    return Err("use once or deny".into());
+                let pending = service.pending_approvals.pending_for(sid);
+                let Some(request) = pending
+                    .iter()
+                    .find(|e| matches!(e, ProtocolEvent::ApprovalRequest { id, .. } if id == key))
+                else {
+                    return Ok(Some(json!({"accepted":false})));
+                };
+                let offered = events::offered(request);
+                if !offered.contains(&answer.decision.as_str()) {
+                    return Err(format!("this request takes {}", offered.join(", ")));
                 }
                 json!({"accepted":service.pending_approvals.deliver(key,answer)})
             }
@@ -393,7 +432,7 @@ impl Connection {
                 }
             }
             "session/prompt" => {
-                let prompt = self.mode.prompt(params)?;
+                let (prompt, attachments) = self.mode.prompt(params)?;
                 let number = self.next_run;
                 self.next_run += 1;
                 let token = CancellationToken::new();
@@ -402,10 +441,14 @@ impl Connection {
                     number,
                     token: token.clone(),
                     streamed: false,
+                    // Spend is a courtesy: a ledger that cannot be read costs the report, not the run.
+                    spent_before: session::usage(&self.store, sid).unwrap_or_default(),
                 });
                 let (service, sid, sink) = (service.clone(), sid.to_owned(), self.sink.clone());
                 self.jobs.spawn(async move {
-                    let result = service.run_controlled(&sid, prompt, &token).await;
+                    let result = service
+                        .run_controlled_with(&sid, prompt, attachments, &token)
+                        .await;
                     sink.complete(Signal::Done(sid, result)).await;
                 });
                 if self.mode == Mode::Acp {
@@ -467,9 +510,14 @@ impl Connection {
                 };
                 self.sequence += 1;
                 if self.mode == Mode::Native {
-                    let mut event = serde_json::to_value(&*event)?;
+                    let protocol_event = &*event;
+                    let mut event = serde_json::to_value(protocol_event)?;
                     if event["type"] == "agent.retry" {
                         event["detail"] = Value::Null;
+                    }
+                    // What `answer_approval` will take for this request.
+                    if event["type"] == "agent.approval_request" {
+                        event["decisions"] = json!(events::offered(protocol_event));
                     }
                     json!({"type":"event","seq":self.sequence,"session":sid,"run":chat.run.as_ref().map(|r|r.number),"event":event})
                 } else {
@@ -482,6 +530,7 @@ impl Connection {
                         tool,
                         command,
                         reasons,
+                        grant_label,
                         ..
                     } = &*event
                     {
@@ -490,16 +539,22 @@ impl Connection {
                             return Ok(());
                         }
                         let key = format!("approval-{}", self.sequence);
-                        self.permissions
-                            .insert(key.clone(), (sid.to_owned(), id.clone()));
-                        events::permission(
+                        let offered = events::offered(&event);
+                        let request = events::permission(
                             sid,
                             &key,
-                            call_id.as_deref().unwrap_or(&key),
-                            tool,
-                            command,
-                            reasons,
-                        )
+                            &events::Permission {
+                                call: call_id.as_deref().unwrap_or(&key),
+                                tool,
+                                command,
+                                reasons,
+                                grant: grant_label,
+                                offered: &offered,
+                            },
+                        );
+                        self.permissions
+                            .insert(key, (sid.to_owned(), id.clone(), offered));
+                        request
                     } else {
                         let Some(update) = events::live(&event, &mut run.streamed) else {
                             return Ok(());
@@ -509,24 +564,30 @@ impl Connection {
                 }
             }
             Signal::Done(sid, result) => {
-                self.permissions.retain(|_, (s, _)| s != &sid);
+                self.permissions.retain(|_, (s, _, _)| s != &sid);
                 let run = self
                     .chats
                     .get_mut(&sid)
                     .and_then(|c| c.run.take())
                     .context("completion without an active prompt")?;
                 let outcome = stop_reason(&run, &result);
+                let usage = session::usage(&self.store, &sid)
+                    .map(|now| session::spent(&run.spent_before, &now))
+                    .unwrap_or_default();
                 if self.mode == Mode::Acp {
                     self.pending.remove(&run.request);
                     match outcome {
-                        Ok(reason) => self.mode.reply(&run.request, json!({"stopReason":reason})),
+                        Ok(reason) => self.mode.reply(
+                            &run.request,
+                            json!({"stopReason":reason,"_meta":{"oxen":{"usage":usage}}}),
+                        ),
                         Err(e) => self.mode.error(&run.request, -32000, e),
                     }
                 } else {
                     self.sequence += 1;
                     json!({"type":"run.settled","session":sid,"run":run.number,"seq":self.sequence,
                         "stopReason":outcome.unwrap_or("error"),"error":outcome.err(),
-                        "text":result.as_ref().ok().map(|r|&r.text)})
+                        "text":result.as_ref().ok().map(|r|&r.text),"usage":usage})
                 }
             }
         };

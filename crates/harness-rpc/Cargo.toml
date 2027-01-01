@@ -8,9 +8,11 @@ description = "Stdio adapters for Agent Client Protocol and the Oxen session API
 
 [dependencies]
 anyhow.workspace = true
+base64.workspace = true
 harness-agent.workspace = true
 harness-config.workspace = true
 harness-host.workspace = true
+harness-llm.workspace = true
 harness-permissions.workspace = true
 harness-protocol.workspace = true
 harness-runtime.workspace = true

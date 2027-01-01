@@ -184,6 +184,10 @@ enum TopCommand {
     },
     /// Serve the native Oxen JSONL protocol over stdin/stdout.
     Rpc,
+    /// Print what this build offers an app that drives it, as JSON: its
+    /// version, the stdio protocols and their commands, and the options a
+    /// launcher can rely on.
+    Capabilities,
     /// Review Claude and Codex memories for this project without starting a model.
     Memories {
         #[command(subcommand)]
@@ -283,6 +287,7 @@ async fn main() -> Result<()> {
         Some(TopCommand::Acp { paseo_config: true }) => {
             return harness_rpc::print_paseo_config();
         }
+        Some(TopCommand::Capabilities) => return harness_rpc::print_capabilities(),
         Some(TopCommand::Acp { .. }) => Some(harness_rpc::Mode::Acp),
         Some(TopCommand::Rpc) => Some(harness_rpc::Mode::Native),
         _ => None,
@@ -341,7 +346,7 @@ async fn main() -> Result<()> {
     let mut ui = Ui::detect(Arc::new(theme));
     // Subcommands that manage state and exit before the REPL.
     match args.command.take() {
-        Some(TopCommand::Acp { .. } | TopCommand::Rpc) => {
+        Some(TopCommand::Acp { .. } | TopCommand::Rpc | TopCommand::Capabilities) => {
             anyhow::bail!("protocol already selected")
         }
         Some(TopCommand::Memories { action }) => {

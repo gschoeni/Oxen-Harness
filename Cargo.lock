@@ -1180,9 +1180,11 @@ name = "harness-rpc"
 version = "0.0.18"
 dependencies = [
  "anyhow",
+ "base64",
  "harness-agent",
  "harness-config",
  "harness-host",
+ "harness-llm",
  "harness-permissions",
  "harness-protocol",
  "harness-runtime",

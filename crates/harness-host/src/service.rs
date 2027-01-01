@@ -2578,11 +2578,24 @@ impl SessionService {
         prompt: String,
         cancel: &CancellationToken,
     ) -> Result<RunResult, String> {
+        self.run_controlled_with(session, prompt, vec![], cancel)
+            .await
+    }
+
+    /// [`Self::run_controlled`] with files the caller already holds, such as
+    /// images a protocol client sent inline.
+    pub async fn run_controlled_with(
+        &self,
+        session: &str,
+        prompt: String,
+        attachments: Vec<Attachment>,
+        cancel: &CancellationToken,
+    ) -> Result<RunResult, String> {
         self.run_stages(
             session,
             TurnKind::Fresh {
                 prompt,
-                attachments: vec![],
+                attachments,
             },
             cancel,
         )

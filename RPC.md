@@ -45,6 +45,14 @@ To isolate MCP startup problems, add `"options": {"supportsMcpServers": false}`
 to the provider. This disables tools supplied by Paseo. See
 [Paseo custom providers](https://paseo.sh/docs/providers/custom).
 
+## See what a build offers
+
+`oxen-harness capabilities` prints JSON and exits: the version, both stdio
+protocols with their commands and approval decisions, and what a launcher of
+the terminal session can rely on, such as `--prompt` and the `pending` entry
+of the [status file](README.md). An older build that lacks the command exits
+with an error, which is itself the answer.
+
 ## Check the connection without calling a model
 
 ```sh
@@ -61,10 +69,18 @@ or the TypeScript package `@agentclientprotocol/sdk`. Follow this sequence.
    `session/set_config_option` with `configId: "model"` and a listed `value`.
    `oxen-harness --model <id> acp` sets the starting cloud model.
 2. Send `session/prompt` with `sessionId` and `prompt: [{"type":"text","text":"…"}]`.
+   Add `{"type":"image","mimeType":"image/png","data":"<base64>"}` blocks to
+   send PNG, JPEG, GIF or WebP images with the text.
    Process `session/update` messages and reply to `session/request_permission`
-   while awaiting the result. Options are `once` and `deny`. Only a selected
-   `once` authorizes a gated action. A cancellation, error or unknown selection
-   grants nothing. Do not auto-approve unless you trust every proposed action.
+   while awaiting the result. Every request offers `once`, `session` and
+   `deny`. `session` stops the same kind of action asking again until the
+   process exits, and the option's name says what it covers. Some requests
+   also offer `project`, which saves the grant in the project's
+   `.oxen-harness/permissions.json`, or `trash`, which moves files to the
+   trash instead of deleting them. Only an option that request listed
+   authorizes anything. A cancellation, error or unknown selection grants
+   nothing. Do not auto-approve unless you trust every proposed action.
+   The result's `_meta.oxen.usage` lists what the prompt spent by model.
 3. Send a `session/cancel` notification with `sessionId` to interrupt. The
    original prompt gets one final stop reason after updates. Wait for this
    result before submitting the next prompt in the same chat. Other chats
@@ -73,7 +89,9 @@ or the TypeScript package `@agentclientprotocol/sdk`. Follow this sequence.
    `session/load` using the same workspace, ID and MCP configuration. History
    streams as updates before the load response. `session/list` accepts an
    optional `cwd` and `cursor`, returning up to 100 nonempty native root chats
-   per page. Use `nextCursor` for the next page.
+   per page, most recently active first. Each has `updatedAt`, and
+   `_meta.oxen` adds `createdAt`, `model` and `messageCount`. Use `nextCursor`
+   for the next page.
 
 ### Scope and trust
 
@@ -87,10 +105,10 @@ or the TypeScript package `@agentclientprotocol/sdk`. Follow this sequence.
   rules. The wrapper's model choice is saved per chat and leaves the global
   default unchanged. New chats start on one model. Resumed chats retain their
   stored settings. Avoid driving the same chat from two processes at once.
-- Text prompts and text/tool replay are supported. The ACP adapter omits
+- Text and image prompts and text/tool replay are supported. The ACP adapter omits
   synthetic context, system messages and private reasoning. It disables
   interactive question tools and declines unsupported spend prompts.
-  It does not implement Pi's wire format, extension runtime, rich attachments
+  It does not implement Pi's wire format, extension runtime, audio or file blocks
   or client-side terminal/filesystem delegation. Older histories lack tool
   failure metadata, so replay can show a failed tool as completed. Check the
   result text when opening pre-RPC sessions.
@@ -145,7 +163,7 @@ Events carry [Oxen protocol events](PROTOCOL.md#the-event-stream) scoped by
 session. Sequence and run numbers are connection-local. Idle events can have
 a null run. Tool previews can be truncated. Use `call_id` for start, progress
 and end. Use `failed` on end when present. The final text can repeat streamed
-content. Only `end_turn` indicates a complete reply. Handle `cancelled`,
+content. `run.settled` carries `usage`, what the prompt spent by model. Only `end_turn` indicates a complete reply. Handle `cancelled`,
 `max_tokens` (partial output), `max_turn_requests` (round limit) and
 `error` (read the accompanying message). ACP returns a JSON-RPC error
 for failures. If the connection drops before settlement, reload the chat
@@ -154,12 +172,14 @@ and check its history and any tool side effects before resubmitting.
 | Command | Additional fields |
 | --- | --- |
 | `list_sessions` | Optional `cwd` and `cursor`. Returns the same page as ACP. |
+| `read_session` | `session`, optional `after`. Returns `entries` with `seq`, `createdAt`, `synthetic` and the raw stored `message`, without opening the chat: no tool server starts and its settings stay as they are. Pass the last `seq` as `after` to follow a chat another process is running. Raw history may contain private context. |
+| `get_usage` | `session`. Returns `usage` by model for the chat and its subagents, open or not: token counts, `calls` and `cost_nanos` where the price was known. |
 | `new_session` / `resume_session` | `cwd`, optional `mcpServers`. Resume also requires `session`. |
 | `get_state` / `get_messages` | `session`. State includes the active `run` (null when idle), pending requests and the model catalog. Messages return raw stored history, which may contain private context. |
 | `set_model` | `session` and `model` from the catalog, while idle. |
-| `prompt` | `session` and `prompt` text. |
+| `prompt` | `session` and `prompt` text. Optional `attachments`, a list of absolute paths to files the harness can read. |
 | `interject` | `session` and `text`. Check `accepted`, then watch `turn.interjected` for actual delivery. |
-| `answer_approval` | `session`, `run`, `request` from the inner event's `id` and `decision` of `once` or `deny`. Optional `message` on denial. |
+| `answer_approval` | `session`, `run`, `request` from the inner event's `id` and a `decision` from that event's `decisions`: `once`, `session`, `deny`, and `project` or `trash` when offered. Optional `message` on denial. |
 | `answer_question` | `session`, `run`, `request` and `answers` containing `header`, `question` and `selected` strings per answer. An empty list skips. |
 | `cancel` / `close_session` | `session`. Cancel targets the current prompt. Close requires an idle chat. |
 
